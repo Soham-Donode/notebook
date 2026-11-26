@@ -17,6 +17,7 @@ import { CanvasElement, ImageElement, TextElement } from './types';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
 import { useAiStore } from './store/aiStore';
+import { plainTextToHtml } from './utils/plainText';
 
 export default function App() {
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
@@ -543,10 +544,7 @@ export default function App() {
         const canvasCenterX = (rect.width / 2 - activeSection.viewport.x) / activeSection.viewport.zoom;
         const canvasCenterY = (rect.height / 2 - activeSection.viewport.y) / activeSection.viewport.zoom;
 
-        const paragraphs = pastedText
-          .split('\n')
-          .map((line) => `<p>${line || '<br>'}</p>`)
-          .join('');
+        const paragraphs = plainTextToHtml(pastedText);
 
         const { textDefaults } = useUiStore.getState();
         const newTextElement: TextElement = {
@@ -704,4 +702,3 @@ export default function App() {
     </>
   );
 }
-

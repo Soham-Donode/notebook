@@ -45,12 +45,17 @@ then keep everything on your own machine.</p>
 | **📄 Documents become cards** | Drop in a PDF, Word file or PowerPoint deck. Every page is rasterised to a consistent size and becomes a movable object. |
 | **🖋 Notes & arrows** | Rich-text notes with font, size, weight and colour controls. Curved arrows draw the connections between ideas. |
 | **🗂 Notebooks & sections** | Keep work separated, search across it, multi-select, duplicate, copy and paste. Lock imported pages so they stay put. |
-| **📤 Export** | Turn any section into a paginated PDF — paper size, orientation and headers, with page breaks that land in the gaps so notes and pages are never cut in half. |
+| **📤 Export** | Turn any section into a paginated PDF with configurable paper size, orientation and headers. Content crossing a page boundary continues on the next page. |
 | **🔒 Local-first** | Notebooks live in `~/Documents/Notebook`. No account, no sync, no cloud. |
 | **🌗 Native feel** | Light and dark themes, native save dialogs, real keyboard shortcuts. |
 
 > **The idea:** a notebook should behave like a desk, not a document. Spread things
 > out, leave them there, come back later.
+
+Browser development uses localStorage and IndexedDB, not the native Documents
+folder. Use the Tauri app to verify native persistence, dialogs, and clipboard
+behavior. See `IMPLEMENTATION_PLAN.md` and `PROGRESS.md` for known risks and
+outstanding work.
 
 ---
 

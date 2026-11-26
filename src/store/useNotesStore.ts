@@ -14,6 +14,7 @@ import {
   saveNotebookToDisk,
   loadNotebooksFromDisk,
   deleteNotebookFromDisk,
+  isTauriEnvironment,
 } from '../services/storageService.ts';
 import { useUiStore } from './useUiStore.ts';
 
@@ -825,6 +826,9 @@ export const useNotesStore = create<NotesState>()(
       },
 
       hydrateFromDisk: async () => {
+        // Browser mode has no Documents directory; localStorage is its only
+        // notebook metadata store and must not be replaced by an empty scan.
+        if (!isTauriEnvironment()) return;
         try {
           const diskNotebooks = await loadNotebooksFromDisk();
 
@@ -890,11 +894,6 @@ export const useNotesStore = create<NotesState>()(
           return;
         }
 
-        // Auto hydrate from Documents/Notebook if local state is missing or empty
-        setTimeout(() => {
-          useNotesStore.getState().hydrateFromDisk().catch(console.error);
-        }, 50);
-
         if (state) {
           // Ensure active notebook is restored on startup
           let targetId = state.activeNotebookId;
@@ -947,4 +946,3 @@ export const useActiveSection = () =>
     const activeNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
     return activeNb?.sections.find((sec) => sec.id === state.activeSectionId);
   });
-
