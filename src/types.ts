@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export interface Notebook {
   id: string;
@@ -7,6 +7,8 @@ export interface Notebook {
   folderPath?: string;
   createdAt: number;
   updatedAt: number;
+  trashedAt?: number;
+  favorite?: boolean;
   sections: Section[];
 }
 
@@ -15,7 +17,15 @@ export interface Section {
   name: string;
   viewport: Viewport;
   elements: CanvasElement[];
+  settings?: PageSettings;
 }
+
+export interface PageSettings {
+  grid: 'default' | 'show' | 'hide';
+  paper: 'neutral' | 'warm' | 'cool';
+}
+
+export const DEFAULT_PAGE_SETTINGS: PageSettings = { grid: 'default', paper: 'neutral' };
 
 export interface Viewport {
   x: number;

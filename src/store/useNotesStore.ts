@@ -3,18 +3,21 @@ import { persist } from 'zustand/middleware';
 import {
   type CanvasElement,
   type Notebook,
+  type PageSettings,
+  DEFAULT_PAGE_SETTINGS,
   SCHEMA_VERSION,
   type Section,
   type Viewport,
 } from '../types.ts';
-import { deletePageImage } from './imageStore.ts';
 import { calculateTargetZoom } from '../utils/canvasMath.ts';
 import {
   saveNotebooksToDisk,
   saveNotebookToDisk,
   loadNotebooksFromDisk,
-  deleteNotebookFromDisk,
+  setNotebookTrashed,
   isTauriEnvironment,
+  setMetadataWritesEnabled,
+  sanitizeFolderName,
 } from '../services/storageService.ts';
 import { useUiStore } from './useUiStore.ts';
 
@@ -22,6 +25,7 @@ const MAX_UNDO_STEPS = 50;
 
 interface NotesState {
   notebooks: Notebook[];
+  trashedNotebooks: Notebook[];
   activeNotebookId: string | null;
   activeSectionId: string | null;
 
@@ -32,14 +36,17 @@ interface NotesState {
   // Actions
   createNotebook: (name: string) => Notebook;
   deleteNotebook: (id: string) => Promise<void>;
+  restoreNotebook: (id: string) => Promise<boolean>;
   setActiveNotebook: (id: string | null) => void;
   renameNotebook: (id: string, name: string) => void;
+  toggleFavorite: (id: string) => void;
 
   addSection: (notebookId: string, name?: string) => Section;
   renameSection: (notebookId: string, sectionId: string, name: string) => void;
   moveSection: (notebookId: string, sectionId: string, toIndex: number) => void;
   deleteSection: (notebookId: string, sectionId: string) => Promise<void>;
   setActiveSection: (sectionId: string | null) => void;
+  setPageSettings: (notebookId: string, sectionId: string, settings: Partial<PageSettings>) => void;
   navigateToSection: (notebookId: string, sectionId: string) => void;
 
   setViewport: (viewport: Partial<Viewport>) => void;
@@ -64,7 +71,7 @@ interface NotesState {
   // Import / Export helper
   setNotebooks: (notebooks: Notebook[]) => void;
   addNotebook: (notebook: Notebook) => void;
-  hydrateFromDisk: () => Promise<void>;
+  hydrateFromDisk: () => Promise<boolean>;
 }
 
 function cloneElements(elements: CanvasElement[]): CanvasElement[] {
@@ -75,12 +82,14 @@ export const useNotesStore = create<NotesState>()(
   persist(
     (set, get) => ({
       notebooks: [],
+      trashedNotebooks: [],
       activeNotebookId: null,
       activeSectionId: null,
       undoStacks: {},
       redoStacks: {},
 
       createNotebook: (name: string) => {
+        const notebookId = crypto.randomUUID();
         const initialSection: Section = {
           id: crypto.randomUUID(),
           name: 'Section 1',
@@ -89,8 +98,10 @@ export const useNotesStore = create<NotesState>()(
         };
 
         const newNotebook: Notebook = {
-          id: crypto.randomUUID(),
+          id: notebookId,
           name: name.trim(),
+          // A stable unique folder also keeps renames from changing the disk path.
+          folderName: `${sanitizeFolderName(name)}-${notebookId}`,
           createdAt: Date.now(),
           updatedAt: Date.now(),
           sections: [initialSection],
@@ -110,25 +121,12 @@ export const useNotesStore = create<NotesState>()(
 
       deleteNotebook: async (id: string) => {
         const notebook = get().notebooks.find((nb) => nb.id === id);
-        if (notebook) {
-          for (const sec of notebook.sections) {
-            for (const el of sec.elements) {
-              if ((el.type === 'pdf-page' || el.type === 'image') && el.imageKey) {
-                await deletePageImage(el.imageKey);
-              }
-            }
-          }
-          await deleteNotebookFromDisk(notebook);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('notebook-toast', {
-                detail: `Notebook "${notebook.name}" deleted`,
-              })
-            );
-          }
-        }
+        if (!notebook) return;
+        const trashed = { ...notebook, trashedAt: Date.now() };
+        if (!(await setNotebookTrashed(trashed))) return;
 
         set((state) => {
+          if (!state.notebooks.some((nb) => nb.id === id)) return state;
           const nextNotebooks = state.notebooks.filter((nb) => nb.id !== id);
           let nextActiveNotebookId = state.activeNotebookId;
           let nextActiveSectionId = state.activeSectionId;
@@ -145,10 +143,26 @@ export const useNotesStore = create<NotesState>()(
 
           return {
             notebooks: nextNotebooks,
+            trashedNotebooks: [trashed, ...state.trashedNotebooks],
             activeNotebookId: nextActiveNotebookId,
             activeSectionId: nextActiveSectionId,
           };
         });
+        window.dispatchEvent(new CustomEvent('notebook-toast', {
+          detail: `Moved “${notebook.name}” to Trash`,
+        }));
+      },
+
+      restoreNotebook: async (id) => {
+        const notebook = get().trashedNotebooks.find((nb) => nb.id === id);
+        if (!notebook) return false;
+        const restored = { ...notebook, trashedAt: undefined, updatedAt: Date.now() };
+        if (!(await setNotebookTrashed(restored))) return false;
+        set((state) => ({
+          notebooks: [restored, ...state.notebooks.filter((nb) => nb.id !== id)],
+          trashedNotebooks: state.trashedNotebooks.filter((nb) => nb.id !== id),
+        }));
+        return true;
       },
 
       setActiveNotebook: (id: string | null) => {
@@ -179,6 +193,12 @@ export const useNotesStore = create<NotesState>()(
           saveNotebookToDisk(updated).catch(console.error);
         }
       },
+
+      toggleFavorite: (id) => set((state) => ({
+        notebooks: state.notebooks.map((notebook) => notebook.id === id
+          ? { ...notebook, favorite: !notebook.favorite }
+          : notebook),
+      })),
 
       addSection: (notebookId: string, name?: string) => {
         const notebook = get().notebooks.find((nb) => nb.id === notebookId);
@@ -246,16 +266,8 @@ export const useNotesStore = create<NotesState>()(
       },
 
       deleteSection: async (notebookId: string, sectionId: string) => {
-        const notebook = get().notebooks.find((nb) => nb.id === notebookId);
-        const section = notebook?.sections.find((s) => s.id === sectionId);
-        if (section) {
-          for (const el of section.elements) {
-            if ((el.type === 'pdf-page' || el.type === 'image') && el.imageKey) {
-              await deletePageImage(el.imageKey);
-            }
-          }
-        }
-
+        // Do not eagerly delete assets; a copied page can share its key with
+        // another section, and the metadata removal has not been saved yet.
         set((state) => {
           const nextNotebooks = state.notebooks.map((nb) => {
             if (nb.id !== notebookId) return nb;
@@ -282,6 +294,16 @@ export const useNotesStore = create<NotesState>()(
       setActiveSection: (sectionId: string | null) => {
         set({ activeSectionId: sectionId });
       },
+
+      setPageSettings: (notebookId, sectionId, settings) => set((state) => ({
+        notebooks: state.notebooks.map((notebook) => notebook.id === notebookId ? {
+          ...notebook,
+          sections: notebook.sections.map((section) => section.id === sectionId ? {
+            ...section,
+            settings: { ...DEFAULT_PAGE_SETTINGS, ...section.settings, ...settings },
+          } : section),
+        } : notebook),
+      })),
 
       navigateToSection: (notebookId: string, sectionId: string) => {
         try {
@@ -828,13 +850,13 @@ export const useNotesStore = create<NotesState>()(
       hydrateFromDisk: async () => {
         // Browser mode has no Documents directory; localStorage is its only
         // notebook metadata store and must not be replaced by an empty scan.
-        if (!isTauriEnvironment()) return;
+        if (!isTauriEnvironment()) return true;
         try {
           const diskNotebooks = await loadNotebooksFromDisk();
 
           // Disk is the source of truth — use exactly what is on disk.
           // This ensures deleted notebooks (whose folders were removed) never reappear.
-          const notebooksToLoad = diskNotebooks && diskNotebooks.length > 0 ? diskNotebooks : [];
+          const notebooksToLoad = diskNotebooks.filter((notebook) => !notebook.trashedAt);
 
           // Restore the last active notebook/section selection
           let nextActiveId = get().activeNotebookId;
@@ -864,13 +886,18 @@ export const useNotesStore = create<NotesState>()(
               ? get().activeSectionId
               : (activeNb?.sections[0]?.id ?? null);
 
+          setMetadataWritesEnabled(true);
           set({
             notebooks: notebooksToLoad,
+            trashedNotebooks: diskNotebooks.filter((notebook) => notebook.trashedAt),
             activeNotebookId: nextActiveId,
             activeSectionId: activeSecId,
           });
+          return true;
         } catch (err) {
+          setMetadataWritesEnabled(false);
           console.warn('[STORAGE] hydrateFromDisk failed:', err);
+          return false;
         }
       },
     }),
@@ -879,14 +906,16 @@ export const useNotesStore = create<NotesState>()(
       version: SCHEMA_VERSION,
       partialize: (s) => ({
         notebooks: s.notebooks,
+        trashedNotebooks: s.trashedNotebooks,
         activeNotebookId: s.activeNotebookId,
         activeSectionId: s.activeSectionId,
       }),
       migrate: (persisted, version) => {
         if (version < 1) {
-          return { notebooks: [], activeNotebookId: null, activeSectionId: null };
+          return { notebooks: [], trashedNotebooks: [], activeNotebookId: null, activeSectionId: null };
         }
-        return persisted as never;
+        const state = persisted as Pick<NotesState, 'notebooks' | 'activeNotebookId' | 'activeSectionId'>;
+        return { ...state, trashedNotebooks: [] };
       },
       onRehydrateStorage: () => (state, error) => {
         if (error) {

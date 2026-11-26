@@ -1,4 +1,4 @@
-export type SearchItemType = 'section' | 'notebook';
+export type SearchItemType = 'section' | 'notebook' | 'note' | 'document' | 'command';
 
 export interface SearchItem {
   id: string;
@@ -10,6 +10,10 @@ export interface SearchItem {
   isCurrentNotebookSection: boolean;
   sectionId?: string;
   sectionCount?: number;
+  sectionName?: string;
+  elementId?: string;
+  body?: string;
+  run?: () => void;
 }
 
 export interface FuzzyMatchResult {
@@ -134,6 +138,9 @@ export function searchAndRankItems(items: SearchItem[], query: string): ScoredSe
       matched = true;
       combinedScore = titleMatch.score;
       matchIndices = titleMatch.indices;
+    } else if (item.body?.includes(trimmed.toLowerCase())) {
+      matched = true;
+      combinedScore = 225;
     } else if (item.type === 'section' && item.notebookName) {
       // Allow searching by notebook name as well (e.g. "Biology Section 2")
       const combinedText = `${item.notebookName} ${item.title}`;

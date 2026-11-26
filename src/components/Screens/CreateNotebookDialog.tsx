@@ -1,5 +1,5 @@
-import { useState, useEffect, type FC, type FormEvent, type KeyboardEvent } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { BookOpen } from 'lucide-react';
 
 interface CreateNotebookDialogProps {
   isOpen: boolean;
@@ -7,119 +7,69 @@ interface CreateNotebookDialogProps {
   onCreate: (name: string) => void;
 }
 
-export const CreateNotebookDialog: FC<CreateNotebookDialogProps> = ({
-  isOpen,
-  onClose,
-  onCreate,
-}) => {
+export function CreateNotebookDialog({ isOpen, onClose, onCreate }: CreateNotebookDialogProps) {
+  if (!isOpen) return null;
+  return <CreateNotebookForm onClose={onClose} onCreate={onCreate} />;
+}
+
+function CreateNotebookForm({ onClose, onCreate }: Omit<CreateNotebookDialogProps, 'isOpen'>) {
   const [name, setName] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const titleId = useId();
 
   useEffect(() => {
-    if (isOpen) {
-      setName('');
-    }
-  }, [isOpen]);
+    if (!dialog.current?.open) dialog.current?.showModal();
+    nameInput.current?.focus();
+  }, []);
 
-  if (!isOpen) return null;
-
-  const handleSubmit = (e?: FormEvent) => {
-    if (e) e.preventDefault();
-    const trimmed = name.trim();
-    if (trimmed) {
-      onCreate(trimmed);
-      onClose();
-    }
-  };
-
-  const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && name.trim()) {
-      e.preventDefault();
-      handleSubmit();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    }
-  };
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = name.trim();
+    if (!title) return;
+    onCreate(title);
+    onClose();
+  }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 dark:bg-black/60 backdrop-blur-md animate-fade-in p-4"
-      onClick={onClose}
+    <dialog
+      ref={dialog}
+      aria-labelledby={titleId}
+      onClose={onClose}
+      className="m-auto w-[min(25rem,calc(100%-2rem))] overflow-hidden rounded-2xl border border-white/65 bg-[#faf9f6]/85 p-0 text-stone-950 shadow-[inset_0_1px_0_#fff7,0_24px_64px_#0005] backdrop-blur-2xl backdrop:bg-black/35 backdrop:backdrop-blur-[3px] dark:border-white/20 dark:bg-[#252a33]/78 dark:text-neutral-100 dark:shadow-[inset_0_1px_0_#fff1,0_24px_64px_#0008]"
     >
-      <div
-        className="w-full max-w-[480px] rounded-3xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl border border-black/[0.08] dark:border-white/10 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.2)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.6)] p-7 flex flex-col no-drag transition-colors"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-3.5">
-            <img
-              src="/logo.png"
-              alt="Notebook"
-              className="w-11 h-11 rounded-2xl object-contain shadow-md shrink-0"
-            />
-            <div>
-              <h2 className="text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100">
-                New Notebook
-              </h2>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                Configure your infinite workspace
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/10 transition cursor-pointer"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        {/* Input Fields */}
-        <div className="space-y-4 mb-8">
-          {/* Title */}
-          <div>
-            <label
-              htmlFor="notebook-name-input"
-              className="block text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2"
-            >
-              Notebook Title
-            </label>
+      <form onSubmit={handleSubmit}>
+        <div className="space-y-5 px-6 py-5">
+          <header className="flex items-center gap-3">
+            <span className="relative flex h-11 w-9 shrink-0 items-center justify-center rounded-md border border-black/5 bg-[#e3eee6] text-[#376250] dark:bg-[#263d34] dark:text-[#bbe0cb]">
+              <span className="absolute inset-y-0 left-1 w-px bg-current opacity-20" />
+              <BookOpen size={16} aria-hidden="true" />
+            </span>
+            <h2 id={titleId} className="text-base font-semibold tracking-tight">New notebook</h2>
+          </header>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-neutral-300">Name</span>
             <input
-              id="notebook-name-input"
+              ref={nameInput}
               type="text"
-              autoFocus
-              placeholder="e.g. Research, Architecture, Notes"
               value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={handleKeyDown}
-              className="w-full h-11 rounded-xl bg-gray-100/90 dark:bg-[#1E1E1E] focus:bg-white dark:focus:bg-[#1E1E1E] border border-black/[0.06] dark:border-white/10 focus:border-black dark:focus:border-white px-4 text-sm text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-black/10 dark:focus:ring-white/10 transition-all outline-none"
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Untitled notebook"
+              className="h-10 w-full rounded-lg border border-black/15 bg-white/65 px-3 text-sm outline-none placeholder:text-stone-600 focus:border-[#47705b] focus:ring-2 focus:ring-[#47705b]/30 dark:border-white/20 dark:bg-black/25 dark:placeholder:text-neutral-400 dark:focus:border-[#a6cbb8] dark:focus:ring-[#a6cbb8]/30"
             />
-          </div>
+          </label>
         </div>
-
-        {/* Actions */}
-        <div className="flex items-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex-1 basis-0 px-5 py-2.5 rounded-xl border border-black/15 dark:border-white text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/10 transition cursor-pointer"
-          >
+        <footer className="flex items-center justify-end gap-2 border-t border-black/10 bg-white/20 px-6 py-3.5 dark:border-white/10 dark:bg-black/10">
+          <button type="button" onClick={() => dialog.current?.close()}
+            className="h-9 shrink-0 rounded-lg border border-black/10 bg-white/25 px-3 text-xs font-medium text-stone-700 hover:bg-white/65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#47705b] dark:border-white/15 dark:bg-white/5 dark:text-neutral-200 dark:hover:bg-white/10 dark:focus-visible:outline-[#a6cbb8]">
             Cancel
           </button>
-          <button
-            type="button"
-            disabled={!name.trim()}
-            onClick={() => handleSubmit()}
-            className="flex-1 basis-0 px-6 py-2.5 rounded-xl text-sm font-semibold text-white dark:text-black bg-black dark:bg-white hover:bg-gray-800 dark:hover:bg-gray-200 active:scale-[0.98] transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-sm"
-          >
-            Create Notebook
+          <button type="submit" disabled={!name.trim()}
+            className="h-9 shrink-0 rounded-lg bg-[#25433b] px-3.5 text-xs font-semibold text-white hover:bg-[#32564b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#47705b] disabled:opacity-50 dark:bg-[#bce0cc] dark:text-[#142e25] dark:hover:bg-[#d1efde] dark:focus-visible:outline-[#a6cbb8]">
+            Create notebook
           </button>
-        </div>
-      </div>
-    </div>
+        </footer>
+      </form>
+    </dialog>
   );
-};
-
+}

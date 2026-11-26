@@ -3,6 +3,8 @@ import { persist } from 'zustand/middleware';
 import type { AiMessage, AiSettings, AiThread, AiTone } from '../types';
 import { deletePageImage, getPageBlob, putAiImage } from './imageStore';
 import { loadImageBase64, streamGemini, type GeminiTurn } from '../utils/aiClient';
+import { useSettingsStore } from './useSettingsStore';
+import { useUiStore } from './useUiStore';
 
 export const AI_SYSTEM_PROMPT = `You are the AI study companion inside Notebook, an infinite-canvas personal notebook. The user shares screenshots of their canvas — diagrams, textbook pages, lecture slides, sketches, charts, code, handwriting, math, or anything else — and asks questions about them.
 
@@ -71,8 +73,13 @@ export const useAiStore = create<AiStore>()(
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
 
       startThreadFromCapture: async (blob, width, height) => {
+        if (!useSettingsStore.getState().aiEnabled) throw new Error('Ask AI is disabled');
         const imageKey = `ai:${newId()}`;
         await putAiImage(imageKey, blob);
+        if (!useSettingsStore.getState().aiEnabled) {
+          void deletePageImage(imageKey).catch(console.warn);
+          throw new Error('Ask AI is disabled');
+        }
 
         const thread: AiThread = {
           id: newId(),
@@ -91,9 +98,11 @@ export const useAiStore = create<AiStore>()(
 
       sendMessage: async (threadId, text) => {
         const trimmed = text.trim();
-        if (!trimmed) return;
+        if (!trimmed || !useSettingsStore.getState().aiEnabled || abortControllers.has(threadId)) return;
         const { settings } = get();
-        if (!settings.apiKey) return;
+        if (!settings.apiKey || !get().threads.some((thread) => thread.id === threadId)) return;
+        const controller = new AbortController();
+        abortControllers.set(threadId, controller);
 
         const userMessage: AiMessage = {
           id: newId(),
@@ -159,8 +168,10 @@ export const useAiStore = create<AiStore>()(
                 : { role: 'model' as const, text: m.text }
             );
 
-          const controller = new AbortController();
-          abortControllers.set(threadId, controller);
+          if (controller.signal.aborted) {
+            finalize(null);
+            return;
+          }
 
           await streamGemini({
             apiKey: settings.apiKey,
@@ -239,3 +250,11 @@ export const useAiStore = create<AiStore>()(
     }
   )
 );
+
+useSettingsStore.subscribe((state, previous) => {
+  if (state.aiEnabled || !previous.aiEnabled) return;
+  for (const controller of abortControllers.values()) controller.abort();
+  const ui = useUiStore.getState();
+  ui.setAiSidebarOpen(false);
+  if (ui.activeTool === 'ai-capture') ui.setActiveTool('select');
+});

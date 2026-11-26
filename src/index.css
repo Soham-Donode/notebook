@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Inter UI";
+  src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
@@ -22,6 +30,26 @@
   --color-dot:           #383838;
 }
 
+#infinite-canvas-container {
+  background-color: var(--color-canvas);
+}
+
+#infinite-canvas-container[data-paper="warm"] {
+  background-color: #f8f2e8;
+}
+
+.dark #infinite-canvas-container[data-paper="warm"] {
+  background-color: #292520;
+}
+
+#infinite-canvas-container[data-paper="cool"] {
+  background-color: #ecf2f7;
+}
+
+.dark #infinite-canvas-container[data-paper="cool"] {
+  background-color: #202831;
+}
+
 @theme {
   --color-canvas:        var(--color-canvas);
   --color-chrome:        var(--color-chrome);
@@ -32,6 +60,7 @@
   --color-dot:           var(--color-dot);
 
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "SF Pro", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-app: "Inter UI", var(--font-ui);
 }
 
 @layer base {
@@ -41,7 +70,7 @@
     overflow: hidden;              /* the canvas owns all scrolling */
     overscroll-behavior: none;     /* kills macOS rubber-band / swipe-back */
     touch-action: none;            /* disable browser/webview gesture scaling */
-    font-family: var(--font-ui);
+    font-family: var(--font-app);
     background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

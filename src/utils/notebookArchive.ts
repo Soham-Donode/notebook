@@ -171,6 +171,7 @@ function normaliseImportedNotebook(value: unknown): Notebook {
     .filter(isRecord)
     .map((rawSection) => {
       const viewport = isRecord(rawSection.viewport) ? rawSection.viewport : {};
+      const settings = isRecord(rawSection.settings) ? rawSection.settings : undefined;
       return {
         id: typeof rawSection.id === 'string' && rawSection.id ? rawSection.id : crypto.randomUUID(),
         name:
@@ -185,6 +186,10 @@ function normaliseImportedNotebook(value: unknown): Notebook {
               ? viewport.zoom
               : 1,
         },
+        settings: settings ? {
+          grid: settings.grid === 'show' || settings.grid === 'hide' ? settings.grid : 'default',
+          paper: settings.paper === 'warm' || settings.paper === 'cool' ? settings.paper : 'neutral',
+        } : undefined,
         elements: Array.isArray(rawSection.elements)
           ? rawSection.elements.filter(
               (element): element is CanvasElement =>
@@ -224,6 +229,7 @@ function normaliseImportedNotebook(value: unknown): Notebook {
       typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt)
         ? value.updatedAt
         : Date.now(),
+    favorite: value.favorite === true,
     sections,
   };
 }
@@ -538,6 +544,7 @@ export async function importNotebookArchive(
     updatedAt: Date.now(),
   };
   delete importedNotebook.folderPath;
+  delete importedNotebook.trashedAt;
 
   const tauri = isTauriEnvironment();
 

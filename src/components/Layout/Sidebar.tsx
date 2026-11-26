@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
+import { formatShortcut, useSettingsStore } from '../../store/useSettingsStore';
 import { Section } from '../../types';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
 
@@ -30,6 +31,7 @@ interface SidebarProps {
 export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScreen }) => {
   const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const searchShortcut = useSettingsStore((state) => state.shortcuts.search);
 
   const notebooks = useNotesStore((state) => state.notebooks);
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
@@ -285,10 +287,6 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
       }
     } else if (confirmDelete.type === 'notebook') {
       await deleteNotebook(confirmDelete.id);
-      window.dispatchEvent(new CustomEvent('notebook-toast', { detail: 'Notebook deleted' }));
-      if (notebooks.length <= 1) {
-        onGoToStartScreen?.();
-      }
     }
     setConfirmDelete(null);
   };
@@ -506,7 +504,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('notebook-open-command-palette'))}
-            title="Search sections and notebooks (⌘K)"
+            title={`Search sections and notebooks (${formatShortcut(searchShortcut)})`}
             className="w-full h-9 mb-3 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#252525] dark:hover:bg-[#2e2e2e] border border-black/[0.04] dark:border-white/[0.06] text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between transition-colors cursor-pointer group"
           >
             <span className="flex items-center gap-2">
@@ -514,7 +512,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
               <span className="font-normal">Search…</span>
             </span>
             <kbd className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/[0.05] dark:bg-white/10 text-gray-400 dark:text-gray-400 border border-black/[0.04] dark:border-white/[0.06]">
-              ⌘K
+              {formatShortcut(searchShortcut)}
             </kbd>
           </button>
 
@@ -642,13 +640,13 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
       {/* Confirmation Dialog for Deleting Section or Notebook */}
       <ConfirmDialog
         isOpen={confirmDelete !== null}
-        title={confirmDelete?.type === 'section' ? 'Delete Section' : 'Delete Notebook'}
+        title={confirmDelete?.type === 'section' ? 'Delete Section' : 'Move Notebook to Trash'}
         message={
           confirmDelete?.type === 'section'
             ? `Are you sure you want to delete "${confirmDelete?.name}"? All notes, images, and pages in this section will be permanently deleted.`
-            : `Are you sure you want to delete "${confirmDelete?.name}"? All sections, canvas notes, and imagery will be permanently removed.`
+            : `Move "${confirmDelete?.name}" to Trash? You can restore it from the notebook library.`
         }
-        confirmLabel={confirmDelete?.type === 'section' ? 'Delete Section' : 'Delete Notebook'}
+        confirmLabel={confirmDelete?.type === 'section' ? 'Delete Section' : 'Move to Trash'}
         isDestructive={true}
         onConfirm={handleConfirmDelete}
         onCancel={() => setConfirmDelete(null)}

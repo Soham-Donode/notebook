@@ -5,12 +5,32 @@ import {
   readFile,
   writeFile,
   remove,
+  rename,
   readDir,
 } from '@tauri-apps/plugin-fs';
 import { Notebook } from '../types';
 
 const ROOT_DIR = 'Notebook';
 const IMAGES_DIR = 'Notebook/images';
+
+async function replaceDocumentFile(path: string, bytes: Uint8Array): Promise<void> {
+  const temporaryPath = `${path}.pending-${crypto.randomUUID()}`;
+  const baseDir = BaseDirectory.Document;
+  try {
+    await writeFile(temporaryPath, bytes, { baseDir, createNew: true });
+    await rename(temporaryPath, path, { oldPathBaseDir: baseDir, newPathBaseDir: baseDir });
+  } catch (error) {
+    await remove(temporaryPath, { baseDir }).catch(() => undefined);
+    throw error;
+  }
+}
+// Metadata writes remain disabled until the initial scan completes successfully.
+// A failed or partial scan must never be followed by an overwrite of disk data.
+let metadataWritesEnabled = false;
+
+export function setMetadataWritesEnabled(enabled: boolean): void {
+  metadataWritesEnabled = enabled;
+}
 
 export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__);
@@ -111,12 +131,14 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
     const legacyJsonPath = `${ROOT_DIR}/notebooks.json`;
     const hasLegacyJson = await exists(legacyJsonPath, { baseDir: BaseDirectory.Document });
     if (!hasLegacyJson) return;
-
     console.log('[StorageService] Found legacy notebooks.json, migrating to per-notebook folders...');
     const bytes = await readFile(legacyJsonPath, { baseDir: BaseDirectory.Document });
     const raw = new TextDecoder().decode(bytes);
     const parsed = JSON.parse(raw);
 
+    if (!parsed || !Array.isArray(parsed.notebooks)) {
+      throw new Error('Invalid legacy notebook metadata');
+    }
     if (parsed && Array.isArray(parsed.notebooks)) {
       for (const nb of parsed.notebooks as Notebook[]) {
         const folder = getNotebookFolderName(nb);
@@ -130,9 +152,17 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
           await mkdir(imgDir, { baseDir: BaseDirectory.Document, recursive: true });
         }
 
-        // Write notebook.json
-        const nbData = JSON.stringify(nb, null, 2);
-        await writeFile(`${nbDir}/notebook.json`, new TextEncoder().encode(nbData), { baseDir: BaseDirectory.Document });
+        // Never overwrite metadata, even when retrying a partial migration.
+        const metadataPath = `${nbDir}/notebook.json`;
+        if (await exists(metadataPath, { baseDir: BaseDirectory.Document })) {
+          const existing = JSON.parse(new TextDecoder().decode(await readFile(metadataPath, { baseDir: BaseDirectory.Document }))) as Notebook;
+          if (existing.id !== nb.id) {
+            throw new Error(`Legacy migration folder collision: ${nbDir}`);
+          }
+        } else {
+          const nbData = JSON.stringify(nb, null, 2);
+          await replaceDocumentFile(metadataPath, new TextEncoder().encode(nbData));
+        }
 
         // Copy all images referenced by this notebook from legacy images/ to new folder
         for (const sec of nb.sections) {
@@ -146,34 +176,53 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
                 if (await exists(oldImgPath, { baseDir: BaseDirectory.Document })) {
                   if (!(await exists(newImgPath, { baseDir: BaseDirectory.Document }))) {
                     const imgBytes = await readFile(oldImgPath, { baseDir: BaseDirectory.Document });
-                    await writeFile(newImgPath, imgBytes, { baseDir: BaseDirectory.Document });
+                    await replaceDocumentFile(newImgPath, imgBytes);
                   }
+                } else if (!(await exists(newImgPath, { baseDir: BaseDirectory.Document }))) {
+                  throw new Error(`Missing legacy image ${safeKey}`);
                 }
               } catch (imgErr) {
-                console.warn(`[StorageService] Could not copy image ${safeKey}:`, imgErr);
+                throw new Error(`Could not migrate image ${safeKey}: ${String(imgErr)}`);
               }
             }
           }
         }
       }
 
-      // Remove legacy monolithic notebooks.json now that per-notebook folders exist
       await remove(legacyJsonPath, { baseDir: BaseDirectory.Document });
       console.log('[StorageService] Completed migration to per-notebook folders!');
     }
   } catch (err) {
     console.warn('[StorageService] Legacy migration notice:', err);
+    throw err;
   }
 }
 
 /**
  * Saves a single notebook to ~/Documents/Notebook/<folder>/notebook.json
  */
-export async function saveNotebookToDisk(notebook: Notebook): Promise<boolean> {
+let metadataWriteQueue: Promise<void> = Promise.resolve();
+const deletedNotebookIds = new Set<string>();
+const trashedNotebookIds = new Set<string>();
+
+export function saveNotebookToDisk(notebook: Notebook): Promise<boolean> {
+  if (deletedNotebookIds.has(notebook.id)) return Promise.resolve(true);
+  const save = metadataWriteQueue.then(() =>
+    trashedNotebookIds.has(notebook.id) ? true : writeNotebookToDisk(notebook)
+  );
+  metadataWriteQueue = save.then(() => undefined, () => undefined);
+  return save;
+}
+
+async function writeNotebookToDisk(notebook: Notebook): Promise<boolean> {
   if (!isTauriEnvironment()) return false;
+  if (!metadataWritesEnabled) {
+    console.error('[StorageService] Metadata save blocked because the startup scan has not succeeded.');
+    return false;
+  }
 
   try {
-    await initDocumentsStorage();
+    if (!(await initDocumentsStorage())) throw new Error('Could not initialize notebook storage');
     const folder = getNotebookFolderName(notebook);
     const nbDir = `${ROOT_DIR}/${folder}`;
     const imgDir = `${nbDir}/images`;
@@ -185,14 +234,40 @@ export async function saveNotebookToDisk(notebook: Notebook): Promise<boolean> {
       await mkdir(imgDir, { baseDir: BaseDirectory.Document, recursive: true });
     }
 
+    const metadataPath = `${nbDir}/notebook.json`;
+    if (await exists(metadataPath, { baseDir: BaseDirectory.Document })) {
+      const existing = JSON.parse(new TextDecoder().decode(await readFile(metadataPath, { baseDir: BaseDirectory.Document }))) as Notebook;
+      if (existing.id !== notebook.id) {
+        throw new Error(`Refusing to overwrite another notebook in ${nbDir}`);
+      }
+    }
     const data = JSON.stringify(notebook, null, 2);
     const encoded = new TextEncoder().encode(data);
-    await writeFile(`${nbDir}/notebook.json`, encoded, { baseDir: BaseDirectory.Document });
+    await replaceDocumentFile(metadataPath, encoded);
     return true;
   } catch (err) {
     console.error(`[StorageService] Failed to save notebook "${notebook.name}" to disk:`, err);
+    window.dispatchEvent(new CustomEvent('notebook-toast', {
+      detail: `Could not save "${notebook.name}". Check disk access and make a backup.`,
+    }));
     return false;
   }
+}
+
+/** Preserve the notebook and its assets in place while changing its visibility. */
+export async function setNotebookTrashed(notebook: Notebook): Promise<boolean> {
+  if (!isTauriEnvironment()) return true;
+  const { id, trashedAt } = notebook;
+  const change = metadataWriteQueue.then(async () => {
+    const saved = await writeNotebookToDisk(notebook);
+    if (saved) {
+      if (trashedAt) trashedNotebookIds.add(id);
+      else trashedNotebookIds.delete(id);
+    }
+    return saved;
+  });
+  metadataWriteQueue = change.then(() => undefined, () => undefined);
+  return change;
 }
 
 /**
@@ -201,22 +276,31 @@ export async function saveNotebookToDisk(notebook: Notebook): Promise<boolean> {
 export async function saveNotebooksToDisk(notebooks: Notebook[]): Promise<boolean> {
   if (!isTauriEnvironment()) return false;
 
-  let allOk = true;
-  for (const nb of notebooks) {
-    const ok = await saveNotebookToDisk(nb);
-    if (!ok) allOk = false;
-  }
-  return allOk;
+  // Enqueue the entire snapshot together, so another snapshot cannot insert
+  // its writes between individual notebooks from this one.
+  const results = await Promise.all(notebooks.map(saveNotebookToDisk));
+  return results.every(Boolean);
 }
 
 /**
  * Loads all notebooks by scanning each subfolder notebook.json
  */
-export async function loadAllNotebooksFromDisk(): Promise<Notebook[] | null> {
-  if (!isTauriEnvironment()) return null;
+let pendingNotebookScan: Promise<Notebook[]> | null = null;
+
+export function loadAllNotebooksFromDisk(): Promise<Notebook[]> {
+  if (!pendingNotebookScan) {
+    pendingNotebookScan = scanNotebooksFromDisk().finally(() => {
+      pendingNotebookScan = null;
+    });
+  }
+  return pendingNotebookScan;
+}
+
+async function scanNotebooksFromDisk(): Promise<Notebook[]> {
+  if (!isTauriEnvironment()) return [];
 
   try {
-    await initDocumentsStorage();
+    if (!(await initDocumentsStorage())) throw new Error('Could not initialize notebook storage');
     await migrateLegacyStorageIfPresent();
 
     const entries = await readDir(ROOT_DIR, { baseDir: BaseDirectory.Document });
@@ -231,15 +315,25 @@ export async function loadAllNotebooksFromDisk(): Promise<Notebook[] | null> {
           const bytes = await readFile(nbMetaPath, { baseDir: BaseDirectory.Document });
           const raw = new TextDecoder().decode(bytes);
           const nb = JSON.parse(raw) as Notebook;
-          if (nb && nb.id && nb.name) {
-            loadedNotebooks.push(nb);
+          if (!nb || typeof nb.id !== 'string' || typeof nb.name !== 'string' ||
+              !Array.isArray(nb.sections) || !nb.sections.every((section) =>
+                section && typeof section.id === 'string' && Array.isArray(section.elements)
+              )) {
+            throw new Error('Invalid notebook metadata');
           }
+          // The directory we actually scanned is authoritative, including for
+          // old notebooks whose display name has since changed.
+          loadedNotebooks.push({ ...nb, folderName: entry.name });
         }
       } catch (err) {
-        console.warn(`[StorageService] Failed to read notebook from ${entry.name}:`, err);
+        throw new Error(`Failed to read notebook from ${entry.name}: ${String(err)}`);
       }
     }
 
+    trashedNotebookIds.clear();
+    for (const notebook of loadedNotebooks) {
+      if (notebook.trashedAt) trashedNotebookIds.add(notebook.id);
+    }
     if (loadedNotebooks.length > 0) {
       // Sort most recently updated first
       loadedNotebooks.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
@@ -247,10 +341,10 @@ export async function loadAllNotebooksFromDisk(): Promise<Notebook[] | null> {
       return loadedNotebooks;
     }
 
-    return null;
+    return [];
   } catch (err) {
     console.error('[StorageService] Failed to load notebooks from disk:', err);
-    return null;
+    throw err;
   }
 }
 
@@ -260,18 +354,36 @@ export const loadNotebooksFromDisk = loadAllNotebooksFromDisk;
 /**
  * Deletes a notebook's directory from disk: ~/Documents/Notebook/<folder>/
  */
-export async function deleteNotebookFromDisk(notebook: Notebook): Promise<void> {
-  if (!isTauriEnvironment()) return;
+export async function deleteNotebookFromDisk(notebook: Notebook): Promise<boolean> {
+  if (!isTauriEnvironment()) return true;
+  deletedNotebookIds.add(notebook.id);
+  const deletion = metadataWriteQueue.then(() => removeNotebookDirectory(notebook));
+  metadataWriteQueue = deletion.then(() => undefined, () => undefined);
+  const deleted = await deletion;
+  if (!deleted) deletedNotebookIds.delete(notebook.id);
+  return deleted;
+}
 
+async function removeNotebookDirectory(notebook: Notebook): Promise<boolean> {
   try {
     const folder = getNotebookFolderName(notebook);
     const nbDir = `${ROOT_DIR}/${folder}`;
     if (await exists(nbDir, { baseDir: BaseDirectory.Document })) {
+      const metadataPath = `${nbDir}/notebook.json`;
+      if (!(await exists(metadataPath, { baseDir: BaseDirectory.Document }))) {
+        throw new Error('Notebook metadata is missing; refusing to delete the directory');
+      }
+      const existing = JSON.parse(new TextDecoder().decode(await readFile(metadataPath, { baseDir: BaseDirectory.Document }))) as Notebook;
+      if (existing.id !== notebook.id) {
+        throw new Error('Notebook directory belongs to a different notebook');
+      }
       await remove(nbDir, { baseDir: BaseDirectory.Document, recursive: true });
       console.log(`[StorageService] Deleted notebook directory ~/Documents/${nbDir}`);
     }
+    return true;
   } catch (err) {
     console.warn(`[StorageService] Failed to delete notebook directory for "${notebook.name}":`, err);
+    return false;
   }
 }
 
@@ -296,7 +408,7 @@ export async function saveImageToDisk(key: string, blob: Blob, notebookFolderNam
 
     const targetPath = `${targetDir}/${safeName}`;
     const arrayBuffer = await blob.arrayBuffer();
-    await writeFile(targetPath, new Uint8Array(arrayBuffer), { baseDir: BaseDirectory.Document });
+    await replaceDocumentFile(targetPath, new Uint8Array(arrayBuffer));
     return true;
   } catch (err) {
     console.error(`[StorageService] Failed to save image ${key} to disk:`, err);

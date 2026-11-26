@@ -6,8 +6,10 @@ import {
   type FC,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, ArrowRightLeft } from 'lucide-react';
+import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, FileText } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useUiStore } from '../../store/useUiStore';
+import { buildWorkspaceIndex } from '../../utils/workspaceSearch';
 import {
   searchAndRankItems,
   type SearchItem,
@@ -17,11 +19,10 @@ import {
 interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
-  /** 'notebooks' = start screen (show only notebooks). 'sections' = inside a notebook (show sections; typing > switches to notebook switcher). */
-  mode?: 'notebooks' | 'sections';
+  onSettingsClick: () => void;
 }
 
-export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode = 'sections' }) => {
+export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSettingsClick }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -34,64 +35,43 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
   const setActiveNotebook = useNotesStore((state) => state.setActiveNotebook);
   const navigateToSection = useNotesStore((state) => state.navigateToSection);
 
-  // When in 'sections' mode and query starts with '>', switch to notebook switcher
-  const isNotebookSwitcher = mode === 'sections' && query.startsWith('>');
-  const effectiveQuery = isNotebookSwitcher ? query.slice(1).trimStart() : query;
-
-  // Build search items based on effective mode
+  const commandMode = query.startsWith('>');
+  const effectiveQuery = commandMode ? query.slice(1).trimStart() : query;
   const allSearchItems = useMemo<SearchItem[]>(() => {
-    const items: SearchItem[] = [];
-
-    if (mode === 'notebooks' || isNotebookSwitcher) {
-      // Show all notebooks
-      for (const nb of notebooks) {
-        const isCurrentNb = nb.id === activeNotebookId;
-        items.push({
-          id: `notebook-${nb.id}`,
-          type: 'notebook',
-          title: nb.name,
-          notebookId: nb.id,
-          notebookName: nb.name,
-          sectionCount: nb.sections.length,
-          isCurrentNotebook: isCurrentNb,
-          isCurrentNotebookSection: false,
-        });
-      }
-    } else {
-      // Inside a notebook: only sections of the active notebook
-      const activeNb = notebooks.find((nb) => nb.id === activeNotebookId);
-      if (activeNb) {
-        for (const sec of activeNb.sections) {
-          items.push({
-            id: `section-${activeNb.id}-${sec.id}`,
-            type: 'section',
-            title: sec.name,
-            notebookId: activeNb.id,
-            notebookName: activeNb.name,
-            sectionId: sec.id,
-            isCurrentNotebook: true,
-            isCurrentNotebookSection: true,
-          });
-        }
-      }
-    }
-
-    return items;
-  }, [notebooks, activeNotebookId, mode, isNotebookSwitcher]);
+    if (!isOpen) return [];
+    return buildWorkspaceIndex(notebooks, activeNotebookId);
+  }, [isOpen, notebooks, activeNotebookId]);
 
   const results: ScoredSearchItem[] = useMemo(() => {
-    return searchAndRankItems(allSearchItems, effectiveQuery);
-  }, [allSearchItems, effectiveQuery]);
+    if (!commandMode) {
+      const items = effectiveQuery.trim() ? allSearchItems :
+        allSearchItems.filter(({ type }) => type === 'notebook' || type === 'section');
+      return searchAndRankItems(items, effectiveQuery).slice(0, 60);
+    }
+    const commands: Array<[string, () => void]> = [['Open settings', onSettingsClick]];
+    if (activeNotebookId) {
+      commands.push(
+        ['Return to library', () => setActiveNotebook(null)],
+        ['Toggle sidebar', () => useUiStore.getState().toggleSidebar()],
+        ['Reset canvas view', () => useNotesStore.getState().resetViewport()],
+      );
+    }
+    return searchAndRankItems(commands.map(([title, run]) => ({
+      id: `command-${title}`, type: 'command', title, run,
+      notebookId: '', notebookName: '', isCurrentNotebook: false, isCurrentNotebookSection: false,
+    })), effectiveQuery);
+  }, [activeNotebookId, allSearchItems, commandMode, effectiveQuery, onSettingsClick, setActiveNotebook]);
 
   // Reset state on open
   useEffect(() => {
     if (isOpen) {
       setQuery('');
       setSelectedIndex(0);
-      setTimeout(() => {
+      const focusTimer = setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
       }, 30);
+      return () => clearTimeout(focusTimer);
     }
   }, [isOpen]);
 
@@ -99,7 +79,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
 
   useEffect(() => {
     if (itemRefs.current[selectedIndex]) {
-      itemRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      itemRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' });
     }
   }, [selectedIndex]);
 
@@ -108,8 +88,13 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
   const handleSelect = (scoredItem?: ScoredSearchItem) => {
     if (!scoredItem) return;
     const item = scoredItem.item;
-    if (item.type === 'section' && item.sectionId) {
+    if (item.run) {
+      item.run();
+    } else if (item.sectionId) {
+      useUiStore.getState().setEditingId(null);
+      useUiStore.getState().setSelectedId(item.elementId ?? null);
       navigateToSection(item.notebookId, item.sectionId);
+      if (item.elementId) useNotesStore.getState().resetViewport();
     } else if (item.type === 'notebook') {
       setActiveNotebook(item.notebookId);
     }
@@ -141,19 +126,13 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
       <span>
         {title.split('').map((char, idx) =>
           indexSet.has(idx) ? (
-            <span key={idx} className="font-bold text-white underline decoration-white/30">{char}</span>
+            <span key={idx} className="font-bold underline decoration-current/35">{char}</span>
           ) : (
             <span key={idx}>{char}</span>
           )
         )}
       </span>
     );
-  };
-
-  const getPlaceholder = () => {
-    if (isNotebookSwitcher) return 'Switch to notebook…';
-    if (mode === 'notebooks') return 'Search notebooks…';
-    return 'Search sections…  type > to switch notebooks';
   };
 
   return (
@@ -163,26 +142,20 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[580px] rounded-2xl flex flex-col overflow-hidden no-drag"
-        style={{
-          background: 'rgba(12,16,28,0.82)',
-          border: '1px solid rgba(255,255,255,0.12)',
-          backdropFilter: 'blur(32px)',
-          WebkitBackdropFilter: 'blur(32px)',
-          boxShadow: '0 32px 80px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.04)',
-        }}
+        role="dialog"
+        aria-label="Quick switcher"
+        className="flex max-h-[70vh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-black/10 bg-white text-gray-900 shadow-2xl dark:border-white/15 dark:bg-[#242424] dark:text-gray-100 no-drag"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input */}
         <div
-          className="flex items-center px-4 py-3.5 gap-3"
-          style={{ borderBottom: '1px solid rgba(255,255,255,0.07)' }}
+          className="flex items-center gap-3 border-b border-black/10 px-4 py-3.5 dark:border-white/10"
         >
           {/* Icon: switch between search and switcher icon */}
-          {isNotebookSwitcher ? (
-            <ArrowRightLeft size={16} className="text-emerald-400 shrink-0" />
+          {commandMode ? (
+            <Command size={16} className="text-emerald-400 shrink-0" />
           ) : (
-            <Search size={16} className="text-white/35 shrink-0" />
+            <Search size={16} className="shrink-0 text-gray-500 dark:text-gray-400" />
           )}
 
           <input
@@ -191,85 +164,77 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={getPlaceholder()}
-            className="flex-1 bg-transparent text-[14px] text-white/90 placeholder-white/25 outline-none font-normal"
+            aria-label={commandMode ? 'Search commands' : 'Search workspace'}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="notebook-search-results"
+            aria-activedescendant={results[selectedIndex] ? `search-result-${selectedIndex}` : undefined}
+            placeholder={commandMode ? 'Search commands…' : 'Search notebooks, notes, and documents…'}
+            className="min-w-0 flex-1 bg-transparent text-sm placeholder-gray-500 outline-none dark:placeholder-gray-400"
           />
 
           <kbd
-            className="shrink-0 px-1.5 py-0.5 text-[10px] font-medium tracking-wide rounded-md text-white/30"
-            style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.1)' }}
+            className="shrink-0 rounded-md bg-black/5 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-white/10 dark:text-gray-400"
           >
             ESC
           </kbd>
         </div>
 
         {/* Results List */}
-        <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-0.5 max-h-[400px] min-h-[120px]">
+        <div ref={listRef} id="notebook-search-results" role="listbox" aria-label="Search results"
+          className="min-h-0 max-h-[400px] flex-1 space-y-0.5 overflow-y-auto p-2">
           {results.length === 0 ? (
             <div className="py-14 px-4 text-center">
-              <Search size={26} className="mx-auto mb-3 text-white/15" />
-              <p className="text-xs font-medium text-white/30">
-                {effectiveQuery
-                  ? `No ${isNotebookSwitcher || mode === 'notebooks' ? 'notebooks' : 'sections'} matching "${effectiveQuery}"`
-                  : `No ${isNotebookSwitcher || mode === 'notebooks' ? 'notebooks' : 'sections'} found`}
+              <Search size={26} className="mx-auto mb-3 text-gray-400" />
+              <p className="text-xs font-medium text-gray-600 dark:text-gray-400">
+                {effectiveQuery ? `No results matching “${effectiveQuery}”` : 'No results yet'}
               </p>
             </div>
           ) : (
             results.map((scored, index) => {
               const item = scored.item;
               const isSelected = index === selectedIndex;
-              const isSection = item.type === 'section';
+              const Icon = item.type === 'command' ? Command : item.type === 'notebook' ? NotebookIcon :
+                item.type === 'section' ? Layers : FileText;
 
               return (
                 <div
                   key={item.id}
+                  id={`search-result-${index}`}
+                  role="option"
+                  aria-selected={isSelected}
                   ref={(el) => { itemRefs.current[index] = el; }}
                   onMouseEnter={() => setSelectedIndex(index)}
                   onClick={() => handleSelect(scored)}
-                  className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between text-xs cursor-pointer select-none transition-all"
-                  style={{
-                    background: isSelected ? 'rgba(255,255,255,0.1)' : 'transparent',
-                    border: isSelected ? '1px solid rgba(255,255,255,0.1)' : '1px solid transparent',
-                  }}
-                  onMouseLeave={(e) => {
-                    if (index !== selectedIndex) {
-                      e.currentTarget.style.background = 'transparent';
-                    }
-                  }}
+                  className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-xs aria-selected:bg-black/5 dark:aria-selected:bg-white/10"
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1 mr-2">
                     {/* Icon */}
                     <div
-                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                      style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.08)' }}
+                       className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-black/5 dark:bg-white/10"
                     >
-                      {isSection ? (
-                        <Layers size={14} strokeWidth={2} className="text-white/50" />
-                      ) : (
-                        <NotebookIcon size={14} strokeWidth={2} className="text-white/50" />
-                      )}
+                      <Icon size={14} strokeWidth={2} className="text-gray-600 dark:text-gray-400" />
                     </div>
 
                     {/* Title & subtitle */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 truncate">
-                        <span className="font-medium text-[13px] text-white/85 truncate">
+                        <span className="truncate text-[13px] font-medium">
                           {renderTitle(item.title, scored.indices)}
                         </span>
-                        {!isSection && item.isCurrentNotebook && (
+                        {item.type === 'notebook' && item.isCurrentNotebook && (
                           <span
-                            className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium text-white/50"
-                            style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.08)' }}
+                            className="shrink-0 rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-medium dark:bg-white/10"
                           >
                             Current
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-white/30 truncate mt-0.5">
-                        {isSection ? (
-                          <span>In &ldquo;{item.notebookName}&rdquo;</span>
-                        ) : (
+                      <div className="mt-0.5 truncate text-[11px] text-gray-600 dark:text-gray-400">
+                        {item.type === 'notebook' ? (
                           <span>{item.sectionCount} {item.sectionCount === 1 ? 'section' : 'sections'}</span>
+                        ) : item.sectionId && (
+                          <span>{item.notebookName}{item.elementId && ` / ${item.sectionName}`}</span>
                         )}
                       </div>
                     </div>
@@ -278,13 +243,12 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
                   {/* Right side */}
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className="text-[10px] uppercase font-semibold tracking-wider text-white/25 px-1.5 py-0.5 rounded"
-                      style={{ background: 'rgba(255,255,255,0.05)' }}
+                      className="rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-gray-600 dark:bg-white/10 dark:text-gray-400"
                     >
-                      {isSection ? 'Section' : 'Notebook'}
+                       {item.type}
                     </span>
                     {isSelected && (
-                      <span className="flex items-center gap-1 text-[11px] font-medium text-white/40 pl-1">
+                      <span className="hidden items-center gap-1 pl-1 text-[11px] font-medium text-gray-600 sm:flex dark:text-gray-400">
                         <span>Open</span>
                         <CornerDownLeft size={11} strokeWidth={2.2} />
                       </span>
@@ -298,21 +262,20 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, mode 
 
         {/* Footer hint */}
         <div
-          className="px-4 py-2.5 flex items-center gap-4"
-          style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}
+          className="flex shrink-0 items-center gap-4 border-t border-black/10 px-4 py-2.5 text-gray-600 dark:border-white/10 dark:text-gray-400"
         >
-          <span className="text-[11px] text-white/20 flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5 text-[11px]">
             <kbd className="px-1 py-0.5 rounded text-[10px]" style={{ background: 'rgba(255,255,255,0.07)' }}>↑↓</kbd>
             navigate
           </span>
-          <span className="text-[11px] text-white/20 flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5 text-[11px]">
             <kbd className="px-1 py-0.5 rounded text-[10px]" style={{ background: 'rgba(255,255,255,0.07)' }}>↵</kbd>
             open
           </span>
-          {mode === 'sections' && !isNotebookSwitcher && (
-            <span className="text-[11px] text-white/20 flex items-center gap-1.5">
+          {!commandMode && (
+            <span className="flex items-center gap-1.5 text-[11px]">
               <kbd className="px-1 py-0.5 rounded text-[10px]" style={{ background: 'rgba(255,255,255,0.07)' }}>&gt;</kbd>
-              switch notebook
+              commands
             </span>
           )}
         </div>

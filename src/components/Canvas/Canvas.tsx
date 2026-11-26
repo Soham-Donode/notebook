@@ -9,6 +9,7 @@ import {
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useAiStore } from '../../store/aiStore';
 import {
   calculateCursorZoom,
@@ -70,6 +71,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const shapeColorDefault = useUiStore((state) => state.shapeDefaults.color);
 
   const theme = useThemeStore((state) => state.theme);
+  const showCanvasGrid = useSettingsStore((state) => state.showCanvasGrid);
+  const aiEnabled = useSettingsStore((state) => state.aiEnabled);
   const isDark = theme === 'dark';
 
   // Fallback viewport
@@ -241,6 +244,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
   /** Sends the current selection (or context-menu target) to the AI sidebar. */
   const handleAskSelection = useCallback(() => {
+    if (!useSettingsStore.getState().aiEnabled) return;
     if (aiCaptureBusyRef.current) return;
     const ui = useUiStore.getState();
     const ids = new Set<string>([
@@ -420,7 +424,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable ||
-        Boolean(target?.closest('.ProseMirror')) ||
+        Boolean(target?.closest?.('.ProseMirror')) ||
         activeEl?.tagName === 'INPUT' ||
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.isContentEditable ||
@@ -478,7 +482,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable ||
-        Boolean(target?.closest('.ProseMirror')) ||
+        Boolean(target?.closest?.('.ProseMirror')) ||
         activeEl?.tagName === 'INPUT' ||
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.isContentEditable ||
@@ -500,7 +504,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       }
 
       // Alt+A (⌥A on macOS): send the current selection to the Ask sidebar
-      if (!isInput && !e.metaKey && !e.ctrlKey && e.altKey && e.code === 'KeyA') {
+      if (useSettingsStore.getState().aiEnabled && !isInput && !e.metaKey && !e.ctrlKey && e.altKey && e.code === 'KeyA') {
         e.preventDefault();
         handleAskSelection();
         return;
@@ -1194,7 +1198,10 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     ? activeSection?.elements.find((el) => el.id === contextMenu.elementId) ?? null
     : null;
 
-  const gridStyle = getDotGridStyle(viewport);
+  const pageGrid = activeSection?.settings?.grid;
+  const gridVisible = pageGrid === 'show' || (pageGrid !== 'hide' && showCanvasGrid);
+  const gridStyle = gridVisible ? getDotGridStyle(viewport) : { backgroundImage: 'none' };
+  const pagePaper = activeSection?.settings?.paper;
 
   const cursorClass = isPanning
     ? 'cursor-grabbing'
@@ -1223,9 +1230,9 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       onPointerCancel={handlePointerUp}
       onContextMenu={handleContextMenu}
       className={`relative w-full h-full overflow-hidden select-none outline-none ${cursorClass}`}
+      data-paper={pagePaper}
       style={{
         ...gridStyle,
-        backgroundColor: 'var(--color-canvas)',
       }}
     >
       <WorldLayer viewport={viewport}>
@@ -1404,7 +1411,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           canvasX={contextMenu.canvasX}
           canvasY={contextMenu.canvasY}
           onClose={() => setContextMenu(null)}
-          onAskSelection={handleAskSelection}
+           onAskSelection={aiEnabled ? handleAskSelection : undefined}
           onCreateNote={(x, y) => {
             setContextMenu(null);
             onDoubleClickCanvas?.(x, y);

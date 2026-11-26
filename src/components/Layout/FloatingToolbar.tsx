@@ -19,6 +19,7 @@ import {
   Square,
   Sun,
   Moon,
+  Settings,
   Bold,
   Palette,
   Sparkles,
@@ -29,9 +30,10 @@ import { useThemeStore } from '../../store/useThemeStore';
 import { CanvasElement, TextElement } from '../../types';
 
 interface FloatingToolbarProps {
+  onPageSettingsClick?: () => void;
   onAddDocumentClick: () => void;
   onExportPdfClick?: () => void;
-  onAiClick: () => void;
+  onAiClick?: () => void;
 }
 
 const FONT_FAMILIES = [
@@ -57,6 +59,7 @@ const TEXT_COLORS = [
 ];
 
 export const FloatingToolbar: FC<FloatingToolbarProps> = ({
+  onPageSettingsClick,
   onAddDocumentClick,
   onExportPdfClick,
   onAiClick,
@@ -198,19 +201,19 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
         className="h-8 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#333333] dark:hover:bg-[#3e3e3e] active:scale-95 text-gray-800 dark:text-gray-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border border-black/[0.04] dark:border-white/[0.06] shrink-0 whitespace-nowrap"
       >
         <FileUp size={14} className="text-gray-900 dark:text-gray-100 shrink-0" />
-        <span className="whitespace-nowrap">Import</span>
+        <span className="hidden whitespace-nowrap @2xl:inline">Import</span>
       </button>
 
       {/* Ask AI button — toggles the floating AI sidebar */}
-      <button
+      {onAiClick && <button
         type="button"
         onClick={onAiClick}
         title="Ask AI about your canvas"
         className="h-8 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#333333] dark:hover:bg-[#3e3e3e] active:scale-95 text-gray-800 dark:text-gray-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border border-black/[0.04] dark:border-white/[0.06] shrink-0 whitespace-nowrap"
       >
         <Sparkles size={14} className="text-gray-500 dark:text-gray-400 shrink-0" />
-        <span className="whitespace-nowrap">Ask</span>
-      </button>
+        <span className="hidden whitespace-nowrap @2xl:inline">Ask</span>
+      </button>}
 
       {/* Hand / Select / Arrow / Rectangle tool segmented toggle */}
       <div className="flex items-center p-0.5 rounded-xl bg-gray-100/90 dark:bg-[#333333] border border-black/[0.04] dark:border-white/[0.06] h-8 shrink-0">
@@ -439,6 +442,14 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
 
         {isMenuOpen && (
           <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl shadow-[0_16px_36px_rgba(0,0,0,0.18)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.5)] border border-black/[0.08] dark:border-white/[0.1] p-1.5 z-50 animate-fade-in no-drag">
+            {onPageSettingsClick && <button
+              type="button"
+              onClick={() => { setIsMenuOpen(false); onPageSettingsClick(); }}
+              className="w-full px-3 py-2 rounded-lg text-left text-xs text-gray-800 dark:text-gray-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer font-medium"
+            >
+              <Settings size={14} />
+              Page Settings…
+            </button>}
             {/* Dark Mode Toggle Button */}
             <button
               type="button"
@@ -504,4 +515,3 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
     </div>
   );
 };
-

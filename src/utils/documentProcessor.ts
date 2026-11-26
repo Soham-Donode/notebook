@@ -1,4 +1,3 @@
-import html2canvas from 'html2canvas-pro';
 import { putPageImage } from '../store/imageStore';
 import { PdfPageElement, Viewport } from '../types';
 import { getPageRasterScale, normalizePageSize } from './pageSizing';
@@ -44,6 +43,7 @@ async function waitForPageAssets(node: HTMLElement) {
 }
 
 async function rasterizePage(node: HTMLElement, naturalWidth: number, naturalHeight: number): Promise<Blob> {
+  const { default: html2canvas } = await import('html2canvas-pro');
   const scale = getPageRasterScale(naturalWidth, naturalHeight);
 
   const canvas = await html2canvas(node, {

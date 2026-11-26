@@ -42,7 +42,7 @@ interface CanvasContextMenuProps {
   canvasY: number;
   onClose: () => void;
   onCreateNote: (canvasX: number, canvasY: number) => void;
-  onAskSelection: () => void;
+  onAskSelection?: () => void;
 }
 
 interface MenuItemProps {
@@ -206,13 +206,12 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     >
       {element ? (
         <>
-          <MenuItem
-            icon={<Sparkles size={14} />}
-            label="Ask"
-            shortcut="⌥A"
-            onClick={run(onAskSelection)}
-          />
-          <Separator />
+          {onAskSelection && (
+            <>
+              <MenuItem icon={<Sparkles size={14} />} label="Ask" shortcut="⌥A" onClick={run(onAskSelection)} />
+              <Separator />
+            </>
+          )}
 
           {element.type === 'text' && (
             <>

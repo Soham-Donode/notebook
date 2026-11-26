@@ -2,6 +2,7 @@ import type { CanvasElement, Viewport } from '../types';
 import { captureCanvasRegion } from './captureRegion';
 import { useAiStore } from '../store/aiStore';
 import { useUiStore } from '../store/useUiStore';
+import { useSettingsStore } from '../store/useSettingsStore';
 
 export interface CanvasBBox {
   x: number;
@@ -63,6 +64,7 @@ export async function sendCanvasRegionToAI(params: {
   firstMessage?: string;
 }): Promise<string> {
   const { container, region, viewport, firstMessage } = params;
+  if (!useSettingsStore.getState().aiEnabled) throw new Error('Ask AI is disabled');
 
   const shot = await captureCanvasRegion(container, region, viewport);
   const threadId = await useAiStore.getState().startThreadFromCapture(shot.blob, shot.width, shot.height);

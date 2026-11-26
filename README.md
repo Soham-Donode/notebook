@@ -57,6 +57,18 @@ folder. Use the Tauri app to verify native persistence, dialogs, and clipboard
 behavior. See `IMPLEMENTATION_PLAN.md` and `PROGRESS.md` for known risks and
 outstanding work.
 
+- **App Settings:** use the gear in the library or `⌘,` / `Ctrl+,` to change
+  appearance, new-note defaults, shortcut bindings, or disable Ask AI.
+- **Page Settings:** open the canvas toolbar’s **More options → Page Settings**
+  to set a paper tone or override the grid for the current section.
+- **Library:** star notebooks to keep them in Favorites, and restore a notebook
+  from Trash if you remove it by mistake.
+- **Workspace search:** use `⌘K` / `Ctrl+K` by default to find a notebook,
+  section, note or imported page by name. Type `>` to run an app action.
+
+The interface uses the bundled Inter font (SIL Open Font License), while notes
+keep their own font settings.
+
 ---
 
 ## ✦ The stack

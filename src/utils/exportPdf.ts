@@ -1,5 +1,3 @@
-import html2canvas from 'html2canvas-pro';
-import { jsPDF } from 'jspdf';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
 import {
@@ -835,6 +833,11 @@ export async function exportSectionToPdf(
     if (!savePath.toLowerCase().endsWith('.pdf')) savePath = `${savePath}.pdf`;
   }
 
+  assertLive(signal);
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import('html2canvas-pro'),
+    import('jspdf'),
+  ]);
   assertLive(signal);
   onProgress?.({ phase: 'preparing', done: 0, total: 1, message: 'Preparing export…' });
   await nextFrame();

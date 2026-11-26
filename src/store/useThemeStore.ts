@@ -1,62 +1,60 @@
 import { create } from 'zustand';
 
 export type Theme = 'light' | 'dark';
+export type ThemePreference = Theme | 'system';
 
 interface ThemeState {
   theme: Theme;
-  setTheme: (theme: Theme) => void;
+  preference: ThemePreference;
+  setTheme: (preference: ThemePreference) => void;
   toggleTheme: () => void;
 }
 
 const STORAGE_KEY = 'notebook-theme';
+const systemTheme = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-color-scheme: dark)')
+  : undefined;
 
-function getInitialTheme(): Theme {
-  if (typeof window === 'undefined') return 'light';
+function readPreference(): ThemePreference {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === 'light' || stored === 'dark') {
-      return stored;
-    }
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-  } catch (err) {
-    console.warn('Could not read stored theme:', err);
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch {
+    // The OS preference is also available when local storage is disabled.
   }
-  return 'light';
+  return 'system';
 }
 
-function applyThemeToDocument(theme: Theme) {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  if (theme === 'dark') {
-    root.classList.add('dark');
-  } else {
-    root.classList.remove('dark');
+function applyTheme(preference: ThemePreference): Theme {
+  const theme = preference === 'system' ? (systemTheme?.matches ? 'dark' : 'light') : preference;
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.style.colorScheme = theme;
   }
+  return theme;
 }
 
-// Initialize on script load
-const initialTheme = getInitialTheme();
-applyThemeToDocument(initialTheme);
-
-export const useThemeStore = create<ThemeState>((set) => ({
-  theme: initialTheme,
-  setTheme: (theme) => {
+const initialPreference = readPreference();
+export const useThemeStore = create<ThemeState>((set, get) => ({
+  preference: initialPreference,
+  theme: applyTheme(initialPreference),
+  setTheme: (preference) => {
     try {
-      localStorage.setItem(STORAGE_KEY, theme);
-    } catch {}
-    applyThemeToDocument(theme);
-    set({ theme });
+      localStorage.setItem(STORAGE_KEY, preference);
+    } catch {
+      // Still apply the preference for this session.
+    }
+    set({ preference, theme: applyTheme(preference) });
   },
-  toggleTheme: () => {
-    set((state) => {
-      const nextTheme: Theme = state.theme === 'light' ? 'dark' : 'light';
-      try {
-        localStorage.setItem(STORAGE_KEY, nextTheme);
-      } catch {}
-      applyThemeToDocument(nextTheme);
-      return { theme: nextTheme };
-    });
-  },
+  toggleTheme: () => get().setTheme(get().theme === 'light' ? 'dark' : 'light'),
 }));
+
+const onSystemThemeChange = () => {
+  if (useThemeStore.getState().preference === 'system') {
+    useThemeStore.setState({ theme: applyTheme('system') });
+  }
+};
+systemTheme?.addEventListener('change', onSystemThemeChange);
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => systemTheme?.removeEventListener('change', onSystemThemeChange));
+}

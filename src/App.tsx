@@ -1,16 +1,18 @@
 import { useRef, useEffect, useState, useCallback, type ChangeEvent } from 'react';
 import { useNotesStore } from './store/useNotesStore';
 import { useUiStore } from './store/useUiStore';
+import { useSettingsStore } from './store/useSettingsStore';
 import { collectGarbage, putPageImage } from './store/imageStore';
 import { initDocumentsStorage, saveNotebooksToDisk } from './services/storageService';
 import { StartScreen } from './components/Screens/StartScreen';
 import { CreateNotebookDialog } from './components/Screens/CreateNotebookDialog';
 import { PdfExportDialog } from './components/Screens/PdfExportDialog';
+import { SettingsDialog } from './components/Screens/SettingsDialog';
+import { PageSettingsDialog } from './components/Screens/PageSettingsDialog';
 import { Sidebar } from './components/Layout/Sidebar';
 import { Canvas } from './components/Canvas/Canvas';
 import { FloatingToolbar } from './components/Layout/FloatingToolbar';
 import { CanvasElements } from './components/Canvas/CanvasElements';
-import { processPdfFile } from './utils/pdfProcessor';
 import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/documentProcessor';
 import { insertElementsAt, isCopiedPlainText } from './utils/elementActions';
 import { CanvasElement, ImageElement, TextElement } from './types';
@@ -22,6 +24,7 @@ import { plainTextToHtml } from './utils/plainText';
 export default function App() {
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
+  const aiEnabled = useSettingsStore((state) => state.aiEnabled);
   const notebooks = useNotesStore((state) => state.notebooks);
 
   const activeNotebook = notebooks.find((nb) => nb.id === activeNotebookId);
@@ -43,6 +46,9 @@ export default function App() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isPdfDialogOpen, setIsPdfDialogOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [pageSettingsId, setPageSettingsId] = useState<string | null>(null);
+  const [storageStatus, setStorageStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -67,39 +73,33 @@ export default function App() {
     return () => window.removeEventListener('notebook-toast', onToast);
   }, []);
 
-  // Global shortcuts: Command + K (Search), Ctrl + B (Sidebar), Cmd+← (Home)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K' || e.code === 'KeyK')) {
+      if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey ||
+          e.metaKey === e.ctrlKey || document.querySelector('dialog[open]')) return;
+      const key = e.key.toLowerCase();
+      const { shortcuts } = useSettingsStore.getState();
+      if (key === ',') {
+        e.preventDefault();
+        setIsCommandPaletteOpen(false);
+        setIsSettingsOpen(true);
+        return;
+      }
+      if (key === shortcuts.search) {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
         return;
       }
 
-      // Cmd+J → go back to start screen (skip only if editing a text element)
-      if ((e.metaKey || e.ctrlKey) && (e.key === 'j' || e.key === 'J' || e.code === 'KeyJ')) {
-        const isEditing = !!useUiStore.getState().editingId;
-        if (!isEditing) {
-          e.preventDefault();
-          e.stopPropagation();
-          useNotesStore.getState().setActiveNotebook(null);
-          return;
-        }
-      }
-
-      const isB = e.key === 'b' || e.key === 'B' || e.code === 'KeyB';
-      if (isB) {
-        const target = e.target as HTMLElement | null;
-        const isInput =
-          target?.tagName === 'INPUT' ||
-          target?.tagName === 'TEXTAREA' ||
-          target?.isContentEditable ||
-          Boolean(target?.closest('.ProseMirror'));
-
-        if (e.ctrlKey || (!isInput && e.metaKey)) {
-          e.preventDefault();
-          useUiStore.getState().toggleSidebar();
-        }
+      const target = e.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest?.('input, textarea, select, .ProseMirror') ||
+          useUiStore.getState().editingId || !useNotesStore.getState().activeNotebookId) return;
+      if (key === shortcuts.library) {
+        e.preventDefault();
+        useNotesStore.getState().setActiveNotebook(null);
+      } else if (key === shortcuts.sidebar) {
+        e.preventDefault();
+        useUiStore.getState().toggleSidebar();
       }
     };
 
@@ -132,7 +132,11 @@ export default function App() {
   useEffect(() => {
     initDocumentsStorage()
       .then(async () => {
-        await useNotesStore.getState().hydrateFromDisk();
+        const hydrated = await useNotesStore.getState().hydrateFromDisk();
+        if (!hydrated) {
+          setStorageStatus('error');
+          return;
+        }
         const state = useNotesStore.getState();
         const nbs = state.notebooks;
         if (nbs && nbs.length > 0) {
@@ -146,10 +150,9 @@ export default function App() {
             }
           }
 
-          // Persist notebooks to ~/Documents/Notebook
-          await saveNotebooksToDisk(nbs);
-          const liveKeys = new Set<string>();
-          for (const nb of nbs) {
+        }
+        const liveKeys = new Set<string>();
+        for (const nb of [...nbs, ...state.trashedNotebooks]) {
             for (const sec of nb.sections) {
               for (const el of sec.elements) {
                 if ((el.type === 'pdf-page' || el.type === 'image') && el.imageKey) {
@@ -157,15 +160,18 @@ export default function App() {
                 }
               }
             }
-          }
-          // AI-capture screenshots referenced by AI threads stay alive too.
-          for (const thread of useAiStore.getState().threads) {
-            if (thread.imageKey) liveKeys.add(thread.imageKey);
-          }
-          collectGarbage(liveKeys).catch(console.error);
         }
+        // AI-capture screenshots referenced by AI threads stay alive too.
+        for (const thread of useAiStore.getState().threads) {
+          if (thread.imageKey) liveKeys.add(thread.imageKey);
+        }
+        collectGarbage(liveKeys).catch(console.error);
+        setStorageStatus('ready');
       })
-      .catch((err) => console.error('Error initializing Documents storage:', err));
+      .catch((err) => {
+        console.error('Error initializing Documents storage:', err);
+        setStorageStatus('error');
+      });
   }, []);
 
   // Ensure any in-progress note editing and state is safely flushed to disk on quit/unload
@@ -322,6 +328,7 @@ export default function App() {
       } else if (extension === 'pptx') {
         pages = await processPptxFile(file, geometry.viewport, geometry.containerRect, onProgress);
       } else {
+        const { processPdfFile } = await import('./utils/pdfProcessor');
         pages = await processPdfFile(file, geometry.viewport, geometry.containerRect, onProgress);
       }
 
@@ -604,6 +611,24 @@ export default function App() {
     setIsPdfDialogOpen(true);
   };
 
+  if (storageStatus !== 'ready') {
+    return (
+      <main className="w-full h-full flex items-center justify-center bg-canvas text-gray-900 dark:text-gray-100 p-8">
+        <div className="max-w-lg text-center" role={storageStatus === 'error' ? 'alert' : 'status'}>
+          <h1 className="text-lg font-semibold">
+            {storageStatus === 'loading' ? 'Opening notebooks…' : 'Unable to open notebook storage'}
+          </h1>
+          {storageStatus === 'error' && (
+            <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
+              Saving is disabled to protect your data. Check access to your Documents/Notebook folder
+              and keep a backup of its contents before restarting the app.
+            </p>
+          )}
+        </div>
+      </main>
+    );
+  }
+
   return (
     <>
       {/* Global In-app Notification Toast */}
@@ -617,12 +642,18 @@ export default function App() {
       <CommandPalette
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
-        mode={activeNotebookId ? 'sections' : 'notebooks'}
+        onSettingsClick={() => setIsSettingsOpen(true)}
       />
+      {isSettingsOpen && <SettingsDialog onClose={() => setIsSettingsOpen(false)} />}
+      {activeNotebook && activeSection && pageSettingsId === activeSection.id && (
+        <PageSettingsDialog section={activeSection}
+          onChange={(settings) => useNotesStore.getState().setPageSettings(activeNotebook.id, activeSection.id, settings)}
+          onClose={() => setPageSettingsId(null)} />
+      )}
 
       {/* If no notebook is active, render StartScreen */}
       {!activeNotebookId || !activeNotebook ? (
-        <StartScreen />
+        <StartScreen onSettingsClick={() => setIsSettingsOpen(true)} />
       ) : (
         <div className="w-full h-full flex flex-row bg-canvas select-none relative overflow-hidden">
           {/* Titlebar drag region for macOS Overlay */}
@@ -645,15 +676,16 @@ export default function App() {
           />
 
           {/* Canvas Area (floating toolbar is centered over this region) */}
-          <main className="flex-1 h-full relative overflow-hidden">
+          <main className="@container flex-1 h-full relative min-w-0 overflow-hidden">
             {/* Floating Toolbar centered over canvas */}
             <FloatingToolbar
+              onPageSettingsClick={activeSection ? () => setPageSettingsId(activeSection.id) : undefined}
               onAddDocumentClick={handleImportClick}
               onExportPdfClick={handleExportPdfClick}
-              onAiClick={() => {
+              onAiClick={aiEnabled ? () => {
                 const ui = useUiStore.getState();
                 ui.setAiSidebarOpen(!ui.isAiSidebarOpen);
-              }}
+              } : undefined}
             />
 
             {/* Async Import Progress Pill — Dynamic Island style */}
@@ -696,7 +728,7 @@ export default function App() {
           )}
 
           {/* Floating AI sidebar (right) — panel or minimized circular icon */}
-          <AiSidebar />
+          {aiEnabled && <AiSidebar />}
         </div>
       )}
     </>
