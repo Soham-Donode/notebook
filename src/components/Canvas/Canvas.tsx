@@ -39,6 +39,7 @@ const MIN_RECT_SIZE = 16;
 const DEFAULT_RECT_RADIUS = 14;
 /** Drag distance below which a rectangle click counts as a cancel. */
 const MIN_RECT_DRAG = 4;
+const CANVAS_CONTROLS_RETURN_DELAY_MS = 1200;
 
 export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -85,6 +86,25 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const [isPanning, setIsPanning] = useState(false);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const panStartRef = useRef<{ clientX: number; clientY: number; startX: number; startY: number } | null>(null);
+
+  useEffect(() => {
+    const workspace = containerRef.current?.closest('.workspace-shell');
+    if (!workspace) return;
+    if (isPanning) {
+      workspace.setAttribute('data-canvas-dragging', '');
+      return;
+    }
+    if (!workspace.hasAttribute('data-canvas-dragging')) return;
+    const returnTimer = setTimeout(() => {
+      workspace.removeAttribute('data-canvas-dragging');
+    }, CANVAS_CONTROLS_RETURN_DELAY_MS);
+    return () => clearTimeout(returnTimer);
+  }, [isPanning]);
+
+  useEffect(() => {
+    const workspace = containerRef.current?.closest('.workspace-shell');
+    return () => workspace?.removeAttribute('data-canvas-dragging');
+  }, []);
 
   // Marquee (Drag-to-select rectangle) State
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -298,6 +318,19 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     const el = containerRef.current;
     if (!el) return;
 
+    const workspace = el.closest('.workspace-shell');
+    let scrollIdleTimer: ReturnType<typeof setTimeout> | undefined;
+    let gestureEndTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const markCanvasScrolling = () => {
+      if (scrollIdleTimer === undefined) workspace?.setAttribute('data-canvas-scrolling', '');
+      clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = setTimeout(() => {
+        workspace?.removeAttribute('data-canvas-scrolling');
+        scrollIdleTimer = undefined;
+      }, CANVAS_CONTROLS_RETURN_DELAY_MS);
+    };
+
     const onMouseMove = (e: MouseEvent) => {
       mousePosRef.current = { clientX: e.clientX, clientY: e.clientY };
     };
@@ -311,6 +344,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       e.preventDefault();
       // If WebKit GestureEvent is actively controlling pinch zoom, avoid clashing
       if (isGesturingRef.current) return;
+      if (e.deltaX !== 0 || e.deltaY !== 0) markCanvasScrolling();
 
       const rect = el.getBoundingClientRect();
       const current = viewportRef.current;
@@ -345,6 +379,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       e.preventDefault();
       if (wasPrevented) return;
 
+      clearTimeout(gestureEndTimer);
       isGesturingRef.current = true;
       const rect = el.getBoundingClientRect();
       gestureStartViewport = viewportRef.current;
@@ -377,6 +412,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       const ge = e as unknown as { scale: number };
       if (typeof ge.scale !== 'number' || isNaN(ge.scale) || ge.scale <= 0) return;
 
+      markCanvasScrolling();
       const targetZoom = clamp(gestureStartZoom * ge.scale, MIN_ZOOM, MAX_ZOOM);
       const k = targetZoom / gestureStartZoom;
       setViewport({
@@ -387,8 +423,10 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     };
 
     const onGestureEnd = (e: Event) => {
+      if (e.defaultPrevented) return;
       e.preventDefault();
-      setTimeout(() => {
+      clearTimeout(gestureEndTimer);
+      gestureEndTimer = setTimeout(() => {
         isGesturingRef.current = false;
       }, 60);
     };
@@ -405,6 +443,10 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     window.addEventListener('gestureend', onGestureEnd, { passive: false });
 
     return () => {
+      clearTimeout(scrollIdleTimer);
+      clearTimeout(gestureEndTimer);
+      isGesturingRef.current = false;
+      workspace?.removeAttribute('data-canvas-scrolling');
       window.removeEventListener('mousemove', onMouseMove);
       el.removeEventListener('wheel', onWheel);
       document.removeEventListener('gesturestart', onGestureStart);
@@ -1226,6 +1268,11 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onLostPointerCapture={() => {
+        if (!panStartRef.current) return;
+        panStartRef.current = null;
+        setIsPanning(false);
+      }}
       onContextMenu={handleContextMenu}
       className={`relative w-full h-full overflow-hidden select-none outline-none ${cursorClass}`}
       data-paper={pagePaper}

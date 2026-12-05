@@ -31,7 +31,7 @@ type LibraryFilter = typeof libraryFilters[number]['id'];
 
 export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }) {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState<Notebook | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ notebook: Notebook; permanently: boolean } | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingNotebook, setRenamingNotebook] = useState<Notebook | null>(null);
   const [renameInput, setRenameInput] = useState('');
@@ -44,7 +44,7 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
 
   const notebooks = useNotesStore((state) => state.notebooks);
   const trashedNotebooks = useNotesStore((state) => state.trashedNotebooks);
-  const { createNotebook, deleteNotebook, restoreNotebook, renameNotebook, toggleFavorite, setActiveNotebook, addNotebook } =
+  const { createNotebook, deleteNotebook, permanentlyDeleteNotebook, restoreNotebook, renameNotebook, toggleFavorite, setActiveNotebook, addNotebook } =
     useNotesStore.getState();
 
   useEffect(() => {
@@ -122,12 +122,12 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
   return (
     <div className={`library-shell ${isTauriEnvironment() ? 'native-window' : ''}`}>
       <div className="native-drag-strip drag-region library-drag-strip" />
-      <aside className="library-rail">
+      <aside className="library-rail" aria-label="Notebook library">
+        <div className="library-commands">
           <label className="library-search">
-            <Search size={16} className="shrink-0" />
+            <Search size={16} aria-hidden="true" />
             <input type="search" aria-label="Filter notebooks" value={searchQuery} placeholder="Search notebooks…"
-              onChange={(event) => setSearchQuery(event.target.value)}
-              className="w-full min-w-0 bg-transparent text-sm text-neutral-900 !outline-none placeholder:text-neutral-500 dark:text-neutral-100 dark:placeholder:text-neutral-400" />
+              onChange={(event) => setSearchQuery(event.target.value)} />
           </label>
           <button type="button" className="library-row library-create"
             aria-label="New notebook" onClick={() => setIsCreateOpen(true)}>
@@ -139,23 +139,22 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
             {isImporting ? <Loader2 size={16} className="animate-spin" /> : <Import size={16} />}
             <span>Import notebook</span>
           </button>
-          <div className="library-rail-divider" />
-          <div className="library-nav-heading">Library</div>
-          <nav aria-label="Library filters" className="library-filters">
-            {libraryFilters.map(({ id, label, icon: Icon }) => (
-              <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
-                className={`app-control library-row ${filter === id ? 'sidebar-selection' : ''}`}>
-                <Icon size={16} className="text-[var(--sidebar-accent)]" />{label}
-                {id === 'trash' && trashedNotebooks.length > 0 && <span className="ml-auto tabular-nums text-neutral-500 dark:text-neutral-400">{trashedNotebooks.length}</span>}
-              </button>
-            ))}
-          </nav>
-          <footer className="library-rail-footer">
-            <button type="button" className="app-control library-row library-settings" onClick={onSettingsClick} aria-label="App Settings"
-              title={`App Settings (${formatShortcut(',')})`}>
-              <Settings size={16} /><span>Settings</span>
+        </div>
+        <nav aria-label="Library filters" className="library-filters">
+          {libraryFilters.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
+              className="app-control library-row library-filter">
+              <Icon size={16} aria-hidden="true" /><span>{label}</span>
+              {id === 'trash' && trashedNotebooks.length > 0 && <span className="library-trash-count">{trashedNotebooks.length}</span>}
             </button>
-          </footer>
+          ))}
+        </nav>
+        <footer className="library-rail-footer">
+          <button type="button" className="app-control library-row library-settings" onClick={onSettingsClick} aria-label="App Settings"
+            title={`App Settings (${formatShortcut(',')})`}>
+            <Settings size={16} aria-hidden="true" /><span>Settings</span>
+          </button>
+        </footer>
       </aside>
 
       <main className="library-layout">
@@ -188,15 +187,24 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
           ) : filter === 'trash' ? (
             <ul className={`${surface} divide-y divide-[var(--ui-line)] rounded-xl`}>
               {filtered.map((notebook) => (
-                <li key={notebook.id} className="flex items-center gap-3 px-4 py-3">
-                  <Trash2 size={15} className={`shrink-0 ${subdued}`} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{notebook.name}</p>
-                    {notebook.trashedAt && <p className={`mt-0.5 text-xs ${subdued}`}>{dateFormat.format(notebook.trashedAt)}</p>}
+                <li key={notebook.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-3">
+                    <Trash2 size={15} className={`shrink-0 ${subdued}`} />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{notebook.name}</p>
+                      {notebook.trashedAt && <p className={`mt-0.5 text-xs ${subdued}`}>{dateFormat.format(notebook.trashedAt)}</p>}
+                    </div>
                   </div>
-                  <button type="button" disabled={restoringId !== null} className={secondary} onClick={() => void handleRestore(notebook.id)}>
-                    <RotateCcw size={14} />{restoringId === notebook.id ? 'Restoring…' : 'Restore'}
-                  </button>
+                  <div className="ml-auto flex flex-wrap justify-end gap-2">
+                    <button type="button" disabled={restoringId !== null} className={secondary} onClick={() => void handleRestore(notebook.id)}>
+                      <RotateCcw size={14} />{restoringId === notebook.id ? 'Restoring…' : 'Restore'}
+                    </button>
+                    <button type="button" disabled={restoringId !== null}
+                      className="app-control min-h-9 rounded-lg px-3 text-xs font-medium text-red-700 hover:bg-red-500/10 disabled:opacity-50 dark:text-red-300"
+                      onClick={() => setConfirmDelete({ notebook, permanently: true })}>
+                      Delete permanently
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -248,7 +256,7 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
                             <Download size={13} /> Export archive
                           </button>
                           <button type="button" className={`${menuItem} text-red-700 dark:text-red-400`}
-                            onClick={() => setConfirmDelete(notebook)}>
+                            onClick={() => setConfirmDelete({ notebook, permanently: false })}>
                             <Trash2 size={13} /> Move to Trash
                           </button>
                         </div>
@@ -285,11 +293,23 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
           </form>
         </PreferencesDialog>
       )}
-      <ConfirmDialog isOpen={confirmDelete !== null} title="Move notebook to Trash"
-        message={`Move “${confirmDelete?.name}” to Trash? You can restore it from the library.`}
-        confirmLabel="Move to Trash" isDestructive
+      <ConfirmDialog isOpen={confirmDelete !== null}
+        title={confirmDelete?.permanently ? 'Permanently delete notebook?' : 'Move notebook to Trash?'}
+        message={confirmDelete?.permanently
+          ? <><strong className="font-semibold text-[var(--ui-ink)]">{confirmDelete.notebook.name}</strong> and its contents will be permanently deleted.</>
+          : <>You can restore <strong className="font-semibold text-[var(--ui-ink)]">{confirmDelete?.notebook.name}</strong> from the library’s Trash.</>}
+        confirmLabel={confirmDelete?.permanently ? 'Delete permanently' : 'Move to Trash'}
+        isDestructive={confirmDelete?.permanently ?? false}
         onConfirm={async () => {
-          if (confirmDelete) await deleteNotebook(confirmDelete.id);
+          if (!confirmDelete) return;
+          if (confirmDelete.permanently) {
+            if (!(await permanentlyDeleteNotebook(confirmDelete.notebook.id))) {
+              throw new Error('Could not permanently delete the notebook');
+            }
+            showToast('Notebook permanently deleted');
+          } else {
+            await deleteNotebook(confirmDelete.notebook.id);
+          }
           setConfirmDelete(null);
         }}
         onCancel={() => setConfirmDelete(null)} />

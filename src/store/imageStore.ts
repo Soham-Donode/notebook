@@ -74,13 +74,17 @@ export async function getPageBlob(key: string): Promise<Blob | null> {
   return blob ?? null;
 }
 
-export async function deletePageImage(key: string) {
+export async function deleteCachedPageImage(key: string) {
   const url = urlCache.get(key);
   if (url) {
     URL.revokeObjectURL(url);
     urlCache.delete(key);
   }
   await del(key);
+}
+
+export async function deletePageImage(key: string) {
+  await deleteCachedPageImage(key);
   const folder = getActiveNotebookFolderName();
   await deleteImageFromDisk(key, folder);
 }

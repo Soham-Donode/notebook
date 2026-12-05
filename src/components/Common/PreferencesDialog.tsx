@@ -1,13 +1,14 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 
 export const preferenceControl = 'app-control rounded-md border border-[var(--ui-line)] bg-[var(--ui-fill)] px-2.5 py-1.5';
 
-export function PreferencesDialog({ title, subtitle, compact = false, className = '', onClose, children }: {
+export function PreferencesDialog({ title, subtitle, compact = false, className = '', initialFocusRef, onClose, children }: {
   title: string;
   subtitle?: string;
   compact?: boolean;
   className?: string;
+  initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -15,8 +16,11 @@ export function PreferencesDialog({ title, subtitle, compact = false, className 
   const titleId = useId();
   useEffect(() => {
     const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
+    if (element && !element.open) {
+      element.showModal();
+      initialFocusRef?.current?.focus();
+    }
+  }, [initialFocusRef]);
 
   return (
     <dialog ref={dialog} aria-labelledby={titleId} onClose={onClose}
@@ -25,7 +29,8 @@ export function PreferencesDialog({ title, subtitle, compact = false, className 
       } ${className}`}>
       <header className={compact ? 'compact-dialog-header' : 'flex items-center justify-between gap-4 border-b border-black/10 px-5 py-4 dark:border-white/10'}>
         <div className="min-w-0">
-          <h2 id={titleId} className="text-base font-semibold" tabIndex={compact ? -1 : undefined} autoFocus={compact}>{title}</h2>
+          <h2 id={titleId} className="text-[length:var(--dialog-title-size,1rem)] leading-6 font-semibold" tabIndex={compact ? -1 : undefined}
+            autoFocus={compact && !initialFocusRef}>{title}</h2>
           {subtitle && <p className="mt-0.5 truncate text-xs text-gray-600 dark:text-gray-400">{subtitle}</p>}
         </div>
         <form method="dialog">

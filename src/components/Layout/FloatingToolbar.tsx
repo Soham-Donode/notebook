@@ -22,13 +22,10 @@ import {
   Settings,
   Bold,
   Palette,
-  Scan,
   NotebookPen,
   ArrowLeft,
   PanelLeft,
   SquarePen,
-  Minus,
-  Plus,
 } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -54,6 +51,7 @@ const FONT_FAMILIES = [
 ];
 
 const FONT_SIZES = [14, 16, 18, 24, 32, 48];
+const ZOOM_PERCENTAGES = [25, 50, 75, 100, 125, 150, 200, 250, 300];
 
 const TEXT_COLORS = [
   { label: 'Default', value: '' }, // Auto (black in light, #ECECEC in dark)
@@ -95,9 +93,9 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
 
   const updateElement = useNotesStore((state) => state.updateElement);
   const resetViewport = useNotesStore((state) => state.resetViewport);
-  const zoomIn = useNotesStore((state) => state.zoomIn);
-  const zoomOut = useNotesStore((state) => state.zoomOut);
+  const setZoomLevel = useNotesStore((state) => state.setZoomLevel);
   const clearCanvas = useNotesStore((state) => state.clearCanvas);
+  const zoomPercent = Math.round((activeSection?.viewport.zoom ?? 1) * 100);
 
   const selectedTextElement = activeSection?.elements.find(
     (el) => el.id === selectedId && el.type === 'text'
@@ -233,63 +231,24 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
           <h1 className="board-title truncate" title={activeSection?.name}>{activeSection?.name ?? 'Notebook'}</h1>
         </div>
       </div>
-      <div role="group" aria-label="Canvas tools" className="board-capsule board-tools flex items-center">
-        <button
-          type="button"
-          onClick={() => setActiveTool('hand')}
-          title="Hand Tool (Pan canvas) — H"
-          aria-pressed={activeTool === 'hand'}
-          className={toolbarButton}
-        >
-          <Hand size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTool('select')}
-          title="Select Tool — V"
-          aria-pressed={activeTool === 'select'}
-          className={toolbarButton}
-        >
-          <MousePointer2 size={16} />
-        </button>
-        <span aria-hidden="true" className="board-separator" />
-        <button type="button" className={toolbarButton} title="New note (T)" aria-label="New note" onClick={() => { setActiveTool('select'); onNewNote(); }}>
-          <SquarePen size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (activeTool === 'arrow') {
-              window.dispatchEvent(new CustomEvent('notebook-flip-arrow-draft'));
-            } else {
-              setActiveTool('arrow');
-            }
-          }}
-          title="Curved Arrow Tool — A (Press 'a' while drawing to flip curve)"
-          aria-pressed={activeTool === 'arrow'}
-          className={toolbarButton}
-        >
-          <CornerUpRight size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTool(activeTool === 'rect' ? 'select' : 'rect')}
-          title="Rectangle Tool — R (drag to draw, rounded by default)"
-          aria-pressed={activeTool === 'rect'}
-          className={toolbarButton}
-        >
-          <Square size={16} />
-        </button>
-        <button type="button" className={toolbarButton} title="Import PDF, Word, PowerPoint or image" aria-label="Import file" onClick={onAddDocumentClick}>
-          <Paperclip size={16} />
-        </button>
-      </div>
-
       <div className="board-capsule board-actions flex items-center">
+      {activeSection && !isSidebarOpen && (
+        <>
+          <select aria-label="Zoom percentage" title="Zoom percentage"
+            className="app-control board-zoom-select"
+            value={zoomPercent} onChange={(event) => setZoomLevel(Number(event.target.value) / 100)}>
+            {(ZOOM_PERCENTAGES.includes(zoomPercent)
+              ? ZOOM_PERCENTAGES
+              : [...ZOOM_PERCENTAGES, zoomPercent].sort((a, b) => a - b)
+            ).map((percent) => <option key={percent} value={percent}>{percent}%</option>)}
+          </select>
+          <span aria-hidden="true" className="board-separator shrink-0" />
+        </>
+      )}
       <div ref={formatRef} className="relative">
         <button type="button" className={toolbarButton} title="Format" aria-label="Format" aria-expanded={formatOpen}
           onClick={() => { setFormatOpen(!formatOpen); setIsColorMenuOpen(false); }}>
-          <span className="text-sm font-semibold">Aa</span>
+          <span className="text-[13px] font-semibold">Aa</span>
         </button>
         {formatOpen && <div className="app-material board-format absolute z-50 mt-2 flex shrink-0 items-center rounded-xl p-2 text-neutral-900 dark:text-neutral-100">
         {/* Font Family selector */}
@@ -529,6 +488,59 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       </div>
       </div>
     </header>
+    <div className="board-tool-rail">
+      <div role="group" aria-label="Canvas tools" className="board-capsule board-tools">
+        <button
+          type="button"
+          onClick={() => setActiveTool('hand')}
+          title="Hand Tool (Pan canvas) — H"
+          aria-pressed={activeTool === 'hand'}
+          className={toolbarButton}
+        >
+          <Hand size={16} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTool('select')}
+          title="Select Tool — V"
+          aria-pressed={activeTool === 'select'}
+          className={toolbarButton}
+        >
+          <MousePointer2 size={16} />
+        </button>
+        <span aria-hidden="true" className="board-separator" />
+        <button type="button" className={toolbarButton} title="New note (T)" aria-label="New note" onClick={() => { setActiveTool('select'); onNewNote(); }}>
+          <SquarePen size={16} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (activeTool === 'arrow') {
+              window.dispatchEvent(new CustomEvent('notebook-flip-arrow-draft'));
+            } else {
+              setActiveTool('arrow');
+            }
+          }}
+          title="Curved Arrow Tool — A (Press 'a' while drawing to flip curve)"
+          aria-pressed={activeTool === 'arrow'}
+          className={toolbarButton}
+        >
+          <CornerUpRight size={16} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTool(activeTool === 'rect' ? 'select' : 'rect')}
+          title="Rectangle Tool — R (drag to draw, rounded by default)"
+          aria-pressed={activeTool === 'rect'}
+          className={toolbarButton}
+        >
+          <Square size={16} />
+        </button>
+        <button type="button" className={toolbarButton} title="Import PDF, Word, PowerPoint or image" aria-label="Import file" onClick={onAddDocumentClick}>
+          <Paperclip size={16} />
+        </button>
+      </div>
+    </div>
     {activeSection?.elements.length === 0 && activeTool === 'select' && (
       <div className="board-empty">
         <NotebookPen aria-hidden="true" size={30} strokeWidth={1.45} />
@@ -536,13 +548,6 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
         <p className="board-empty-touch">Use the toolbar to add a note.</p>
       </div>
     )}
-    {activeSection && <div role="group" aria-label="Canvas zoom" className="board-capsule board-zoom" inert={isSidebarOpen}>
-      <button type="button" className={toolbarButton} title="Zoom out" aria-label="Zoom out" onClick={zoomOut}><Minus size={15} /></button>
-      <output className="board-zoom-value" aria-label="Zoom level">{Math.round(activeSection.viewport.zoom * 100)}%</output>
-      <button type="button" className={toolbarButton} title="Zoom in" aria-label="Zoom in" onClick={zoomIn}><Plus size={15} /></button>
-      <span aria-hidden="true" className="board-separator" />
-      <button type="button" className={toolbarButton} title="Reset view (⌘0)" aria-label="Reset view" onClick={resetViewport}><Scan size={16} /></button>
-    </div>}
     </>
   );
 };

@@ -26,6 +26,7 @@ export default function App() {
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
   const aiEnabled = useSettingsStore((state) => state.aiEnabled);
+  const fadeCanvasControls = useSettingsStore((state) => state.fadeCanvasControls);
   const sidebarWidth = useSettingsStore((state) => state.sidebarWidth);
   const notebooks = useNotesStore((state) => state.notebooks);
 
@@ -622,6 +623,7 @@ export default function App() {
         <StartScreen onSettingsClick={() => setIsSettingsOpen(true)} />
       ) : (
         <div className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`} data-sidebar-open={isSidebarOpen}
+          data-fade-canvas-controls={fadeCanvasControls}
           style={{ ['--workspace-sidebar-width' as string]: `${sidebarWidth}px` }}>
           {/* Titlebar drag region for macOS Overlay */}
           <div className="fixed top-0 left-0 right-0 native-drag-strip drag-region z-50 pointer-events-none" />

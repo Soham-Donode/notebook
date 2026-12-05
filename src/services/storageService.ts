@@ -391,19 +391,20 @@ export const loadNotebooksFromDisk = loadAllNotebooksFromDisk;
 /**
  * Deletes a notebook's directory from disk: ~/Documents/Notebook/<folder>/
  */
-export async function deleteNotebookFromDisk(notebook: Notebook): Promise<boolean> {
+export async function deleteNotebookFromDisk(notebook: Notebook, { onlyIfTrashed = false } = {}): Promise<boolean> {
   if (!isTauriEnvironment()) return true;
   deletedNotebookIds.add(notebook.id);
-  const deletion = metadataWriteQueue.then(() => removeNotebookDirectory(notebook));
+  const deletion = metadataWriteQueue.then(() => removeNotebookDirectory(notebook, onlyIfTrashed));
   metadataWriteQueue = deletion.then(() => undefined, () => undefined);
   const deleted = await deletion;
   if (!deleted) deletedNotebookIds.delete(notebook.id);
   return deleted;
 }
 
-async function removeNotebookDirectory(notebook: Notebook): Promise<boolean> {
+async function removeNotebookDirectory(notebook: Notebook, onlyIfTrashed: boolean): Promise<boolean> {
   try {
     const folder = getNotebookFolderName(notebook);
+    if (folder === '.' || folder === '..') throw new Error('Invalid notebook folder');
     const nbDir = `${ROOT_DIR}/${folder}`;
     if (await exists(nbDir, { baseDir: BaseDirectory.Document })) {
       const metadataPath = `${nbDir}/notebook.json`;
@@ -413,6 +414,9 @@ async function removeNotebookDirectory(notebook: Notebook): Promise<boolean> {
       const existing = JSON.parse(new TextDecoder().decode(await readFile(metadataPath, { baseDir: BaseDirectory.Document }))) as Notebook;
       if (existing.id !== notebook.id) {
         throw new Error('Notebook directory belongs to a different notebook');
+      }
+      if (onlyIfTrashed && !existing.trashedAt) {
+        throw new Error('Notebook is no longer in Trash');
       }
       await remove(nbDir, { baseDir: BaseDirectory.Document, recursive: true });
       console.log(`[StorageService] Deleted notebook directory ~/Documents/${nbDir}`);

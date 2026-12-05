@@ -28,7 +28,7 @@ import { useUiStore } from '../../store/useUiStore';
 import { formatShortcut, useSettingsStore } from '../../store/useSettingsStore';
 import { Section } from '../../types';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
-import { PreferencesDialog, preferenceControl } from '../Common/PreferencesDialog';
+import { PreferencesDialog } from '../Common/PreferencesDialog';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
 import { groupSections, type SectionDropTarget } from '../../utils/sectionGroups';
 
@@ -114,6 +114,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
   const renameInputRef = useRef<HTMLInputElement>(null);
   const [sectionOptions, setSectionOptions] = useState<string | null>(null);
   const [groupEditor, setGroupEditor] = useState<{ id?: string; sectionId?: string; name: string } | null>(null);
+  const folderNameInput = useRef<HTMLInputElement>(null);
 
   // Confirmation dialog state for deleting sections or notebooks
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -578,9 +579,6 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
             </div>
 
             <div className="space-y-0.5">
-              <div className="space-y-0.5" data-section-destination="">
-                {ungrouped.map(renderSection)}
-              </div>
               {sectionGroups.map((group) => {
                 const members = byGroup.get(group.id) ?? [];
                 const containsActive = members.some((section) => section.id === activeSectionId);
@@ -606,13 +604,16 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
                         <MoreHorizontal size={13} />
                       </button>
                     </div>
-                    {!group.collapsed && <div className="space-y-0.5">
+                    {!group.collapsed && <div className="space-y-0.5 ps-1.5">
                       {members.length ? members.map(renderSection) :
                         <p className="sidebar-group-empty">Drop sections here</p>}
                     </div>}
                   </section>
                 );
               })}
+              <div className="space-y-0.5" data-section-destination="">
+                {ungrouped.map(renderSection)}
+              </div>
             </div>
             {(() => {
               const favoritesOpen = expandedGroups.favorites ?? true;
@@ -682,7 +683,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
                 onChange={(event) => useNotesStore.getState().setSectionGroup(
                   activeNotebookId, optionsSection.id, event.target.value || undefined
                 )}>
-                <option value="">No folder</option>
+                <option value="">Ungrouped</option>
                 {sectionGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
               </select>
               <ChevronsUpDown size={13} aria-hidden="true" />
@@ -714,8 +715,9 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
         </PreferencesDialog>
       )}
       {groupEditor && activeNotebookId && (
-        <PreferencesDialog title={groupEditor.id ? 'Edit section folder' : 'New section folder'} onClose={() => setGroupEditor(null)}>
-          <form className="space-y-4" onSubmit={(event) => {
+        <PreferencesDialog title={groupEditor.id ? 'Edit section folder' : 'New section folder'} compact
+          initialFocusRef={folderNameInput} onClose={() => setGroupEditor(null)}>
+          <form className="space-y-4 px-2.5 pb-2 pt-1" onSubmit={(event) => {
             event.preventDefault();
             if (!groupEditor.name.trim()) return;
             const store = useNotesStore.getState();
@@ -723,17 +725,25 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
             else store.createSectionGroup(activeNotebookId, groupEditor.name, groupEditor.sectionId);
             setGroupEditor(null);
           }}>
-            <label className="flex items-center justify-between gap-3">
-              Folder name
-              <input autoFocus required className={preferenceControl} value={groupEditor.name}
-                onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-[var(--ui-muted)]">Folder name</span>
+              <span className="relative block">
+                <Folder size={16} aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ui-muted)]" />
+                <input ref={folderNameInput} required value={groupEditor.name} placeholder="e.g. Research"
+                  className="h-10 w-full rounded-lg border border-[var(--ui-line)] bg-[var(--ui-fill)] pr-3 pl-9 text-sm placeholder:text-[var(--ui-muted)]"
+                  onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
+              </span>
             </label>
-            <div className="flex justify-end gap-2">
-              {groupEditor.id && <button type="button" className={preferenceControl} onClick={() => {
-                if (groupEditor.id) useNotesStore.getState().removeSectionGroup(activeNotebookId, groupEditor.id);
-                setGroupEditor(null);
-              }}>Remove folder</button>}
-              <button type="submit" className={preferenceControl} disabled={!groupEditor.name.trim()}>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--ui-line)] pt-3">
+              {groupEditor.id && <button type="button"
+                className="app-control mr-auto rounded-lg px-2.5 py-2 text-xs font-medium hover:bg-[var(--ui-fill)]"
+                onClick={() => {
+                  if (groupEditor.id) useNotesStore.getState().removeSectionGroup(activeNotebookId, groupEditor.id);
+                  setGroupEditor(null);
+                }}>Ungroup</button>}
+              <button type="submit" className="app-action min-h-9 rounded-lg px-3.5 text-xs font-semibold disabled:opacity-40"
+                disabled={!groupEditor.name.trim()}>
                 {groupEditor.id ? 'Save name' : 'Create folder'}
               </button>
             </div>
@@ -760,14 +770,14 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
       {/* Confirmation Dialog for Deleting Section or Notebook */}
       <ConfirmDialog
         isOpen={confirmDelete !== null}
-        title={confirmDelete?.type === 'section' ? 'Delete Section' : 'Move Notebook to Trash'}
+        title={confirmDelete?.type === 'section' ? 'Delete section?' : 'Move notebook to Trash?'}
         message={
           confirmDelete?.type === 'section'
-            ? `Are you sure you want to delete "${confirmDelete?.name}"? All notes, images, and pages in this section will be permanently deleted.`
-            : `Move "${confirmDelete?.name}" to Trash? You can restore it from the notebook library.`
+            ? <><strong className="font-semibold text-[var(--ui-ink)]">{confirmDelete.name}</strong> and its contents will be permanently deleted.</>
+            : <>You can restore <strong className="font-semibold text-[var(--ui-ink)]">{confirmDelete?.name}</strong> from the library’s Trash.</>
         }
-        confirmLabel={confirmDelete?.type === 'section' ? 'Delete Section' : 'Move to Trash'}
-        isDestructive={true}
+        confirmLabel={confirmDelete?.type === 'section' ? 'Delete section' : 'Move to Trash'}
+        isDestructive={confirmDelete?.type === 'section'}
         onConfirm={handleConfirmDelete}
         onCancel={() => setConfirmDelete(null)}
       />

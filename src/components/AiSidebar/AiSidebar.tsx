@@ -97,7 +97,7 @@ export const AiSidebar: FC = () => {
           type="button"
           onClick={() => setAiSidebarOpen(true)}
           title="Ask AI" aria-label="Ask AI"
-          className="app-material app-control fixed bottom-5 right-5 z-40 flex size-10 items-center justify-center rounded-full text-[var(--ui-muted)] no-drag"
+          className="board-ai-launcher app-material app-control fixed bottom-5 right-5 z-40 flex size-10 items-center justify-center rounded-full text-[var(--ui-muted)] no-drag"
         >
           <GraduationCap size={18} />
         </button>
@@ -112,7 +112,7 @@ export const AiSidebar: FC = () => {
       <aside
         data-ai-panel
         style={{ width: `${width}px` }}
-        className="app-material fixed bottom-3 right-3 top-[88px] z-40 flex max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl no-drag"
+        className="app-material fixed bottom-3 right-[calc(var(--board-tools-gutter)+0.25rem)] top-[88px] z-40 flex max-w-[calc(100%-var(--board-tools-gutter)-1rem)] flex-col overflow-hidden rounded-xl no-drag"
       >
         {/* Left-edge resize handle — drag toward the canvas to widen */}
         <div

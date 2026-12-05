@@ -17,6 +17,9 @@ import {
   saveNotebooksToDisk,
   saveNotebookToDisk,
   loadNotebooksFromDisk,
+  deleteNotebookFromDisk,
+  getNotebookFolderName,
+  saveImageToDisk,
   setNotebookTrashed,
   isTauriEnvironment,
   setMetadataWritesEnabled,
@@ -25,9 +28,11 @@ import {
   saveWorkspaceOrganization,
 } from '../services/storageService.ts';
 import { useUiStore } from './useUiStore.ts';
+import { deleteCachedPageImage, getPageBlob } from './imageStore';
 import { moveSectionToGroup, type SectionDropTarget } from '../utils/sectionGroups.ts';
 
 const MAX_UNDO_STEPS = 50;
+let trashOperationInProgress = false;
 
 interface NotesState {
   notebooks: Notebook[];
@@ -47,6 +52,7 @@ interface NotesState {
   createNotebook: (name: string) => Notebook;
   deleteNotebook: (id: string) => Promise<void>;
   restoreNotebook: (id: string) => Promise<boolean>;
+  permanentlyDeleteNotebook: (id: string) => Promise<boolean>;
   setActiveNotebook: (id: string | null) => void;
   renameNotebook: (id: string, name: string) => void;
   toggleFavorite: (id: string) => void;
@@ -93,6 +99,19 @@ interface NotesState {
 
 function cloneElements(elements: CanvasElement[]): CanvasElement[] {
   return JSON.parse(JSON.stringify(elements));
+}
+
+function notebookImageKeys(notebook: Notebook, state: NotesState): Set<string> {
+  const keys = new Set<string>();
+  for (const section of notebook.sections) {
+    const snapshots = [section.elements, ...(state.undoStacks[section.id] ?? []), ...(state.redoStacks[section.id] ?? [])];
+    for (const elements of snapshots) {
+      for (const element of elements) {
+        if ((element.type === 'image' || element.type === 'pdf-page') && element.imageKey) keys.add(element.imageKey);
+      }
+    }
+  }
+  return keys;
 }
 
 export const useNotesStore = create<NotesState>()(
@@ -175,14 +194,60 @@ export const useNotesStore = create<NotesState>()(
 
       restoreNotebook: async (id) => {
         const notebook = get().trashedNotebooks.find((nb) => nb.id === id);
-        if (!notebook) return false;
-        const restored = { ...notebook, trashedAt: undefined, updatedAt: Date.now() };
-        if (!(await setNotebookTrashed(restored))) return false;
-        set((state) => ({
-          notebooks: [restored, ...state.notebooks.filter((nb) => nb.id !== id)],
-          trashedNotebooks: state.trashedNotebooks.filter((nb) => nb.id !== id),
-        }));
-        return true;
+        if (!notebook || trashOperationInProgress) return false;
+        trashOperationInProgress = true;
+        try {
+          const restored = { ...notebook, trashedAt: undefined, updatedAt: Date.now() };
+          if (!(await setNotebookTrashed(restored))) return false;
+          set((state) => ({
+            notebooks: [restored, ...state.notebooks.filter((nb) => nb.id !== id)],
+            trashedNotebooks: state.trashedNotebooks.filter((nb) => nb.id !== id),
+          }));
+          return true;
+        } finally {
+          trashOperationInProgress = false;
+        }
+      },
+
+      permanentlyDeleteNotebook: async (id) => {
+        const notebook = get().trashedNotebooks.find((nb) => nb.id === id);
+        if (!notebook || trashOperationInProgress) return false;
+        trashOperationInProgress = true;
+        try {
+          const state = get();
+          const orphanedKeys = notebookImageKeys(notebook, state);
+          for (const other of [...state.notebooks, ...state.trashedNotebooks]) {
+            if (other.id === id) continue;
+            for (const key of notebookImageKeys(other, state)) {
+              if (!orphanedKeys.delete(key) || !isTauriEnvironment()) continue;
+              // A pasted image may still have its only disk copy in the folder being removed.
+              const blob = await getPageBlob(key);
+              if (blob && !(await saveImageToDisk(key, blob, getNotebookFolderName(other)))) return false;
+            }
+          }
+          if (!(await deleteNotebookFromDisk(notebook, { onlyIfTrashed: true }))) return false;
+
+          set((current) => {
+            const undoStacks = { ...current.undoStacks };
+            const redoStacks = { ...current.redoStacks };
+            for (const section of notebook.sections) {
+              delete undoStacks[section.id];
+              delete redoStacks[section.id];
+            }
+            return {
+              trashedNotebooks: current.trashedNotebooks.filter((nb) => nb.id !== id),
+              undoStacks,
+              redoStacks,
+            };
+          });
+          const cleanup = await Promise.allSettled([...orphanedKeys].map(deleteCachedPageImage));
+          for (const result of cleanup) {
+            if (result.status === 'rejected') console.warn('[Notebook] Image cache cleanup will retry on startup:', result.reason);
+          }
+          return true;
+        } finally {
+          trashOperationInProgress = false;
+        }
       },
 
       setActiveNotebook: (id: string | null) => {
@@ -300,6 +365,7 @@ export const useNotesStore = create<NotesState>()(
         set((state) => ({
           notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
             ...notebook,
+            // The saved array is the creation order, including for older notebooks.
             sectionGroups: [...(notebook.sectionGroups ?? []), group],
             sections: sectionId ? notebook.sections.map((section) =>
               section.id === sectionId ? { ...section, groupId: group.id } : section

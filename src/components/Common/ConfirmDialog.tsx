@@ -1,19 +1,22 @@
-import { type FC, useEffect } from 'react';
-import { Trash2, AlertCircle } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Trash2 } from 'lucide-react';
 
 interface ConfirmDialogProps {
   isOpen: boolean;
   title: string;
-  message: string;
+  message: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   isDestructive?: boolean;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }
 
-export const ConfirmDialog: FC<ConfirmDialogProps> = ({
-  isOpen,
+export function ConfirmDialog({ isOpen, ...props }: ConfirmDialogProps) {
+  return isOpen ? <Confirmation {...props} /> : null;
+}
+
+function Confirmation({
   title,
   message,
   confirmLabel = 'Delete',
@@ -21,83 +24,65 @@ export const ConfirmDialog: FC<ConfirmDialogProps> = ({
   isDestructive = true,
   onConfirm,
   onCancel,
-}) => {
+}: Omit<ConfirmDialogProps, 'isOpen'>) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
+  const messageId = useId();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (dialog.current && !dialog.current.open) {
+      dialog.current.showModal();
+      heading.current?.focus();
+    }
+  }, []);
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        onConfirm();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onCancel, onConfirm]);
-
-  if (!isOpen) return null;
+  async function confirm() {
+    if (pending) return;
+    setPending(true);
+    setError(false);
+    try {
+      await onConfirm();
+    } catch {
+      setError(true);
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-      onClick={onCancel}
-    >
-      <div
-        className="app-sheet flex w-full max-w-[320px] flex-col items-center rounded-xl p-5 text-center no-drag"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Centered Icon Badge */}
-        <div
-          className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-3.5 shadow-xs ${
-            isDestructive
-              ? 'bg-red-50 dark:bg-red-500/20 text-red-600 dark:text-red-400'
-              : 'bg-black/5 dark:bg-white/10 text-gray-800 dark:text-gray-200'
-          }`}
-        >
-          {isDestructive ? (
-            <Trash2 size={22} strokeWidth={2} />
-          ) : (
-            <AlertCircle size={22} strokeWidth={2} />
-          )}
+    <dialog ref={dialog} aria-labelledby={titleId} aria-describedby={messageId} onClose={onCancel}
+      onCancel={(event) => { if (pending) event.preventDefault(); }}
+      onClick={(event) => {
+        if (!pending && event.target === event.currentTarget) event.currentTarget.close();
+      }}
+      className="app-sheet no-drag m-auto max-h-[calc(100%-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto rounded-2xl p-0 text-[var(--ui-ink)] backdrop:bg-black/40">
+      <div className="px-6 pt-5 pb-2">
+        <div className="flex items-center gap-2.5">
+          <Trash2 size={17} strokeWidth={1.8} aria-hidden="true"
+            className={isDestructive ? 'shrink-0 text-red-700 dark:text-red-300' : 'shrink-0 text-[var(--ui-muted)]'} />
+          <h2 ref={heading} id={titleId} tabIndex={-1}
+            className="text-base font-semibold tracking-tight focus:outline-none">{title}</h2>
         </div>
-
-        {/* Title */}
-        <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100 tracking-tight leading-snug">
-          {title}
-        </h3>
-
-        {/* Message */}
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 leading-relaxed px-1">
+        <p id={messageId} className="mt-2 text-[13px] leading-relaxed break-words text-[var(--ui-muted)]">
           {message}
         </p>
-
-        {/* Buttons Row */}
-        <div className="grid grid-cols-2 gap-2.5 mt-6 w-full">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="h-9 px-4 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] active:bg-black/[0.12] transition cursor-pointer flex items-center justify-center select-none"
-          >
-            {cancelLabel}
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            className={`h-9 px-4 rounded-xl text-xs font-semibold text-white transition cursor-pointer flex items-center justify-center shadow-xs select-none ${
-              isDestructive
-                ? 'bg-red-600 hover:bg-red-700 active:bg-red-800'
-              : 'app-action'
-            }`}
-          >
-            {confirmLabel}
-          </button>
-        </div>
+        {error && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">Couldn’t complete the action. Try again.</p>}
       </div>
-    </div>
+      <div className="flex flex-wrap justify-end gap-2 px-6 pt-3 pb-5">
+        <button type="button" disabled={pending} onClick={() => dialog.current?.close()}
+          className="app-control min-h-9 rounded-lg px-3.5 text-[13px] font-medium text-[var(--ui-muted)] hover:bg-[var(--ui-fill)] hover:text-[var(--ui-ink)] disabled:opacity-50">
+          {cancelLabel}
+        </button>
+        <button type="button" disabled={pending} onClick={() => void confirm()}
+          className={`min-h-9 rounded-lg border px-3.5 text-[13px] font-semibold disabled:opacity-50 ${isDestructive
+            ? 'border-red-600/25 bg-red-500/10 text-red-800 hover:bg-red-500/20 active:bg-red-500/30 dark:text-red-200'
+            : 'border-[var(--ui-line)] bg-[var(--ui-fill)] hover:bg-[var(--ui-press)] active:bg-[var(--ui-selection)]'}`}>
+          {confirmLabel}
+        </button>
+      </div>
+    </dialog>
   );
-};
-
+}

@@ -1,15 +1,63 @@
-import type { ComponentPropsWithoutRef } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useId, type ComponentPropsWithoutRef } from 'react';
+import { Check, ChevronDown } from 'lucide-react';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
-import { useSettingsStore, shortcutKeys, formatShortcut, type ShortcutAction } from '../../store/useSettingsStore';
+import { useSettingsStore, shortcutKeys, formatShortcut, defaultShortcuts, type ShortcutAction } from '../../store/useSettingsStore';
 import { useThemeStore, type ThemePreference } from '../../store/useThemeStore';
 import { useUiStore } from '../../store/useUiStore';
 
-const shortcutLabels: Record<ShortcutAction, string> = {
-  search: 'Search workspace',
-  library: 'Return to library',
-  sidebar: 'Toggle sidebar',
-};
+const shortcutOptions: { action: ShortcutAction; label: string }[] = [
+  { action: 'search', label: 'Search workspace' },
+  { action: 'library', label: 'Return to library' },
+  { action: 'sidebar', label: 'Toggle sidebar' },
+];
+
+const appearances: { value: ThemePreference; label: string }[] = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+];
+
+function AppearanceSketch({ tone, split = false }: { tone: 'light' | 'dark'; split?: boolean }) {
+  return (
+    <span className="settings-theme-sketch" data-tone={tone} data-split={split}>
+      <span className="settings-mini-sidebar" />
+      <span className="settings-mini-note" />
+      <span className="settings-mini-tools" />
+    </span>
+  );
+}
+
+function AppearancePicker() {
+  const name = useId();
+  const preference = useThemeStore((state) => state.preference);
+  const setTheme = useThemeStore((state) => state.setTheme);
+
+  return (
+    <fieldset className="settings-appearance">
+      <legend className="settings-group-title">Appearance</legend>
+      <div className="settings-themes">
+        {appearances.map(({ value, label }) => (
+          <label key={value} className="settings-theme-choice">
+            <input className="sr-only" type="radio" name={name} value={value} checked={preference === value}
+              onChange={() => setTheme(value)} />
+            <span className="settings-theme-tile">
+              <span className="settings-theme-art" aria-hidden="true">
+                <span className="settings-theme-window">
+                  <AppearanceSketch tone={value === 'dark' ? 'dark' : 'light'} />
+                  {value === 'system' && <AppearanceSketch tone="dark" split />}
+                </span>
+              </span>
+              <span className="settings-theme-caption">
+                {label}
+                <span className="settings-theme-mark" aria-hidden="true"><Check size={10} strokeWidth={2.5} /></span>
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
 
 function SettingsSelect(props: ComponentPropsWithoutRef<'select'>) {
   return (
@@ -20,15 +68,15 @@ function SettingsSelect(props: ComponentPropsWithoutRef<'select'>) {
   );
 }
 
-function SettingsSwitch({ id, checked, onChange, descriptionId }: {
-  id?: string;
+function SettingsSwitch({ checked, onChange, label, descriptionId }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
+  label?: string;
   descriptionId?: string;
 }) {
   return (
     <span className="settings-switch">
-      <input id={id} type="checkbox" role="switch" checked={checked} aria-describedby={descriptionId}
+      <input type="checkbox" role="switch" checked={checked} aria-label={label} aria-describedby={descriptionId}
         onChange={(event) => onChange(event.target.checked)} />
       <span aria-hidden="true" />
     </span>
@@ -36,59 +84,66 @@ function SettingsSwitch({ id, checked, onChange, descriptionId }: {
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const preference = useThemeStore((state) => state.preference);
-  const setTheme = useThemeStore((state) => state.setTheme);
-  const { showCanvasGrid, setShowCanvasGrid, aiEnabled, setAiEnabled, shortcuts, setShortcut, resetShortcuts } = useSettingsStore();
+  const {
+    showCanvasGrid, setShowCanvasGrid, fadeCanvasControls, setFadeCanvasControls,
+    aiEnabled, setAiEnabled, shortcuts, setShortcut, resetShortcuts,
+  } = useSettingsStore();
   const textDefaults = useUiStore((state) => state.textDefaults);
   const setTextDefaults = useUiStore((state) => state.setTextDefaults);
+  const fadeDescriptionId = useId();
+  const aiDescriptionId = useId();
+  const hasCustomShortcuts = shortcutOptions.some(({ action }) => shortcuts[action] !== defaultShortcuts[action]);
 
   return (
     <PreferencesDialog title="App Settings" compact className="settings-dialog" onClose={onClose}>
-      <div className="settings-grid">
-        <section aria-labelledby="settings-workspace">
-          <h3 className="settings-group-title" id="settings-workspace">Workspace</h3>
-          <div className="settings-group">
-            <label className="settings-row">
-              Appearance
-              <SettingsSelect value={preference} onChange={(event) => setTheme(event.target.value as ThemePreference)}>
-                <option value="system">System</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-              </SettingsSelect>
-            </label>
-            <label className="settings-row">
-              Canvas grid by default
-              <SettingsSwitch checked={showCanvasGrid} onChange={setShowCanvasGrid} />
-            </label>
-          </div>
-        </section>
-        <section aria-labelledby="settings-typography">
-          <h3 className="settings-group-title" id="settings-typography">New notes</h3>
-          <div className="settings-group">
-            <label className="settings-row">
-              Font size
-              <SettingsSelect value={textDefaults.fontSize}
-                onChange={(event) => setTextDefaults({ fontSize: Number(event.target.value) })}>
-                {[...new Set([14, 16, 18, 24, 32, 48, textDefaults.fontSize])].sort((a, b) => a - b).map((size) => (
-                  <option key={size} value={size}>{size} px</option>
-                ))}
-              </SettingsSelect>
-            </label>
-            <label className="settings-row">
-              Start in bold
-              <SettingsSwitch checked={textDefaults.isBold} onChange={(isBold) => setTextDefaults({ isBold })} />
-            </label>
-          </div>
-        </section>
-        <section className="settings-wide" aria-labelledby="settings-shortcuts">
-          <div className="settings-group-heading">
-            <h3 className="settings-group-title" id="settings-shortcuts">Keyboard shortcuts</h3>
-            <button type="button" className="app-control settings-reset" onClick={resetShortcuts}>Reset defaults</button>
-          </div>
-          <div className="settings-group">
-            {Object.entries(shortcutLabels).map(([id, label]) => {
-              const action = id as ShortcutAction;
-              return (
+      <AppearancePicker />
+      <div className="settings-columns">
+        <div className="settings-stack">
+          <section aria-labelledby="settings-workspace">
+            <h3 className="settings-group-title" id="settings-workspace">Workspace</h3>
+            <div className="settings-group">
+              <label className="settings-row">
+                Canvas grid by default
+                <SettingsSwitch checked={showCanvasGrid} onChange={setShowCanvasGrid} />
+              </label>
+              <label className="settings-row">
+                <span>
+                  Fade canvas controls
+                  <span className="settings-description" id={fadeDescriptionId}>While panning or zooming</span>
+                </span>
+                <SettingsSwitch checked={fadeCanvasControls} onChange={setFadeCanvasControls}
+                  label="Fade canvas controls" descriptionId={fadeDescriptionId} />
+              </label>
+            </div>
+          </section>
+          <section aria-labelledby="settings-typography">
+            <h3 className="settings-group-title" id="settings-typography">New notes</h3>
+            <div className="settings-group">
+              <label className="settings-row">
+                Font size
+                <SettingsSelect value={textDefaults.fontSize}
+                  onChange={(event) => setTextDefaults({ fontSize: Number(event.target.value) })}>
+                  {[...new Set([14, 16, 18, 24, 32, 48, textDefaults.fontSize])].sort((a, b) => a - b).map((size) => (
+                    <option key={size} value={size}>{size} px</option>
+                  ))}
+                </SettingsSelect>
+              </label>
+              <label className="settings-row">
+                Start in bold
+                <SettingsSwitch checked={textDefaults.isBold} onChange={(isBold) => setTextDefaults({ isBold })} />
+              </label>
+            </div>
+          </section>
+        </div>
+        <div className="settings-stack">
+          <section className="settings-shortcuts" aria-labelledby="settings-shortcuts">
+            <div className="settings-group-heading">
+              <h3 id="settings-shortcuts" className="settings-group-title">Keyboard shortcuts</h3>
+              <button type="button" className="app-control settings-reset" aria-label="Reset keyboard shortcuts"
+                disabled={!hasCustomShortcuts} onClick={resetShortcuts}>Reset</button>
+            </div>
+            <div className="settings-group">
+              {shortcutOptions.map(({ action, label }) => (
                 <label key={action} className="settings-row">
                   {label}
                   <SettingsSelect value={shortcuts[action]}
@@ -100,21 +155,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     ))}
                   </SettingsSelect>
                 </label>
-              );
-            })}
-          </div>
-        </section>
-        <div className="settings-wide settings-group">
-          <div className="settings-row">
-            <div>
-              <label htmlFor="settings-ask-ai" className="font-medium">Ask AI</label>
-              <p id="settings-ai-description" className="settings-description">
-                Turning this off hides Ask AI and keeps your conversations.
-              </p>
+              ))}
             </div>
-            <SettingsSwitch id="settings-ask-ai" checked={aiEnabled} onChange={setAiEnabled}
-              descriptionId="settings-ai-description" />
-          </div>
+          </section>
+          <label className="settings-row settings-assistant">
+            <span>
+              <span className="font-semibold">Ask AI</span>
+              <span className="settings-description" id={aiDescriptionId}>Hiding it keeps your conversations.</span>
+            </span>
+            <SettingsSwitch checked={aiEnabled} onChange={setAiEnabled} label="Ask AI" descriptionId={aiDescriptionId} />
+          </label>
         </div>
       </div>
     </PreferencesDialog>
