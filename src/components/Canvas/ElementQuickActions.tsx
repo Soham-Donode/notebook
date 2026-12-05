@@ -93,12 +93,12 @@ export const ElementQuickActions: FC<ElementQuickActionsProps> = ({
           title={element.isLocked ? 'Unlock' : 'Lock'}
           className={
             element.isLocked
-              ? 'w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer bg-amber-100 text-amber-500 hover:bg-amber-200 ring-1 ring-amber-400/40 shadow-xs'
+              ? 'w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer bg-[var(--ui-selection)] text-[var(--ui-ink)] hover:bg-[var(--ui-press)] ring-1 ring-[var(--ui-line)] shadow-xs'
               : buttonClass
           }
         >
           {element.isLocked ? (
-            <Lock size={13} className="text-amber-500 fill-amber-500/20" strokeWidth={2.5} />
+            <Lock size={13} className="fill-current/20" strokeWidth={2.5} />
           ) : (
             <Unlock size={13} strokeWidth={2} />
           )}

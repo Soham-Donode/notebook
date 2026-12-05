@@ -6,9 +6,9 @@ import {
   type ChangeEvent,
 } from 'react';
 import {
-  FileUp,
+  Paperclip,
   ChevronDown,
-  MoreVertical,
+  MoreHorizontal,
   Type,
   Download,
   RotateCcw,
@@ -22,7 +22,13 @@ import {
   Settings,
   Bold,
   Palette,
-  Sparkles,
+  Scan,
+  NotebookPen,
+  ArrowLeft,
+  PanelLeft,
+  SquarePen,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -33,14 +39,17 @@ interface FloatingToolbarProps {
   onPageSettingsClick?: () => void;
   onAddDocumentClick: () => void;
   onExportPdfClick?: () => void;
-  onAiClick?: () => void;
+  onNewNote: () => void;
+  onGoToLibrary: () => void;
 }
 
+const toolbarButton = 'app-control board-button flex shrink-0 items-center justify-center rounded-full';
+
 const FONT_FAMILIES = [
+  { label: 'System', value: 'var(--font-ui)' },
   { label: 'Comic Sans MS', value: 'Comic Sans MS, Comic Neue, cursive, sans-serif' },
   { label: 'Inter', value: 'Inter, sans-serif' },
   { label: 'Times New Roman', value: 'Times New Roman, serif' },
-  { label: 'System', value: 'var(--font-ui)' },
   { label: 'Fira Code', value: 'Fira Code, monospace' },
 ];
 
@@ -62,7 +71,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   onPageSettingsClick,
   onAddDocumentClick,
   onExportPdfClick,
-  onAiClick,
+  onNewNote,
+  onGoToLibrary,
 }) => {
   const selectedId = useUiStore((state) => state.selectedId);
   const activeTool = useUiStore((state) => state.activeTool);
@@ -72,7 +82,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   const shapeDefaults = useUiStore((state) => state.shapeDefaults);
   const setShapeDefaults = useUiStore((state) => state.setShapeDefaults);
   const selectedIds = useUiStore((state) => state.selectedIds);
-  const isAiSidebarOpen = useUiStore((state) => state.isAiSidebarOpen);
+  const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
+  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
 
   const theme = useThemeStore((state) => state.theme);
   const toggleTheme = useThemeStore((state) => state.toggleTheme);
@@ -84,6 +95,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
 
   const updateElement = useNotesStore((state) => state.updateElement);
   const resetViewport = useNotesStore((state) => state.resetViewport);
+  const zoomIn = useNotesStore((state) => state.zoomIn);
+  const zoomOut = useNotesStore((state) => state.zoomOut);
   const clearCanvas = useNotesStore((state) => state.clearCanvas);
 
   const selectedTextElement = activeSection?.elements.find(
@@ -101,6 +114,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
 
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
   const colorMenuRef = useRef<HTMLDivElement>(null);
+  const [formatOpen, setFormatOpen] = useState(false);
+  const formatRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -110,14 +125,34 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       if (colorMenuRef.current && !colorMenuRef.current.contains(e.target as Node)) {
         setIsColorMenuOpen(false);
       }
+      if (formatRef.current && !formatRef.current.contains(e.target as Node)) {
+        setFormatOpen(false);
+      }
     };
-    if (isMenuOpen || isColorMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
+    if (!isMenuOpen && !formatOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (isColorMenuOpen) {
+        setIsColorMenuOpen(false);
+        colorMenuRef.current?.querySelector('button')?.focus();
+      } else if (formatOpen) {
+        setFormatOpen(false);
+        formatRef.current?.querySelector('button')?.focus();
+      } else {
+        setIsMenuOpen(false);
+        menuRef.current?.querySelector('button')?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
     };
-  }, [isMenuOpen, isColorMenuOpen]);
+  }, [isMenuOpen, isColorMenuOpen, formatOpen]);
 
   const currentFontFamily = selectedTextElement?.fontFamily ?? textDefaults.fontFamily;
   const currentFontSize = selectedTextElement?.fontSize ?? textDefaults.fontSize;
@@ -188,58 +223,38 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   };
 
   return (
-    <div className={`absolute top-10 left-1/2 -translate-x-1/2 z-40 h-11 flex items-center gap-2 rounded-2xl bg-white/90 dark:bg-[#262626]/95 backdrop-blur-2xl border border-black/[0.08] dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_8px_30px_rgba(0,0,0,0.35)] px-2.5 py-1.5 select-none no-drag transition-all duration-300 ease-out max-w-[calc(100vw-2rem)] ${
-      isAiSidebarOpen
-        ? 'opacity-0 -translate-y-2 scale-[0.97] pointer-events-none'
-        : 'opacity-100 translate-y-0 scale-100'
-    }`}>
-      {/* Import button — documents (PDF / Word / PowerPoint) and images */}
-      <button
-        type="button"
-        onClick={onAddDocumentClick}
-        title="Import PDF, Word, PowerPoint or image"
-        className="h-8 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#333333] dark:hover:bg-[#3e3e3e] active:scale-95 text-gray-800 dark:text-gray-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border border-black/[0.04] dark:border-white/[0.06] shrink-0 whitespace-nowrap"
-      >
-        <FileUp size={14} className="text-gray-900 dark:text-gray-100 shrink-0" />
-        <span className="hidden whitespace-nowrap @2xl:inline">Import</span>
-      </button>
-
-      {/* Ask AI button — toggles the floating AI sidebar */}
-      {onAiClick && <button
-        type="button"
-        onClick={onAiClick}
-        title="Ask AI about your canvas"
-        className="h-8 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#333333] dark:hover:bg-[#3e3e3e] active:scale-95 text-gray-800 dark:text-gray-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border border-black/[0.04] dark:border-white/[0.06] shrink-0 whitespace-nowrap"
-      >
-        <Sparkles size={14} className="text-gray-500 dark:text-gray-400 shrink-0" />
-        <span className="hidden whitespace-nowrap @2xl:inline">Ask</span>
-      </button>}
-
-      {/* Hand / Select / Arrow / Rectangle tool segmented toggle */}
-      <div className="flex items-center p-0.5 rounded-xl bg-gray-100/90 dark:bg-[#333333] border border-black/[0.04] dark:border-white/[0.06] h-8 shrink-0">
+    <>
+    <header id="board-toolbar" className="board-chrome">
+      <div className="board-heading">
+        <div className="board-capsule board-navigation" data-hidden={isSidebarOpen} inert={isSidebarOpen} aria-hidden={isSidebarOpen}>
+          <button type="button" id="open-notebook-sidebar" className={toolbarButton} title="Open sidebar" aria-label="Open sidebar" aria-controls="notebook-sidebar" onClick={toggleSidebar}><PanelLeft size={16} /></button>
+          <button type="button" className={toolbarButton} title="Back to Library" aria-label="Back to Library" onClick={onGoToLibrary}><ArrowLeft size={16} /></button>
+          <span aria-hidden="true" className="board-separator shrink-0" />
+          <h1 className="board-title truncate" title={activeSection?.name}>{activeSection?.name ?? 'Notebook'}</h1>
+        </div>
+      </div>
+      <div role="group" aria-label="Canvas tools" className="board-capsule board-tools flex items-center">
         <button
           type="button"
           onClick={() => setActiveTool('hand')}
           title="Hand Tool (Pan canvas) — H"
-          className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer ${
-            activeTool === 'hand'
-              ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm font-semibold'
-              : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-          }`}
+          aria-pressed={activeTool === 'hand'}
+          className={toolbarButton}
         >
-          <Hand size={14} />
+          <Hand size={16} />
         </button>
         <button
           type="button"
           onClick={() => setActiveTool('select')}
           title="Select Tool — V"
-          className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer ${
-            activeTool === 'select'
-              ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm font-semibold'
-              : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-          }`}
+          aria-pressed={activeTool === 'select'}
+          className={toolbarButton}
         >
-          <MousePointer2 size={14} />
+          <MousePointer2 size={16} />
+        </button>
+        <span aria-hidden="true" className="board-separator" />
+        <button type="button" className={toolbarButton} title="New note (T)" aria-label="New note" onClick={() => { setActiveTool('select'); onNewNote(); }}>
+          <SquarePen size={16} />
         </button>
         <button
           type="button"
@@ -251,37 +266,40 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
             }
           }}
           title="Curved Arrow Tool — A (Press 'a' while drawing to flip curve)"
-          className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer ${
-            activeTool === 'arrow'
-              ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm font-semibold'
-              : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-          }`}
+          aria-pressed={activeTool === 'arrow'}
+          className={toolbarButton}
         >
-          <CornerUpRight size={14} />
+          <CornerUpRight size={16} />
         </button>
         <button
           type="button"
           onClick={() => setActiveTool(activeTool === 'rect' ? 'select' : 'rect')}
           title="Rectangle Tool — R (drag to draw, rounded by default)"
-          className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer ${
-            activeTool === 'rect'
-              ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm font-semibold'
-              : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-          }`}
+          aria-pressed={activeTool === 'rect'}
+          className={toolbarButton}
         >
-          <Square size={14} />
+          <Square size={16} />
+        </button>
+        <button type="button" className={toolbarButton} title="Import PDF, Word, PowerPoint or image" aria-label="Import file" onClick={onAddDocumentClick}>
+          <Paperclip size={16} />
         </button>
       </div>
 
-      {/* Segmented font controls */}
-      <div className="flex items-center rounded-xl bg-gray-100/90 dark:bg-[#333333] border border-black/[0.04] dark:border-white/[0.06] h-8 px-1 shrink-0">
+      <div className="board-capsule board-actions flex items-center">
+      <div ref={formatRef} className="relative">
+        <button type="button" className={toolbarButton} title="Format" aria-label="Format" aria-expanded={formatOpen}
+          onClick={() => { setFormatOpen(!formatOpen); setIsColorMenuOpen(false); }}>
+          <span className="text-sm font-semibold">Aa</span>
+        </button>
+        {formatOpen && <div className="app-material board-format absolute z-50 mt-2 flex shrink-0 items-center rounded-xl p-2 text-neutral-900 dark:text-neutral-100">
         {/* Font Family selector */}
         <div className="relative flex items-center">
-          <Type size={13} className="text-gray-400 dark:text-gray-400 ml-1.5 shrink-0" />
+          <Type size={13} className="ml-1.5 hidden shrink-0 text-neutral-500 @lg:block dark:text-neutral-400" />
           <select
+            aria-label="Font family"
             value={currentFontFamily}
             onChange={handleFontChange}
-            className="appearance-none bg-transparent pl-1.5 pr-5 text-gray-800 dark:text-gray-200 text-xs font-medium focus:outline-none cursor-pointer"
+            className="w-32 appearance-none truncate rounded-md bg-transparent py-1 pl-1.5 pr-4 text-xs font-medium text-neutral-800 dark:text-neutral-200"
           >
             {FONT_FAMILIES.map((f) => (
               <option key={f.label} value={f.value} className="bg-white dark:bg-[#262626] text-gray-900 dark:text-gray-100">
@@ -301,9 +319,10 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
         {/* Font Size selector */}
         <div className="relative flex items-center">
           <select
+            aria-label="Font size"
             value={currentFontSize}
             onChange={handleSizeChange}
-            className="appearance-none bg-transparent px-1.5 pr-4 text-gray-800 dark:text-gray-200 text-xs font-medium focus:outline-none cursor-pointer"
+            className="appearance-none bg-transparent py-1 pl-1.5 pr-4 text-xs font-medium text-neutral-800 dark:text-neutral-200"
           >
             {FONT_SIZES.map((s) => (
               <option key={s} value={s} className="bg-white dark:bg-[#262626] text-gray-900 dark:text-gray-100">
@@ -363,7 +382,7 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
 
           {/* Color Palette Popover */}
           {isColorMenuOpen && (
-            <div className="absolute top-full right-0 mt-2 p-2.5 rounded-xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl shadow-[0_12px_32px_rgba(0,0,0,0.15)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] border border-black/10 dark:border-white/10 z-50 animate-fade-in no-drag w-44">
+            <div className="app-material absolute right-0 top-full z-50 mt-2 w-44 origin-top-right rounded-lg p-2.5 no-drag">
               <div className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 px-1">
                 Text & shape color
               </div>
@@ -381,7 +400,7 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
                       title={tc.label}
                       className={`w-6 h-6 rounded-full flex items-center justify-center transition-transform hover:scale-110 cursor-pointer border ${
                         isSelectedColor
-                          ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-[#262626]'
+                          ? 'ring-2 ring-[var(--ui-accent)] ring-offset-1 dark:ring-offset-[#262626]'
                           : 'border-black/15 dark:border-white/20'
                       }`}
                       style={{
@@ -420,10 +439,11 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
             </div>
           )}
         </div>
+        </div>}
       </div>
-
-      {/* Divider before more options */}
-      <div className="h-4 w-[1px] bg-black/10 dark:bg-white/10 shrink-0 mx-0.5" />
+      {onExportPdfClick && <button type="button" className={`${toolbarButton} hidden @md:flex`} title="Export as PDF" aria-label="Export as PDF" onClick={onExportPdfClick}>
+        <Download size={16} />
+      </button>}
 
       {/* More / Overflow menu */}
       <div ref={menuRef} className="relative flex items-center shrink-0 no-drag">
@@ -431,17 +451,14 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
           type="button"
           onClick={() => setIsMenuOpen(!isMenuOpen)}
           title="More options"
-          className={`w-8 h-8 rounded-xl flex items-center justify-center transition cursor-pointer border shrink-0 no-drag ${
-            isMenuOpen
-              ? 'bg-black text-white dark:bg-white dark:text-black border-transparent shadow-xs'
-              : 'bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#333333] dark:hover:bg-[#3e3e3e] active:scale-95 text-gray-700 dark:text-gray-200 border-black/[0.04] dark:border-white/[0.06]'
-          }`}
+          aria-expanded={isMenuOpen}
+          className={toolbarButton}
         >
-          <MoreVertical size={15} />
+          <MoreHorizontal size={17} />
         </button>
 
         {isMenuOpen && (
-          <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl shadow-[0_16px_36px_rgba(0,0,0,0.18)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.5)] border border-black/[0.08] dark:border-white/[0.1] p-1.5 z-50 animate-fade-in no-drag">
+          <div className="app-material board-menu absolute right-0 z-50 mt-2 w-52 origin-top-right rounded-lg p-1 no-drag">
             {onPageSettingsClick && <button
               type="button"
               onClick={() => { setIsMenuOpen(false); onPageSettingsClick(); }}
@@ -455,20 +472,18 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
               type="button"
               onClick={() => {
                 toggleTheme();
+                setIsMenuOpen(false);
               }}
               className="w-full px-3 py-2 rounded-lg text-left text-xs text-gray-800 dark:text-gray-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition flex items-center justify-between cursor-pointer font-medium no-drag"
             >
               <div className="flex items-center gap-2">
                 {theme === 'dark' ? (
-                  <Sun size={14} className="text-amber-400" />
+                  <Sun size={14} className="text-[var(--ui-muted)]" />
                 ) : (
                   <Moon size={14} className="text-gray-500" />
                 )}
                 <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
               </div>
-              <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.1] text-gray-500 dark:text-gray-400 capitalize font-mono">
-                {theme}
-              </span>
             </button>
 
             <div className="border-t border-black/[0.06] dark:border-white/[0.08] my-1" />
@@ -512,6 +527,22 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </header>
+    {activeSection?.elements.length === 0 && activeTool === 'select' && (
+      <div className="board-empty">
+        <NotebookPen aria-hidden="true" size={30} strokeWidth={1.45} />
+        <p className="board-empty-mouse">Double-click anywhere to start a note.</p>
+        <p className="board-empty-touch">Use the toolbar to add a note.</p>
+      </div>
+    )}
+    {activeSection && <div role="group" aria-label="Canvas zoom" className="board-capsule board-zoom" inert={isSidebarOpen}>
+      <button type="button" className={toolbarButton} title="Zoom out" aria-label="Zoom out" onClick={zoomOut}><Minus size={15} /></button>
+      <output className="board-zoom-value" aria-label="Zoom level">{Math.round(activeSection.viewport.zoom * 100)}%</output>
+      <button type="button" className={toolbarButton} title="Zoom in" aria-label="Zoom in" onClick={zoomIn}><Plus size={15} /></button>
+      <span aria-hidden="true" className="board-separator" />
+      <button type="button" className={toolbarButton} title="Reset view (⌘0)" aria-label="Reset view" onClick={resetViewport}><Scan size={16} /></button>
+    </div>}
+    </>
   );
 };

@@ -167,6 +167,10 @@ function normaliseImportedNotebook(value: unknown): Notebook {
   }
 
   const rawSections = Array.isArray(value.sections) ? value.sections : [];
+  const sectionGroups = Array.isArray(value.sectionGroups) ? value.sectionGroups.filter(isRecord)
+    .flatMap(({ id, name, collapsed }) => typeof id === 'string' && id && typeof name === 'string' && name.trim()
+      ? [{ id, name: name.trim(), collapsed: collapsed === true }] : []) : [];
+  const groupIds = new Set(sectionGroups.map((group) => group.id));
   const sections: Section[] = rawSections
     .filter(isRecord)
     .map((rawSection) => {
@@ -174,6 +178,8 @@ function normaliseImportedNotebook(value: unknown): Notebook {
       const settings = isRecord(rawSection.settings) ? rawSection.settings : undefined;
       return {
         id: typeof rawSection.id === 'string' && rawSection.id ? rawSection.id : crypto.randomUUID(),
+        groupId: typeof rawSection.groupId === 'string' && groupIds.has(rawSection.groupId)
+          ? rawSection.groupId : undefined,
         name:
           typeof rawSection.name === 'string' && rawSection.name.trim()
             ? rawSection.name
@@ -230,6 +236,7 @@ function normaliseImportedNotebook(value: unknown): Notebook {
         ? value.updatedAt
         : Date.now(),
     favorite: value.favorite === true,
+    sectionGroups,
     sections,
   };
 }
@@ -318,10 +325,17 @@ function regenerateNotebookIds(notebook: Notebook): {
 } {
   const imageKeyMap = new Map<string, string>();
   const pdfIdMap = new Map<string, string>();
+  const groupIdMap = new Map<string, string>();
+  const sectionGroups = notebook.sectionGroups?.map((group) => {
+    const id = crypto.randomUUID();
+    groupIdMap.set(group.id, id);
+    return { ...group, id };
+  });
 
   const sections = notebook.sections.map((section) => ({
     ...section,
     id: crypto.randomUUID(),
+    groupId: section.groupId ? groupIdMap.get(section.groupId) : undefined,
     elements: section.elements.map((element) => {
       const next = {
         ...element,
@@ -357,6 +371,7 @@ function regenerateNotebookIds(notebook: Notebook): {
     notebook: {
       ...notebook,
       id: crypto.randomUUID(),
+      sectionGroups,
       sections,
     },
     imageKeyMap,

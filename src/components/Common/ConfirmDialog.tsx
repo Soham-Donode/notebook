@@ -43,11 +43,11 @@ export const ConfirmDialog: FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 dark:bg-black/60 backdrop-blur-sm animate-fade-in p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-[320px] rounded-2xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl border border-black/10 dark:border-white/10 shadow-[0_24px_64px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.6)] p-6 flex flex-col items-center text-center no-drag transition-all"
+        className="app-sheet flex w-full max-w-[320px] flex-col items-center rounded-xl p-5 text-center no-drag"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Centered Icon Badge */}
@@ -90,7 +90,7 @@ export const ConfirmDialog: FC<ConfirmDialogProps> = ({
             className={`h-9 px-4 rounded-xl text-xs font-semibold text-white transition cursor-pointer flex items-center justify-center shadow-xs select-none ${
               isDestructive
                 ? 'bg-red-600 hover:bg-red-700 active:bg-red-800'
-                : 'bg-black dark:bg-white text-white dark:text-black hover:bg-gray-800 dark:hover:bg-gray-200 active:bg-gray-900'
+              : 'app-action'
             }`}
           >
             {confirmLabel}

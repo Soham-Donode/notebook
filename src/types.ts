@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export interface Notebook {
   id: string;
@@ -9,15 +9,43 @@ export interface Notebook {
   updatedAt: number;
   trashedAt?: number;
   favorite?: boolean;
+  folderId?: string | null;
+  order?: number;
   sections: Section[];
+  sectionGroups?: SectionGroup[];
+}
+
+export interface SectionGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+}
+
+export interface WorkspaceFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  order: number;
+  favorite?: boolean;
+  trashedAt?: number;
+}
+
+export interface WorkspaceTag {
+  id: string;
+  name: string;
+  color: string;
 }
 
 export interface Section {
   id: string;
+  groupId?: string;
   name: string;
   viewport: Viewport;
   elements: CanvasElement[];
   settings?: PageSettings;
+  favorite?: boolean;
+  tags?: string[];
+  trashedAt?: number;
 }
 
 export interface PageSettings {
@@ -49,6 +77,9 @@ export interface TextElement extends BaseElement {
   fontSize: number;
   color?: string;
   isBold?: boolean;
+  favorite?: boolean;
+  pinned?: boolean;
+  tags?: string[];
 }
 
 export interface PdfPageElement extends BaseElement {

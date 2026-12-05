@@ -3,7 +3,7 @@ import { useNotesStore } from './store/useNotesStore';
 import { useUiStore } from './store/useUiStore';
 import { useSettingsStore } from './store/useSettingsStore';
 import { collectGarbage, putPageImage } from './store/imageStore';
-import { initDocumentsStorage, saveNotebooksToDisk } from './services/storageService';
+import { initDocumentsStorage, isTauriEnvironment, saveNotebooksToDisk } from './services/storageService';
 import { StartScreen } from './components/Screens/StartScreen';
 import { CreateNotebookDialog } from './components/Screens/CreateNotebookDialog';
 import { PdfExportDialog } from './components/Screens/PdfExportDialog';
@@ -19,12 +19,14 @@ import { CanvasElement, ImageElement, TextElement } from './types';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
 import { useAiStore } from './store/aiStore';
+import { getCanvasCenter, getCanvasWorkArea } from './utils/canvasMath';
 import { plainTextToHtml } from './utils/plainText';
 
 export default function App() {
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
   const aiEnabled = useSettingsStore((state) => state.aiEnabled);
+  const sidebarWidth = useSettingsStore((state) => state.sidebarWidth);
   const notebooks = useNotesStore((state) => state.notebooks);
 
   const activeNotebook = notebooks.find((nb) => nb.id === activeNotebookId);
@@ -38,6 +40,7 @@ export default function App() {
   const setEditingId = useUiStore((state) => state.setEditingId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setSelectedIds = useUiStore((state) => state.setSelectedIds);
+  const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
   const isImporting = useUiStore((state) => state.isImporting);
   const importProgress = useUiStore((state) => state.importProgress);
   const setIsImporting = useUiStore((state) => state.setIsImporting);
@@ -269,14 +272,7 @@ export default function App() {
   const addImagesToCanvas = async (files: File[]) => {
     if (!activeSection || files.length === 0) return;
 
-    const container = document.getElementById('infinite-canvas-container');
-    const rect = container?.getBoundingClientRect() ?? {
-      width: window.innerWidth - 280,
-      height: window.innerHeight,
-    };
-
-    const canvasCenterX = (rect.width / 2 - activeSection.viewport.x) / activeSection.viewport.zoom;
-    const canvasCenterY = (rect.height / 2 - activeSection.viewport.y) / activeSection.viewport.zoom;
+    const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
     const elements: ImageElement[] = [];
     for (let i = 0; i < files.length; i++) {
@@ -308,15 +304,11 @@ export default function App() {
     setImportProgress({ done: 0, total: 1 });
 
     try {
-      const container = document.getElementById('infinite-canvas-container');
-      const rect = container?.getBoundingClientRect() ?? {
-        width: window.innerWidth - 280,
-        height: window.innerHeight,
-      };
-
+      const { left, width, height } = getCanvasWorkArea();
+      const viewport = activeSection!.viewport;
       const geometry = {
-        viewport: activeSection!.viewport,
-        containerRect: { width: rect.width, height: rect.height },
+        viewport: { ...viewport, x: viewport.x - left },
+        containerRect: { width, height },
       };
       const onProgress = (done: number, total: number) => {
         setImportProgress({ done, total });
@@ -401,14 +393,7 @@ export default function App() {
 
       if (imageFile) {
         e.preventDefault();
-        const container = document.getElementById('infinite-canvas-container');
-        const rect = container?.getBoundingClientRect() ?? {
-          width: window.innerWidth - 280,
-          height: window.innerHeight,
-        };
-
-        const canvasCenterX = (rect.width / 2 - activeSection.viewport.x) / activeSection.viewport.zoom;
-        const canvasCenterY = (rect.height / 2 - activeSection.viewport.y) / activeSection.viewport.zoom;
+        const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
         try {
           const imageKey = `img:${crypto.randomUUID()}`;
@@ -476,13 +461,7 @@ export default function App() {
             const groupCenterX = (minX + maxX) / 2;
             const groupCenterY = (minY + maxY) / 2;
 
-            const container = document.getElementById('infinite-canvas-container');
-            const rect = container?.getBoundingClientRect() ?? {
-              width: window.innerWidth - 280,
-              height: window.innerHeight,
-            };
-            const canvasCenterX = (rect.width / 2 - activeSection.viewport.x) / activeSection.viewport.zoom;
-            const canvasCenterY = (rect.height / 2 - activeSection.viewport.y) / activeSection.viewport.zoom;
+            const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
             let dx = 32;
             let dy = 32;
@@ -542,14 +521,7 @@ export default function App() {
         !isCopiedPlainText(pastedText)
       ) {
         e.preventDefault();
-        const container = document.getElementById('infinite-canvas-container');
-        const rect = container?.getBoundingClientRect() ?? {
-          width: window.innerWidth - 280,
-          height: window.innerHeight,
-        };
-
-        const canvasCenterX = (rect.width / 2 - activeSection.viewport.x) / activeSection.viewport.zoom;
-        const canvasCenterY = (rect.height / 2 - activeSection.viewport.y) / activeSection.viewport.zoom;
+        const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
         const paragraphs = plainTextToHtml(pastedText);
 
@@ -582,13 +554,7 @@ export default function App() {
         const fallback = useUiStore.getState().clipboardElements;
         if (fallback && fallback.length > 0) {
           e.preventDefault();
-          const container = document.getElementById('infinite-canvas-container');
-          const rect = container?.getBoundingClientRect() ?? {
-            width: window.innerWidth - 280,
-            height: window.innerHeight,
-          };
-          const canvasCenterX = (rect.width / 2 - activeSection.viewport.x) / activeSection.viewport.zoom;
-          const canvasCenterY = (rect.height / 2 - activeSection.viewport.y) / activeSection.viewport.zoom;
+          const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
           insertElementsAt(fallback, canvasCenterX, canvasCenterY);
         }
       }
@@ -655,9 +621,10 @@ export default function App() {
       {!activeNotebookId || !activeNotebook ? (
         <StartScreen onSettingsClick={() => setIsSettingsOpen(true)} />
       ) : (
-        <div className="w-full h-full flex flex-row bg-canvas select-none relative overflow-hidden">
+        <div className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`} data-sidebar-open={isSidebarOpen}
+          style={{ ['--workspace-sidebar-width' as string]: `${sidebarWidth}px` }}>
           {/* Titlebar drag region for macOS Overlay */}
-          <div className="fixed top-0 left-0 right-0 h-10 drag-region z-50 pointer-events-none" />
+          <div className="fixed top-0 left-0 right-0 native-drag-strip drag-region z-50 pointer-events-none" />
 
           {/* Hidden import input — documents and images */}
           <input
@@ -675,30 +642,31 @@ export default function App() {
             onGoToStartScreen={() => setActiveNotebook(null)}
           />
 
-          {/* Canvas Area (floating toolbar is centered over this region) */}
-          <main className="@container flex-1 h-full relative min-w-0 overflow-hidden">
-            {/* Floating Toolbar centered over canvas */}
-            <FloatingToolbar
-              onPageSettingsClick={activeSection ? () => setPageSettingsId(activeSection.id) : undefined}
-              onAddDocumentClick={handleImportClick}
-              onExportPdfClick={handleExportPdfClick}
-              onAiClick={aiEnabled ? () => {
-                const ui = useUiStore.getState();
-                ui.setAiSidebarOpen(!ui.isAiSidebarOpen);
-              } : undefined}
-            />
+          <main className="board-area @container relative h-full min-w-0 flex-1 overflow-hidden">
+            <div id="canvas-work-area" className="board-controls">
+              <FloatingToolbar
+                onGoToLibrary={() => setActiveNotebook(null)}
+                onNewNote={() => {
+                  if (!activeSection) return;
+                  const { x, y } = getCanvasCenter(activeSection.viewport);
+                  handleDoubleClickCanvas(x - 160, y - 24);
+                }}
+                onPageSettingsClick={activeSection ? () => setPageSettingsId(activeSection.id) : undefined}
+                onAddDocumentClick={handleImportClick}
+                onExportPdfClick={handleExportPdfClick}
+              />
 
-            {/* Async Import Progress Pill — Dynamic Island style */}
-            {isImporting && importProgress && (
-              <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-gray-900/90 dark:bg-[#1E1E1E]/95 text-white dark:text-gray-100 text-xs font-medium backdrop-blur-xl shadow-2xl border border-white/10 pointer-events-none flex items-center gap-3 animate-slide-up">
-                <span className="w-2 h-2 rounded-full bg-white animate-ping shrink-0" />
-                <span>
-                  {importProgress.done > 0
-                    ? `Importing page ${importProgress.done} of ${importProgress.total}…`
-                    : 'Importing document…'}
-                </span>
-              </div>
-            )}
+              {isImporting && importProgress && (
+                <div className="absolute bottom-8 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/10 bg-gray-900/90 px-5 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl animate-slide-up dark:bg-[#1E1E1E]/95 dark:text-gray-100">
+                  <span className="w-2 h-2 shrink-0 animate-ping rounded-full bg-white" />
+                  <span>
+                    {importProgress.done > 0
+                      ? `Importing page ${importProgress.done} of ${importProgress.total}…`
+                      : 'Importing document…'}
+                  </span>
+                </div>
+              )}
+            </div>
 
             {/* Infinite Canvas */}
             <Canvas onDoubleClickCanvas={handleDoubleClickCanvas}>

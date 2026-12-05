@@ -378,9 +378,9 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
             setSelectedId(element.id);
           }}
           title="Locked (click to select and unlock)"
-          className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1 px-2 py-1 rounded-lg bg-black/60 dark:bg-black/80 backdrop-blur-md text-amber-400 text-[10px] font-medium shadow-md pointer-events-auto cursor-pointer hover:bg-black/80 transition"
+          className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1 px-2 py-1 rounded-lg bg-black/60 dark:bg-black/80 backdrop-blur-md text-white text-[10px] font-medium shadow-md pointer-events-auto cursor-pointer hover:bg-black/80 transition"
         >
-          <Lock size={11} className="fill-amber-400/20" strokeWidth={2.2} />
+          <Lock size={11} className="fill-current/20" strokeWidth={2.2} />
           <span>Locked</span>
         </div>
       )}

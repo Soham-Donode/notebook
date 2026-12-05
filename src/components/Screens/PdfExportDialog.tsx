@@ -239,20 +239,20 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 dark:bg-black/60 backdrop-blur-md animate-fade-in p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
       onClick={view === 'working' ? undefined : handleClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="pdf-export-title"
-        className="w-full max-w-[460px] rounded-3xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl border border-black/[0.08] dark:border-white/10 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.2)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.6)] p-7 flex flex-col no-drag transition-colors"
+        className="app-sheet flex max-h-full w-full max-w-[460px] flex-col overflow-y-auto rounded-xl p-6 no-drag"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between mb-6">
           <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-2xl bg-gray-900 dark:bg-white flex items-center justify-center shrink-0 shadow-md">
-              <FileText size={19} className="text-white dark:text-gray-900" />
+            <div className="app-selected flex size-9 shrink-0 items-center justify-center rounded-lg">
+              <FileText size={17} />
             </div>
             <div className="min-w-0">
               <h2
@@ -380,7 +380,7 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
               <button
                 type="button"
                 onClick={() => void startExport()}
-                className="px-5 py-2 rounded-xl text-xs font-semibold text-white dark:text-gray-900 bg-gray-900 dark:bg-white hover:bg-black dark:hover:bg-gray-200 transition cursor-pointer shadow-sm active:scale-[0.98]"
+                  className="app-action rounded-md px-5 py-2 text-xs font-semibold"
               >
                 Export PDF
               </button>

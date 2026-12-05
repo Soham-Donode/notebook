@@ -96,10 +96,10 @@ export const AiSidebar: FC = () => {
         <button
           type="button"
           onClick={() => setAiSidebarOpen(true)}
-          title="Ask AI"
-          className="no-drag fixed bottom-5 right-5 z-40 w-12 h-12 rounded-full bg-gray-900 dark:bg-white shadow-[0_10px_28px_rgba(0,0,0,0.35)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.65)] flex items-center justify-center cursor-pointer transition hover:scale-105 active:scale-95"
+          title="Ask AI" aria-label="Ask AI"
+          className="app-material app-control fixed bottom-5 right-5 z-40 flex size-10 items-center justify-center rounded-full text-[var(--ui-muted)] no-drag"
         >
-          <GraduationCap size={20} className="text-white dark:text-black" />
+          <GraduationCap size={18} />
         </button>
       </>
     );
@@ -112,7 +112,7 @@ export const AiSidebar: FC = () => {
       <aside
         data-ai-panel
         style={{ width: `${width}px` }}
-        className="no-drag fixed top-2.5 right-2.5 bottom-2.5 z-40 flex flex-col rounded-3xl bg-white/85 dark:bg-[#1A1A1A]/85 backdrop-blur-2xl border border-black/[0.08] dark:border-white/[0.1] shadow-[0_18px_50px_rgba(0,0,0,0.16)] dark:shadow-[0_18px_50px_rgba(0,0,0,0.5)] overflow-hidden animate-fade-in"
+        className="app-material fixed bottom-3 right-3 top-[88px] z-40 flex max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl no-drag"
       >
         {/* Left-edge resize handle — drag toward the canvas to widen */}
         <div
@@ -135,8 +135,8 @@ export const AiSidebar: FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between h-12 px-3.5 border-b border-black/[0.06] dark:border-white/[0.06] shrink-0">
           <div className="flex items-center gap-2 select-none">
-            <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-white flex items-center justify-center shrink-0">
-              <GraduationCap size={13} className="text-white dark:text-black" />
+            <span className="flex size-6 shrink-0 items-center justify-center text-[var(--ui-accent)]">
+              <GraduationCap size={15} />
             </span>
             <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">Ask</span>
           </div>
@@ -194,7 +194,7 @@ export const AiSidebar: FC = () => {
               <button
                 type="button"
                 onClick={startCapture}
-                className="h-9 px-4 rounded-xl bg-gray-900 dark:bg-white text-white dark:text-black text-xs font-semibold flex items-center gap-2 cursor-pointer transition hover:opacity-90 active:scale-[0.98]"
+                className="app-action flex h-8 items-center gap-2 rounded-md px-3 text-xs font-semibold"
               >
                 <Crop size={14} />
                 <span>Capture a region</span>

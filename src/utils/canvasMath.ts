@@ -8,6 +8,21 @@ export function clamp(val: number, min: number, max: number): number {
   return Math.min(Math.max(val, min), max);
 }
 
+/** The unobstructed workspace, measured relative to the full canvas. */
+export function getCanvasWorkArea() {
+  const controls = document.getElementById('canvas-work-area');
+  return {
+    left: controls?.offsetLeft ?? 0,
+    width: controls?.clientWidth ?? window.innerWidth,
+    height: controls?.clientHeight ?? window.innerHeight,
+  };
+}
+
+export function getCanvasCenter(viewport: Viewport) {
+  const { left, width, height } = getCanvasWorkArea();
+  return screenToCanvas(left + width / 2, height / 2, viewport, { left: 0, top: 0 });
+}
+
 /**
  * Screen (container-relative px) to canvas space
  * §8.1: canvasX = (screenX - viewport.x) / viewport.zoom
@@ -88,24 +103,15 @@ export function calculateTargetZoom(
   };
 }
 
-/**
- * Dot grid style on static container
- * §8.3:
- * const spacing = 28 * zoom;
- * style = {
- *   backgroundImage: `radial-gradient(circle, var(--color-dot) ${Math.max(0.6, 1.2 * zoom)}px, transparent ${Math.max(0.6, 1.2 * zoom)}px)`,
- *   backgroundSize: `${spacing}px ${spacing}px`,
- *   backgroundPosition: `${viewport.x % spacing}px ${viewport.y % spacing}px`,
- * };
- */
+/** Keep the dot grid aligned to the canvas while panning and zooming. */
 export function getDotGridStyle(viewport: Viewport): React.CSSProperties {
   const spacing = GRID_BASE_SPACING * viewport.zoom;
-  const dotSize = Math.max(0.6, 1.2 * viewport.zoom);
+  const dotSize = Math.max(0.6, 0.95 * viewport.zoom);
   const posX = ((viewport.x % spacing) + spacing) % spacing;
   const posY = ((viewport.y % spacing) + spacing) % spacing;
 
   return {
-    backgroundImage: `radial-gradient(circle, var(--color-dot) ${dotSize}px, transparent ${dotSize}px)`,
+    backgroundImage: `radial-gradient(circle, var(--color-dot) ${dotSize}px, transparent ${dotSize + 0.4}px)`,
     backgroundSize: `${spacing}px ${spacing}px`,
     backgroundPosition: `${posX}px ${posY}px`,
   };

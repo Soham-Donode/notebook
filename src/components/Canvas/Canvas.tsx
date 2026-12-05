@@ -18,6 +18,7 @@ import {
   MAX_ZOOM,
   getDotGridStyle,
   screenToCanvas,
+  getCanvasCenter,
 } from '../../utils/canvasMath';
 import { captureCanvasRegion } from '../../utils/captureRegion';
 import { getElementsBBox, sendCanvasRegionToAI } from '../../utils/aiActions';
@@ -540,11 +541,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           e.preventDefault();
           const container = containerRef.current;
           if (container && onDoubleClickCanvas) {
-            const rect = container.getBoundingClientRect();
-            const vp = viewportRef.current;
-            const canvasX = (rect.width / 2 - vp.x) / vp.zoom;
-            const canvasY = (rect.height / 2 - vp.y) / vp.zoom;
-            onDoubleClickCanvas(canvasX, canvasY);
+            const { x, y } = getCanvasCenter(viewportRef.current);
+            onDoubleClickCanvas(x, y);
           }
         }
       }
@@ -1343,7 +1341,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           if (width < 2 && height < 2) return null;
           return (
             <div
-              className="absolute pointer-events-none rounded-sm border border-blue-500/80 bg-blue-500/15 shadow-[0_0_0_1px_rgba(59,130,246,0.1)]"
+              className="absolute pointer-events-none rounded-sm border border-[var(--ui-accent)] bg-[var(--ui-fill)]"
               style={{
                 left: `${x}px`,
                 top: `${y}px`,

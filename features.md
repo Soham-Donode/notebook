@@ -1,0 +1,101 @@
+# Notebook features
+
+This document describes features currently implemented in the application.
+
+## Notebook library
+
+- Create, open, rename, and search notebooks.
+- Filter the library by Notebooks, Favorites, or Trash.
+- Favorite notebooks and restore notebooks from Trash.
+- Notebook rows use a spacious list layout with larger titles and warm brown book covers with a darker spine and visible paper edges.
+- Export a notebook to a portable `.notebook` archive or import an archive from the library sidebar.
+- Archives include notebook sections and embedded images/document pages. Imports create independent copies with regenerated IDs and handle name collisions.
+- The library has a persistent left sidebar with uniformly sized, rounded controls. Search and the charcoal New Notebook button with a faint white outline sit at the top, import and library filters below, and Settings at the bottom. Notebook rows show the section count and last update, with favorites and archive actions alongside.
+
+## Sections and workspace navigation
+
+- Create, rename, reorder, and delete sections within a notebook.
+- Organize sections into folders within a notebook. Use **New section folder** above the list, then drag a section onto a folder header or between its rows. Drop a section on the **Sections** header or beside an ungrouped row to take it out of a folder. Open section options for the **Folder** picker, rename, favorite, and delete actions. Removing a folder keeps its sections. A single leading rail connects each folder header to its sections. Membership and expanded state are saved with the notebook and included in archives.
+- Remember whether Favorites and individual section folders are expanded.
+- Switch notebooks from the full-width selector at the top of the workspace sidebar. The dropdown sizes to its notebook list when space allows. Sections appear above Favorites, with the selected section highlighted. The sidebar floats above the canvas, with the grid visible around the panel. Opening and closing it animates the panel and toolbar together, without moving canvas content. Drag the right edge to resize the panel up to 300 px. The width is remembered. At compact widths, click outside the panel to dismiss it.
+- Search notebooks, sections, notes, and imported pages in the workspace palette using fuzzy matching.
+- Use `>` in the palette to find actions such as opening settings, returning to the library, toggling the sidebar, and resetting the canvas view.
+- Configure shortcuts for workspace search, returning to the library, and toggling the sidebar.
+- Favorite notebooks, sections, and text notes; pin text notes for quick access from the Favorites area.
+
+## Infinite canvas
+
+- Pan and zoom a canvas independently in each section. Zoom is anchored to the pointer; trackpad pinch, two-finger scrolling, space-drag, middle-drag, and the Hand tool are supported.
+- Reset the view to the canvas content or selected element.
+- Use Select, Hand, Arrow, and Rectangle tools.
+- Create notes and attach files from the floating canvas toolbar. Canvas content stays visible between control groups up to the top edge. When the workspace sidebar is closed, the section name shares a pill with the sidebar and back buttons, and the zoom controls appear. Canvas tools move to their own row when space is tight. Use **Aa** for font, size, bold, and color controls. The bottom-left controls show the current zoom and include a dedicated Reset View button.
+- Drag a marquee to select multiple elements; use Shift to add to the selection.
+- Move, resize, duplicate, copy, paste, lock, unlock, and delete canvas elements. Multi-selection operations are supported where applicable.
+- Change element stacking order and access actions from the canvas context menu.
+- Clear the active section's canvas.
+- Undo and redo canvas changes, with up to 50 in-memory history steps per section.
+- Show or hide the dot grid globally or override it per section. Choose neutral, warm, or cool paper tones per section.
+
+## Canvas content
+
+- **Text notes:** create notes by double-clicking empty canvas or pressing `T`. New notes use the system font by default and show a solid editing surface with contextual formatting. Edit rich text with bold, italic, underline, strikethrough, inline code, headings, bullet and numbered lists, checklists, blockquotes, and clear formatting.
+- Resize notes by width or scale their size and text together. Set default font size and bold styling for new notes.
+- **Arrows:** draw curved arrows between points, adjust endpoints and curvature, flip the curve while drawing, and configure arrowhead position.
+- **Rectangles:** draw rounded annotation rectangles and resize them.
+- **Images:** import image files or paste images/screenshots from the clipboard. Images can be resized and locked.
+- **Document pages:** import PDF, DOCX, or PPTX files. Each page or slide is rendered as an image-backed canvas item; imported pages can be resized and locked.
+- Legacy `.doc` and `.ppt` files are not supported; save them as `.docx`/`.pptx` or PDF first.
+- Copy and paste canvas elements within Notebook, including multi-element selections. Pasting external plain text creates a note.
+
+## Ask AI
+
+- Capture a rectangular canvas region or send the current selection as an image to the Ask AI sidebar.
+- Ask questions about captured content in a threaded conversation; responses stream as they are generated and can be stopped.
+- Configure the Gemini API key, model, and response tone (formal, friendly, Gen Z, or Hinglish).
+- Reopen saved capture threads and remove a capture with its conversation.
+- Enable or disable Ask AI in app settings.
+
+## PDF export
+
+- Export the active section as a multi-page PDF, with A4 or Letter paper and automatic, portrait, or landscape orientation.
+- Choose a preset or custom page background.
+- Optionally include notebook/section headings and page numbers.
+- Review progress and cancel an export while it is rendering.
+- In the desktop app, choose a save location with the native dialog; browser development downloads the PDF.
+
+## Preferences and appearance
+
+- Choose light, dark, or system appearance. The app uses a neutral white and charcoal palette for the canvas, navigation, and controls.
+- Notebook uses system typography, translucent toolbars and menus, and solid dialogs. It reduces motion or translucency when the corresponding system preference is available.
+- Set the default canvas grid visibility, new-note font size and bold style, and configurable library/search/sidebar shortcuts.
+- App Settings groups workspace, new note, keyboard shortcut, and Ask AI preferences in a scrollable dialog with switches and native selectors.
+- Customize text and shape colors using toolbar presets or a custom color.
+- Set per-section grid visibility and paper tone, independently of global defaults.
+
+## Storage and platform behavior
+
+- The desktop app stores notebook metadata and images locally under `~/Documents/Notebook`; it does not require an account or cloud service.
+- Notebook metadata is autosaved, and the app restores the last-opened notebook and section.
+- Notebook content and image assets are bundled in portable `.notebook` archives.
+- Browser preview uses browser storage and does not provide native file access, dialogs, or reliable persistence across reloads. Use the Tauri desktop app to verify those behaviors.
+
+## Keyboard shortcuts
+
+Shortcuts below use Command on macOS and Ctrl on Windows/Linux unless noted.
+
+| Action | Shortcut |
+| :-- | :-- |
+| Workspace search / command palette | `⌘K` |
+| Return to library | `⌘J` |
+| Toggle sidebar | `⌘B` |
+| App settings | `⌘,` |
+| Select / Hand / Arrow / Rectangle tool | `V` / `H` / `A` / `R` |
+| Create note | `T` or double-click empty canvas |
+| Pan temporarily | Hold Space and drag |
+| Flip arrow curve while drawing | `A` |
+| Ask AI about selection | `⌥A` on macOS |
+| Select all / duplicate selection | `⌘A` / `⌘D` |
+| Undo / redo | `⌘Z` / `⇧⌘Z` |
+| Zoom in / out / reset | `⌘+` / `⌘−` / `⌘0` |
+| Delete selection | `Delete` or `Backspace` |
+| Cancel current action / exit note editing | `Esc` |

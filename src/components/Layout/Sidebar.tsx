@@ -7,6 +7,7 @@ import {
 import {
   PanelLeft,
   ChevronDown,
+  ChevronsUpDown,
   Plus,
   Trash2,
   Notebook,
@@ -16,12 +17,24 @@ import {
   MoreHorizontal,
   Pencil,
   Search,
+  Folder,
+  FolderPlus,
+  ChevronRight,
+  Star,
+  Pin,
 } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { formatShortcut, useSettingsStore } from '../../store/useSettingsStore';
 import { Section } from '../../types';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
+import { PreferencesDialog, preferenceControl } from '../Common/PreferencesDialog';
+import { SidebarResizeHandle } from './SidebarResizeHandle';
+import { groupSections, type SectionDropTarget } from '../../utils/sectionGroups';
+
+const compactSidebar = '(max-width: 760px)';
+
+const iconButton = 'flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-black/[0.06] hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-white/[0.08] dark:hover:text-white';
 
 interface SidebarProps {
   onNewNotebookClick?: () => void;
@@ -31,11 +44,47 @@ interface SidebarProps {
 export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScreen }) => {
   const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const closeSidebarRef = useRef<HTMLButtonElement>(null);
+  const wasCompactOpen = useRef(false);
+
+  useEffect(() => {
+    const layout = window.matchMedia(compactSidebar);
+    // Keep the initial canvas visible on compact screens.
+    if (layout.matches) useUiStore.getState().setSidebarOpen(false);
+    const closeOnCompact = () => {
+      if (layout.matches) useUiStore.getState().setSidebarOpen(false);
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && layout.matches && !event.defaultPrevented &&
+          !document.querySelector('dialog[open]')) useUiStore.getState().setSidebarOpen(false);
+    };
+    layout.addEventListener('change', closeOnCompact);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      layout.removeEventListener('change', closeOnCompact);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
+  useEffect(() => {
+    if (!window.matchMedia(compactSidebar).matches) {
+      wasCompactOpen.current = false;
+      return;
+    }
+    if (isSidebarOpen && useUiStore.getState().isSidebarOpen) {
+      wasCompactOpen.current = true;
+      closeSidebarRef.current?.focus({ preventScroll: true });
+    } else if (wasCompactOpen.current) {
+      wasCompactOpen.current = false;
+      document.getElementById('open-notebook-sidebar')?.focus({ preventScroll: true });
+    }
+  }, [isSidebarOpen]);
+
   const searchShortcut = useSettingsStore((state) => state.shortcuts.search);
 
   const notebooks = useNotesStore((state) => state.notebooks);
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
+  const expandedGroups = useNotesStore((state) => state.expandedGroups);
 
   const setActiveNotebook = useNotesStore((state) => state.setActiveNotebook);
   const deleteNotebook = useNotesStore((state) => state.deleteNotebook);
@@ -45,6 +94,8 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
   const moveSection = useNotesStore((state) => state.moveSection);
   const deleteSection = useNotesStore((state) => state.deleteSection);
   const setActiveSection = useNotesStore((state) => state.setActiveSection);
+  const toggleSectionFavorite = useNotesStore((state) => state.toggleSectionFavorite);
+  const setExpandedGroup = useNotesStore((state) => state.setExpandedGroup);
 
   const activeNotebook = notebooks.find((nb) => nb.id === activeNotebookId);
 
@@ -61,6 +112,8 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const [sectionOptions, setSectionOptions] = useState<string | null>(null);
+  const [groupEditor, setGroupEditor] = useState<{ id?: string; sectionId?: string; name: string } | null>(null);
 
   // Confirmation dialog state for deleting sections or notebooks
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -69,7 +122,6 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
     name: string;
   } | null>(null);
 
-  // Section drag-to-reorder state
   const [sectionDrag, setSectionDrag] = useState<{
     sectionId: string;
     pointerY: number;
@@ -77,166 +129,116 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
     ghostLeft: number;
     ghostWidth: number;
     ghostHeight: number;
-    targetIndex: number;
+    target: SectionDropTarget | null;
   } | null>(null);
-  const sectionDragSessionRef = useRef<{
-    sectionId: string;
-    startX: number;
-    startY: number;
-    grabOffsetY: number;
-    ghostLeft: number;
-    ghostWidth: number;
-    ghostHeight: number;
-    startScrollTop: number;
-    sectionRects: Map<string, DOMRect>;
-    started: boolean;
-    pointerY: number;
-    targetIndex: number;
-  } | null>(null);
+  const cancelSectionDragRef = useRef<(() => void) | null>(null);
   const suppressSectionClickRef = useRef(false);
   const sectionListRef = useRef<HTMLDivElement>(null);
 
-  /** Insertion index among the other sections for the current pointer position. */
-  const getSectionTargetIndex = (
-    pointerY: number,
-    rects: Map<string, DOMRect>,
-    draggedId: string,
-    sections: Section[]
-  ) => {
-    let index = 0;
-    for (const sec of sections) {
-      if (sec.id === draggedId) continue;
-      const rect = rects.get(sec.id);
-      if (!rect) continue;
-      if (pointerY > rect.top + rect.height / 2) index += 1;
-    }
-    return index;
-  };
+  useEffect(() => () => cancelSectionDragRef.current?.(), [activeNotebookId, isSidebarOpen]);
 
-  const handleSectionPointerDown = (
-    e: React.PointerEvent<HTMLDivElement>,
-    section: Section
-  ) => {
-    if (e.button !== 0 || editingSectionId === section.id) return;
+  const handleSectionPointerDown = (event: React.PointerEvent<HTMLDivElement>, section: Section) => {
+    if (event.button !== 0 || !event.isPrimary || editingSectionId === section.id) return;
 
-    const targetEl = e.target as HTMLElement;
-    if (targetEl.closest('button, input, textarea')) return;
+    const source = event.target as Element;
+    if (source.closest('[data-section-options], input, textarea') ||
+        (event.pointerType === 'touch' && !source.closest('[data-section-grip]'))) return;
 
-    const listEl = sectionListRef.current;
-    if (!listEl) return;
+    const list = sectionListRef.current;
+    if (!list) return;
 
-    const sectionRects = new Map<string, DOMRect>();
-    listEl.querySelectorAll<HTMLElement>('[data-section-id]').forEach((el) => {
-      const id = el.dataset.sectionId;
-      if (id) sectionRects.set(id, el.getBoundingClientRect());
-    });
+    const { pointerId, clientX: startX, clientY: startY } = event;
+    const rect = event.currentTarget.getBoundingClientRect();
+    let started = false;
 
-    const rowRect = e.currentTarget.getBoundingClientRect();
-    const listRect = listEl.getBoundingClientRect();
+    const findTarget = (x: number, y: number): SectionDropTarget | null => {
+      const hit = document.elementFromPoint(x, y);
+      const destination = hit?.closest<HTMLElement>('[data-section-destination]');
+      if (!destination || !list.contains(destination)) return null;
 
-    sectionDragSessionRef.current = {
-      sectionId: section.id,
-      startX: e.clientX,
-      startY: e.clientY,
-      grabOffsetY: e.clientY - rowRect.top,
-      ghostLeft: rowRect.left,
-      ghostWidth: rowRect.width,
-      ghostHeight: rowRect.height,
-      startScrollTop: listEl.scrollTop,
-      sectionRects,
-      started: false,
-      pointerY: e.clientY,
-      targetIndex: 0,
+      const groupId = destination.dataset.sectionDestination || undefined;
+      const row = hit?.closest<HTMLElement>('[data-section-id]');
+      if (!row) return { groupId };
+      if (!row.dataset.sectionId || row.dataset.sectionId === section.id) return null;
+
+      const bounds = row.getBoundingClientRect();
+      return { groupId, rowId: row.dataset.sectionId, after: y > bounds.top + bounds.height / 2 };
     };
 
-    const onMove = (ev: PointerEvent) => {
-      const current = sectionDragSessionRef.current;
-      if (!current) return;
+    const onMove = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const { clientX, clientY } = pointer;
+      if (!started && Math.hypot(clientX - startX, clientY - startY) < 4) return;
+      started = true;
+      suppressSectionClickRef.current = true;
+      pointer.preventDefault();
 
-      if (!current.started) {
-        if (Math.hypot(ev.clientX - current.startX, ev.clientY - current.startY) < 4) {
-          return;
-        }
-        current.started = true;
-        suppressSectionClickRef.current = true;
-      }
-
-      ev.preventDefault();
-      current.pointerY = ev.clientY;
-
-      // Auto-scroll while the pointer rests near the top or bottom edge.
+      const bounds = list.getBoundingClientRect();
       const edge = 36;
-      if (ev.clientY < listRect.top + edge) {
-        listEl.scrollTop = Math.max(0, listEl.scrollTop - 12);
-      } else if (ev.clientY > listRect.bottom - edge) {
-        listEl.scrollTop = Math.min(listEl.scrollHeight, listEl.scrollTop + 12);
-      }
-
-      // Frozen rects + scroll delta keeps the target stable while the list moves.
-      const scrollDelta = listEl.scrollTop - current.startScrollTop;
-      const contentY = ev.clientY + scrollDelta;
-      const notebook = useNotesStore
-        .getState()
-        .notebooks.find((nb) => nb.id === useNotesStore.getState().activeNotebookId);
-      const targetIndex = getSectionTargetIndex(
-        contentY,
-        current.sectionRects,
-        current.sectionId,
-        notebook?.sections ?? []
-      );
-      current.targetIndex = targetIndex;
+      if (clientY < bounds.top + edge) list.scrollTop -= 12;
+      else if (clientY > bounds.bottom - edge) list.scrollTop += 12;
 
       setSectionDrag({
-        sectionId: current.sectionId,
-        pointerY: ev.clientY,
-        grabOffsetY: current.grabOffsetY,
-        ghostLeft: current.ghostLeft,
-        ghostWidth: current.ghostWidth,
-        ghostHeight: current.ghostHeight,
-        targetIndex,
+        sectionId: section.id,
+        pointerY: clientY,
+        grabOffsetY: startY - rect.top,
+        ghostLeft: rect.left + clientX - startX,
+        ghostWidth: rect.width,
+        ghostHeight: rect.height,
+        target: findTarget(clientX, clientY),
       });
     };
 
-    const finish = () => {
-      const current = sectionDragSessionRef.current;
-      sectionDragSessionRef.current = null;
+    const finish = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const target = started && pointer.type === 'pointerup' && findTarget(pointer.clientX, pointer.clientY);
+      cancel();
+      if (target && activeNotebookId && useNotesStore.getState().activeNotebookId === activeNotebookId) {
+        moveSection(activeNotebookId, section.id, target);
+      }
+    };
 
+    const escape = (key: KeyboardEvent) => {
+      if (started && key.key === 'Escape') {
+        key.stopPropagation();
+        cancel();
+      }
+    };
+
+    const cancel = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
-
-      if (current?.started) {
-        const notebookId = useNotesStore.getState().activeNotebookId;
-        if (notebookId) {
-          moveSection(notebookId, current.sectionId, current.targetIndex);
-        }
-      }
-
+      window.removeEventListener('keydown', escape, true);
+      cancelSectionDragRef.current = null;
       setSectionDrag(null);
-      // Clear after the click that follows pointerup has been swallowed.
-      window.setTimeout(() => {
-        suppressSectionClickRef.current = false;
-      }, 0);
+      // Suppress the click dispatched after pointerup.
+      window.setTimeout(() => { suppressSectionClickRef.current = false; }, 0);
     };
 
+    cancelSectionDragRef.current?.();
+    cancelSectionDragRef.current = cancel;
     window.addEventListener('pointermove', onMove, { passive: false });
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
+    window.addEventListener('keydown', escape, true);
   };
 
   const notebookSections = activeNotebook?.sections ?? [];
+  const jumpToNote = (notebookId: string, sectionId: string, elementId: string) => {
+    useUiStore.getState().setEditingId(null);
+    useNotesStore.getState().navigateToSection(notebookId, sectionId);
+    useUiStore.getState().setSelectedId(elementId);
+    window.setTimeout(() => useNotesStore.getState().resetViewport(), 0);
+  };
   const draggedSection = sectionDrag
     ? notebookSections.find((sec) => sec.id === sectionDrag.sectionId) ?? null
     : null;
-  const displaySections = (() => {
-    if (!sectionDrag) return notebookSections;
-    const dragged = notebookSections.find((sec) => sec.id === sectionDrag.sectionId);
-    if (!dragged) return notebookSections;
-    const rest = notebookSections.filter((sec) => sec.id !== sectionDrag.sectionId);
-    const target = Math.max(0, Math.min(sectionDrag.targetIndex, rest.length));
-    rest.splice(target, 0, dragged);
-    return rest;
-  })();
+  const sectionGroups = activeNotebook?.sectionGroups ?? [];
+  const { ungrouped, byGroup } = groupSections(notebookSections, sectionGroups);
+  const dropTarget = sectionDrag?.target;
+  const dropOnRoot = dropTarget && !dropTarget.rowId && !dropTarget.groupId;
+  const optionsSection = notebookSections.find((section) => section.id === sectionOptions);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -291,75 +293,114 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
     setConfirmDelete(null);
   };
 
+  const renderSection = (sec: Section) => {
+    const isActive = sec.id === activeSectionId;
+    const isRenaming = editingSectionId === sec.id;
+    const isDragging = sectionDrag?.sectionId === sec.id;
+
+    const dropPosition = dropTarget?.rowId === sec.id
+      ? (dropTarget.after ? 'after' : 'before')
+      : undefined;
+
+    return (
+      <div
+        key={sec.id}
+        data-section-id={sec.id}
+        data-dragging={isDragging}
+        data-drop-position={dropPosition}
+        onPointerDown={(e) => handleSectionPointerDown(e, sec)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setSectionOptions(sec.id);
+        }}
+        className={`sidebar-section group ${isActive ? 'sidebar-selection' : ''}`}
+      >
+        <span data-section-grip className="sidebar-section-icon" aria-hidden="true">
+          <Layers size={15} />
+        </span>
+        {isRenaming ? (
+          <input
+            ref={renameInputRef}
+            type="text"
+            aria-label="Section name"
+            value={editingName}
+            onChange={(e) => setEditingName(e.target.value)}
+            onBlur={() => handleFinishRename(sec.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleFinishRename(sec.id);
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setEditingSectionId(null);
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full h-5 bg-transparent text-gray-900 dark:text-gray-100 text-xs font-medium border-b border-black dark:border-white focus:outline-none"
+          />
+        ) : (
+          <button type="button" className="sidebar-section-name" aria-current={isActive ? 'page' : undefined}
+            onClick={() => {
+              if (suppressSectionClickRef.current) return;
+              setActiveSection(sec.id);
+              if (window.matchMedia(`${compactSidebar} and (pointer: coarse)`).matches) {
+                useUiStore.getState().setSidebarOpen(false);
+              }
+            }}
+            onDoubleClick={() => handleStartRename(sec.id, sec.name)}>
+            <span className="truncate">{sec.name}</span>
+          </button>
+        )}
+
+        {!isRenaming && sec.favorite && <Star size={11} aria-label="Favorite" className="shrink-0 text-neutral-500 dark:text-neutral-400" fill="currentColor" />}
+        {!isRenaming && <button data-section-options type="button" title="Section options" aria-label={`Options for ${sec.name}`}
+          onClick={(event) => { event.stopPropagation(); setSectionOptions(sec.id); }}
+          className={`${iconButton} sidebar-row-options`}>
+          <MoreHorizontal size={15} />
+        </button>}
+      </div>
+    );
+  };
+
   return (
     <>
-      {/* Floating PanelLeft toggle button when sidebar is collapsed (placed below traffic lights at top-10) */}
-      {!isSidebarOpen && (
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          title="Open Sidebar"
-          className="absolute top-10 left-3.5 z-50 h-11 w-11 rounded-2xl bg-white/90 hover:bg-white dark:bg-[#262626]/95 dark:hover:bg-[#2f2f2f] backdrop-blur-2xl border border-black/[0.08] dark:border-white/10 shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_8px_30px_rgba(0,0,0,0.35)] text-gray-700 dark:text-gray-200 flex items-center justify-center cursor-pointer transition-all duration-150 no-drag hover:scale-105 active:scale-95 shrink-0"
-        >
-          <PanelLeft size={16} />
-        </button>
-      )}
-
-      {/* Sidebar container with macOS vibrant aesthetic */}
+      <button type="button" tabIndex={-1} className="sidebar-scrim" data-open={isSidebarOpen}
+        aria-hidden={!isSidebarOpen} disabled={!isSidebarOpen} aria-label="Dismiss sidebar" onClick={toggleSidebar} />
       <aside
-        className={`h-full bg-[#F5F5F7]/85 dark:bg-[#171717] backdrop-blur-xl border-r border-black/[0.06] dark:border-white/[0.08] flex flex-col shrink-0 overflow-hidden transition-all duration-200 select-none z-30 relative ${
-          isSidebarOpen ? 'w-[280px] px-3.5' : 'w-0 px-0 pt-0 border-r-0'
-        }`}
+        id="notebook-sidebar"
+        aria-label="Notebook navigation"
+        aria-hidden={!isSidebarOpen}
+        inert={!isSidebarOpen}
+        className="workspace-sidebar app-material"
+        data-open={isSidebarOpen}
       >
-        {/* Dedicated top padding (pt-10 = 40px) to clear macOS traffic light buttons */}
-        <div className="w-full flex flex-col h-full pt-10">
-          {/* Top row: back to all notebooks · wordmark · sidebar toggle */}
-          <div className="h-11 grid grid-cols-[2.75rem_1fr_2.75rem] items-center mb-2">
+        <div className="sidebar-inner">
+          <div className="sidebar-header">
             <button
               type="button"
               onClick={() => onGoToStartScreen?.()}
-              title="Back to all notebooks"
-              className="w-11 h-11 rounded-xl text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:scale-95 flex items-center justify-center transition cursor-pointer shrink-0 justify-self-start"
+              title="Back to Library" aria-label="Back to Library"
+              className="sidebar-header-button app-control"
             >
               <ArrowLeft size={17} />
             </button>
-            <span className="text-[13px] font-black uppercase tracking-[0.14em] text-gray-900 dark:text-gray-100 text-center leading-none">
-              Notebook
-            </span>
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              title="Close Sidebar"
-              className="w-11 h-11 rounded-xl text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:scale-95 flex items-center justify-center transition cursor-pointer shrink-0 justify-self-end"
-            >
-              <PanelLeft size={17} />
-            </button>
-          </div>
-
-          {/* Notebook selector — full width */}
-          <div className="mb-3 pb-3 border-b border-black/[0.06] dark:border-white/[0.08]">
-            <div ref={dropdownRef} className="relative w-full">
+            <div ref={dropdownRef} className="min-w-0 flex-1">
               <button
                 type="button"
+                aria-expanded={isDropdownOpen}
+                aria-label={`Switch notebook: ${activeNotebook?.name ?? 'Notebook'}`}
                 onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                className="w-full h-11 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#333333] dark:hover:bg-[#3e3e3e] active:scale-95 text-gray-800 dark:text-gray-200 text-xs font-medium flex items-center gap-2 transition cursor-pointer border border-black/[0.04] dark:border-white/[0.06]"
+                className="sidebar-notebook app-control"
               >
-                <Notebook size={15} strokeWidth={2} className="text-gray-700 dark:text-gray-200 shrink-0" />
-                <div className="flex items-center min-w-0 text-left flex-1">
-                  <span className="font-medium text-gray-900 dark:text-gray-100 text-xs truncate">
-                    {activeNotebook?.name ?? 'Notebook'}
-                  </span>
-                </div>
-                <ChevronDown size={12} className="shrink-0 text-gray-400 dark:text-gray-400 ml-0.5" />
+                <span className="truncate">{activeNotebook?.name ?? 'Notebook'}</span>
+                <ChevronDown size={12} className="shrink-0 text-neutral-500 dark:text-neutral-400" />
               </button>
 
               {/* Apple-style Popover Menu for Notebook Switching & Management */}
               {isDropdownOpen && (
-                <div className="absolute top-full left-0 mt-2 w-full rounded-xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl shadow-[0_16px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.5)] border border-black/10 dark:border-white/10 p-1.5 z-50 animate-fade-in no-drag">
+                <div className="app-material notebook-switcher-menu rounded-lg p-1">
                   <div className="px-2 py-1 text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
                     Notebooks
                   </div>
-                  <div className="max-h-56 overflow-y-auto my-0.5 space-y-0.5">
+                  <div className="my-0.5 space-y-0.5">
                     {notebooks.map((nb) => {
                       const isActive = nb.id === activeNotebookId;
                       return (
@@ -404,7 +445,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
                                   setRenamingNotebookId(null);
                                 }}
                                 onClick={(e) => e.stopPropagation()}
-                                className="w-full text-xs font-medium px-1.5 py-0.5 rounded bg-white dark:bg-[#1a1a1a] border border-blue-500 text-gray-900 dark:text-gray-100 focus:outline-none"
+                                className="w-full text-xs font-medium px-1.5 py-0.5 rounded bg-white dark:bg-[#1a1a1a] border border-[var(--ui-accent)] text-gray-900 dark:text-gray-100 focus:outline-none"
                               />
                             ) : (
                               <div className="flex flex-col min-w-0">
@@ -498,6 +539,9 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
                 </div>
               )}
             </div>
+            <button ref={closeSidebarRef} type="button" onClick={toggleSidebar} title="Close sidebar" aria-label="Close sidebar" className="sidebar-header-button app-control">
+              <PanelLeft size={16} />
+            </button>
           </div>
 
           {/* Quick Switcher / Search bar trigger button */}
@@ -505,121 +549,197 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('notebook-open-command-palette'))}
             title={`Search sections and notebooks (${formatShortcut(searchShortcut)})`}
-            className="w-full h-9 mb-3 px-3 rounded-xl bg-gray-100/90 hover:bg-gray-200/80 dark:bg-[#252525] dark:hover:bg-[#2e2e2e] border border-black/[0.04] dark:border-white/[0.06] text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between transition-colors cursor-pointer group"
+            className="sidebar-search app-control"
           >
             <span className="flex items-center gap-2">
-              <Search size={13} className="text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-300 transition-colors" />
-              <span className="font-normal">Search…</span>
+              <Search size={14} />
+              <span>Search</span>
             </span>
-            <kbd className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/[0.05] dark:bg-white/10 text-gray-400 dark:text-gray-400 border border-black/[0.04] dark:border-white/[0.06]">
+            <kbd>
               {formatShortcut(searchShortcut)}
             </kbd>
           </button>
 
           {/* Section list label */}
-          <div className="flex items-center justify-between px-1 mb-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-              Sections
-            </span>
-            <span className="text-[11px] text-gray-400 dark:text-gray-500">
-              {activeNotebook?.sections.length ?? 0}
-            </span>
-          </div>
+          <div ref={sectionListRef} className="sidebar-content">
+            <div className="sidebar-label sidebar-drop-area" data-section-destination=""
+              data-drop-active={Boolean(dropOnRoot)}>
+              <span>{sectionDrag && draggedSection?.groupId ? 'Drop here to ungroup' : 'Sections'}</span>
+              <div className="flex items-center gap-0.5">
+                <button type="button" title="New section folder" aria-label="New section folder"
+                  onClick={() => setGroupEditor({ name: '' })} className={iconButton}>
+                  <FolderPlus size={15} />
+                </button>
+                <button type="button" title="Add Section" aria-label="Add Section"
+                  onClick={handleAddSection} className={iconButton}>
+                  <Plus size={17} />
+                </button>
+              </div>
+            </div>
 
-          {/* Section pills */}
-          <div ref={sectionListRef} className="flex-1 overflow-y-auto space-y-1.5 pr-0.5 pb-4">
-            {displaySections.map((sec) => {
-              const isActive = sec.id === activeSectionId;
-              const isRenaming = editingSectionId === sec.id;
-              const isDragging = sectionDrag?.sectionId === sec.id;
-
-              if (isDragging) {
+            <div className="space-y-0.5">
+              <div className="space-y-0.5" data-section-destination="">
+                {ungrouped.map(renderSection)}
+              </div>
+              {sectionGroups.map((group) => {
+                const members = byGroup.get(group.id) ?? [];
+                const containsActive = members.some((section) => section.id === activeSectionId);
                 return (
-                  <div
-                    key={sec.id}
-                    data-section-id={sec.id}
-                    className="w-full h-11 rounded-xl border border-dashed border-black/15 dark:border-white/20 bg-black/[0.02] dark:bg-white/[0.03]"
-                  />
+                  <section key={group.id} aria-label={group.name} className="sidebar-section-group"
+                    data-section-destination={group.id} data-group-current={containsActive}>
+                    <div className="sidebar-group-header sidebar-drop-area group"
+                      data-drop-active={dropTarget?.groupId === group.id && !dropTarget.rowId}>
+                      <button type="button" aria-expanded={!group.collapsed}
+                        aria-description={group.collapsed && containsActive ? 'Contains the active section' : undefined}
+                        className="sidebar-group-name"
+                        onClick={() => activeNotebookId && useNotesStore.getState().updateSectionGroup(
+                          activeNotebookId, group.id, { collapsed: !group.collapsed }
+                        )}
+                        onContextMenu={(event) => { event.preventDefault(); setGroupEditor(group); }}>
+                        <span className="truncate">{group.name}</span>
+                        <ChevronRight size={12} aria-hidden="true"
+                          className={group.collapsed ? 'shrink-0' : 'shrink-0 rotate-90'} />
+                      </button>
+                      <button type="button" aria-label={`Edit folder ${group.name}`} title="Edit section folder"
+                        onClick={() => setGroupEditor(group)}
+                        className={`${iconButton} sidebar-group-options`}>
+                        <MoreHorizontal size={13} />
+                      </button>
+                    </div>
+                    {!group.collapsed && <div className="space-y-0.5">
+                      {members.length ? members.map(renderSection) :
+                        <p className="sidebar-group-empty">Drop sections here</p>}
+                    </div>}
+                  </section>
                 );
-              }
-
+              })}
+            </div>
+            {(() => {
+              const favoritesOpen = expandedGroups.favorites ?? true;
+              const pinned = notebooks.flatMap((notebook) => notebook.sections.flatMap((section) =>
+                section.elements.filter((element) => element.type === 'text' && element.pinned)
+                  .map((element) => ({ notebook, section, element }))
+              ));
+              const favoriteSections = notebooks.flatMap((notebook) => notebook.sections
+                .filter((section) => section.favorite).map((section) => ({ notebook, section })));
+              const favoriteNotes = notebooks.flatMap((notebook) => notebook.sections.flatMap((section) =>
+                section.elements.filter((element) => element.type === 'text' && element.favorite)
+                  .map((element) => ({ notebook, section, element }))
+              ));
               return (
-                <div
-                  key={sec.id}
-                  data-section-id={sec.id}
-                  onPointerDown={(e) => handleSectionPointerDown(e, sec)}
-                  onClick={() => {
-                    if (suppressSectionClickRef.current) {
-                      suppressSectionClickRef.current = false;
-                      return;
-                    }
-                    setActiveSection(sec.id);
-                  }}
-                  onDoubleClick={() => handleStartRename(sec.id, sec.name)}
-                  className={`w-full h-11 rounded-xl px-3 flex items-center justify-between text-xs font-medium transition-colors cursor-grab active:cursor-grabbing select-none group relative ${
-                    isActive
-                      ? 'bg-white dark:bg-[#2F2F2F] text-gray-900 dark:text-gray-100 font-medium shadow-[0_2px_8px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)] border border-black/[0.04] dark:border-white/[0.08]'
-                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1 mr-1.5">
-                    <Layers
-                      size={14}
-                      className={isActive ? 'text-black dark:text-white shrink-0' : 'text-gray-400 dark:text-gray-500 shrink-0'}
-                    />
-                    {isRenaming ? (
-                      <input
-                        ref={renameInputRef}
-                        type="text"
-                        value={editingName}
-                        onChange={(e) => setEditingName(e.target.value)}
-                        onBlur={() => handleFinishRename(sec.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleFinishRename(sec.id);
-                          if (e.key === 'Escape') setEditingSectionId(null);
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-full h-5 bg-transparent text-gray-900 dark:text-gray-100 text-xs font-medium border-b border-black dark:border-white focus:outline-none"
-                      />
-                    ) : (
-                      <span className="truncate text-xs font-medium">{sec.name}</span>
-                    )}
-                  </div>
-
-                  {/* Delete button (if more than 1 section) */}
-                  {!isRenaming && notebookSections.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDelete({
-                          type: 'section',
-                          id: sec.id,
-                          name: sec.name,
-                        });
-                      }}
-                      title="Delete Section"
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition cursor-pointer shrink-0"
-                    >
-                      <Trash2 size={13} />
+                  <section className="mt-4 border-t border-[var(--ui-line)] pt-2">
+                    <button type="button" aria-expanded={favoritesOpen}
+                      onClick={() => setExpandedGroup('favorites', !favoritesOpen)}
+                      className="sidebar-disclosure app-control w-full">
+                      <ChevronRight size={11} className={favoritesOpen ? 'rotate-90' : ''} />
+                      <Star size={12} /> Favorites
                     </button>
-                  )}
-                </div>
+                    {favoritesOpen && <div className="space-y-0.5">
+                      {notebooks.filter((notebook) => notebook.favorite).map((notebook) => (
+                        <button key={`nb-${notebook.id}`} type="button" onClick={() => setActiveNotebook(notebook.id)}
+                          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
+                          <Notebook size={12} /><span className="truncate">{notebook.name}</span>
+                        </button>
+                      ))}
+                      {favoriteSections.map(({ notebook, section }) => (
+                        <button key={`sec-${section.id}`} type="button" onClick={() => {
+                          useNotesStore.getState().navigateToSection(notebook.id, section.id);
+                        }} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
+                          <Layers size={12} /><span className="truncate">{section.name}</span>
+                        </button>
+                      ))}
+                      {favoriteNotes.map(({ notebook, section, element }) => (
+                        <button key={`note-${element.id}`} type="button" onClick={() => jumpToNote(notebook.id, section.id, element.id)}
+                          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
+                          <Star size={12} /><span className="truncate">{notebook.name} · {section.name}</span>
+                        </button>
+                      ))}
+                      {pinned.length > 0 && <div className="pt-1">
+                        <div className="px-2 py-1 text-[10px] font-medium text-gray-400">Pinned notes</div>
+                        {pinned.map(({ notebook, section, element }) => (
+                          <button key={`pin-${element.id}`} type="button" onClick={() => jumpToNote(notebook.id, section.id, element.id)}
+                            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
+                            <Pin size={12} /><span className="truncate">{notebook.name} · {section.name}</span>
+                          </button>
+                        ))}
+                      </div>}
+                    </div>}
+                  </section>
               );
-            })}
-
-            {/* + Add Section Button */}
-            <button
-              type="button"
-              onClick={handleAddSection}
-              className="w-full h-11 mt-2 rounded-xl border border-dashed border-gray-300/80 dark:border-white/15 hover:border-gray-400 dark:hover:border-white/30 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 text-xs font-medium flex items-center justify-center gap-2 transition cursor-pointer select-none hover:bg-white/50 dark:hover:bg-white/[0.04]"
-            >
-              <Plus size={14} />
-              <span>Add Section</span>
-            </button>
+            })()}
           </div>
         </div>
+        <SidebarResizeHandle />
       </aside>
+
+      {optionsSection && activeNotebookId && (
+        <PreferencesDialog title={optionsSection.name} subtitle="Section options" compact onClose={() => setSectionOptions(null)}>
+          <label className="section-option-row">
+            <Folder size={16} aria-hidden="true" />
+            <span>Folder</span>
+            <span className="section-option-select">
+              <select value={optionsSection.groupId ?? ''}
+                onChange={(event) => useNotesStore.getState().setSectionGroup(
+                  activeNotebookId, optionsSection.id, event.target.value || undefined
+                )}>
+                <option value="">No folder</option>
+                {sectionGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+              </select>
+              <ChevronsUpDown size={13} aria-hidden="true" />
+            </span>
+          </label>
+          <div className="section-option-group">
+            <button type="button" className="section-option-row app-control" onClick={() => {
+              setSectionOptions(null);
+              handleStartRename(optionsSection.id, optionsSection.name);
+            }}><Pencil size={16} /> Rename section</button>
+            <button type="button" className="section-option-row app-control" onClick={() => {
+              setSectionOptions(null);
+              setGroupEditor({ name: '', sectionId: optionsSection.id });
+            }}><FolderPlus size={16} /> New folder from section</button>
+            <button type="button" className="section-option-row app-control"
+              onClick={() => toggleSectionFavorite(activeNotebookId, optionsSection.id)}>
+              <Star size={16} fill={optionsSection.favorite ? 'currentColor' : 'none'} />
+              {optionsSection.favorite ? 'Remove from favorites' : 'Add to favorites'}
+            </button>
+          </div>
+          {notebookSections.length > 1 && (
+            <div className="section-option-group">
+              <button type="button" className="section-option-row section-option-delete app-control" onClick={() => {
+                setSectionOptions(null);
+                setConfirmDelete({ type: 'section', id: optionsSection.id, name: optionsSection.name });
+              }}><Trash2 size={16} /> Delete section</button>
+            </div>
+          )}
+        </PreferencesDialog>
+      )}
+      {groupEditor && activeNotebookId && (
+        <PreferencesDialog title={groupEditor.id ? 'Edit section folder' : 'New section folder'} onClose={() => setGroupEditor(null)}>
+          <form className="space-y-4" onSubmit={(event) => {
+            event.preventDefault();
+            if (!groupEditor.name.trim()) return;
+            const store = useNotesStore.getState();
+            if (groupEditor.id) store.updateSectionGroup(activeNotebookId, groupEditor.id, { name: groupEditor.name });
+            else store.createSectionGroup(activeNotebookId, groupEditor.name, groupEditor.sectionId);
+            setGroupEditor(null);
+          }}>
+            <label className="flex items-center justify-between gap-3">
+              Folder name
+              <input autoFocus required className={preferenceControl} value={groupEditor.name}
+                onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
+            </label>
+            <div className="flex justify-end gap-2">
+              {groupEditor.id && <button type="button" className={preferenceControl} onClick={() => {
+                if (groupEditor.id) useNotesStore.getState().removeSectionGroup(activeNotebookId, groupEditor.id);
+                setGroupEditor(null);
+              }}>Remove folder</button>}
+              <button type="submit" className={preferenceControl} disabled={!groupEditor.name.trim()}>
+                {groupEditor.id ? 'Save name' : 'Create folder'}
+              </button>
+            </div>
+          </form>
+        </PreferencesDialog>
+      )}
 
       {/* Dragged section ghost that follows the pointer */}
       {sectionDrag && draggedSection && (

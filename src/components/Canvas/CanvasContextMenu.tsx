@@ -20,6 +20,8 @@ import {
   Trash2,
   Unlock,
   MousePointer2,
+  Star,
+  Pin,
 } from 'lucide-react';
 import { CanvasElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
@@ -120,7 +122,6 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     const sec = nb?.sections.find((s) => s.id === state.activeSectionId);
     return sec?.elements.length ?? 0;
   });
-
   const selection = element ? getSelectedElements(element) : [];
 
   // Keep the menu inside the window.
@@ -193,6 +194,12 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     useUiStore.getState().setEditingId(element.id);
   };
 
+  const toggleNoteFlag = (flag: 'favorite' | 'pinned') => {
+    const { activeNotebookId, activeSectionId, toggleNoteFlag } = useNotesStore.getState();
+    if (element?.type !== 'text' || !activeNotebookId || !activeSectionId) return;
+    toggleNoteFlag(activeNotebookId, activeSectionId, element.id, flag);
+  };
+
   return (
     <div
       ref={menuRef}
@@ -202,7 +209,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       style={{ left: position.left, top: position.top }}
-      className="fixed z-[10000] w-56 rounded-2xl bg-white/95 dark:bg-[#262626]/98 backdrop-blur-2xl border border-black/[0.08] dark:border-white/[0.12] shadow-[0_16px_40px_rgba(0,0,0,0.18)] dark:shadow-[0_20px_48px_rgba(0,0,0,0.6)] p-1.5 animate-fade-in no-drag"
+      className="app-material fixed z-[10000] w-56 origin-top-left rounded-lg p-1 no-drag"
     >
       {element ? (
         <>
@@ -216,6 +223,8 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           {element.type === 'text' && (
             <>
               <MenuItem icon={<Pencil size={14} />} label="Edit note" onClick={run(handleEdit)} />
+              <MenuItem icon={<Star size={14} />} label={element.favorite ? 'Remove favorite' : 'Add to favorites'} onClick={run(() => toggleNoteFlag('favorite'))} />
+              <MenuItem icon={<Pin size={14} />} label={element.pinned ? 'Unpin note' : 'Pin note'} onClick={run(() => toggleNoteFlag('pinned'))} />
               <Separator />
             </>
           )}

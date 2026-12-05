@@ -2,6 +2,10 @@
 
 Notebook is a macOS infinite-canvas notebook: React 19 + Vite 8 + Tailwind v4 + Zustand + TipTap, packaged with Tauri 2. Nearly all logic is TypeScript in `src/`; the Rust side (`src-tauri/src/lib.rs`) only registers plugins.
 
+## Feature documentation
+
+- Whenever a user-facing feature is added or changed, update `features.md` in the same change so it remains an accurate inventory of implemented features.
+
 ## Commands
 
 - `npm run dev` — Vite at `http://localhost:1420` (strict port). UI, canvas and imports work, but Tauri APIs silently no-op (`isTauriEnvironment()` is false).

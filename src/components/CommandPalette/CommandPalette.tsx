@@ -137,14 +137,13 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
 
   return (
     <div
-      className="fixed inset-0 z-[9999] flex items-start justify-center pt-[15vh] p-4 select-none"
-      style={{ background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' }}
+      className="fixed inset-0 z-[9999] flex select-none items-start justify-center bg-black/35 p-4 pt-[15vh]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-label="Quick switcher"
-        className="flex max-h-[70vh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-black/10 bg-white text-gray-900 shadow-2xl dark:border-white/15 dark:bg-[#242424] dark:text-gray-100 no-drag"
+        className="app-sheet flex max-h-[70vh] w-full max-w-[580px] flex-col overflow-hidden rounded-xl text-neutral-900 no-drag dark:text-neutral-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input */}
@@ -153,7 +152,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
         >
           {/* Icon: switch between search and switcher icon */}
           {commandMode ? (
-            <Command size={16} className="text-emerald-400 shrink-0" />
+            <Command size={17} className="shrink-0 text-[var(--ui-accent)]" />
           ) : (
             <Search size={16} className="shrink-0 text-gray-500 dark:text-gray-400" />
           )}
@@ -170,7 +169,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
             aria-controls="notebook-search-results"
             aria-activedescendant={results[selectedIndex] ? `search-result-${selectedIndex}` : undefined}
             placeholder={commandMode ? 'Search commands…' : 'Search notebooks, notes, and documents…'}
-            className="min-w-0 flex-1 bg-transparent text-sm placeholder-gray-500 outline-none dark:placeholder-gray-400"
+            className="min-w-0 flex-1 bg-transparent text-base !outline-none placeholder:text-neutral-500 dark:placeholder:text-neutral-400"
           />
 
           <kbd
@@ -206,7 +205,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
                   ref={(el) => { itemRefs.current[index] = el; }}
                   onMouseEnter={() => setSelectedIndex(index)}
                   onClick={() => handleSelect(scored)}
-                  className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-xs aria-selected:bg-black/5 dark:aria-selected:bg-white/10"
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-xs ${isSelected ? 'app-selected' : ''}`}
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1 mr-2">
                     {/* Icon */}

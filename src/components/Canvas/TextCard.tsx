@@ -42,7 +42,7 @@ const CONTENT_COMMIT_DELAY = 140;
 
 const BAR_BUTTON =
   'w-6 h-6 rounded-md flex items-center justify-center transition cursor-pointer active:scale-90';
-const BAR_BUTTON_ON = 'bg-gray-900 text-white dark:bg-white dark:text-black';
+const BAR_BUTTON_ON = 'note-format-active';
 const BAR_BUTTON_OFF =
   'text-gray-600 dark:text-gray-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.12]';
 
@@ -73,7 +73,8 @@ const NoteFormatBar: FC<{ editor: Editor | null; onDone: () => void; onAction: (
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      className="absolute -top-[70px] left-0 z-30 flex items-center gap-0.5 p-1 rounded-xl bg-white/95 dark:bg-[#1E1E1E]/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/[0.12] shadow-[0_10px_26px_rgba(0,0,0,0.18)] dark:shadow-[0_10px_26px_rgba(0,0,0,0.55)] animate-fade-in"
+      role="group" aria-label="Note formatting"
+      className="app-material note-format-bar animate-fade-in"
     >
       <button
         type="button"
@@ -761,11 +762,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       data-element-id={element.id}
       onPointerDown={handleCardPointerDown}
       onDoubleClick={handleCardDoubleClick}
-      className={`group absolute select-none bg-transparent transition-shadow duration-100 ${
-        isSelected || isEditing
-          ? 'outline-1 outline-dashed outline-gray-400/80 dark:outline-gray-500/80 rounded-xl'
-          : 'hover:outline-1 hover:outline-dashed hover:outline-gray-300/60 dark:hover:outline-gray-600/60 rounded-xl'
-      }`}
+      className="note-card group absolute select-none"
+      data-selected={isSelected || isEditing}
+      data-editing={isEditing}
       style={{
         transform: `translate(${element.x}px, ${element.y}px)`,
         width: element.width || 340,
@@ -780,7 +779,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         />
       )}
 
-      {/* OneNote style minimal drag grip bar above the text note */}
+      {/* Drag grip and selection actions */}
       <div
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -791,15 +790,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         }`}
         style={{ pointerEvents: 'auto' }}
       >
-        <div className="flex items-center gap-1 px-0.5 text-gray-500 dark:text-gray-400 hover:text-black dark:hover:text-white transition shrink-0">
-          <GripHorizontal size={14} />
-          <span className="text-[10px] uppercase font-mono tracking-wider text-gray-400 dark:text-gray-500">Note</span>
-        </div>
+        <GripHorizontal size={16} aria-hidden="true" className="shrink-0 text-[var(--ui-muted)]" />
 
         <ElementQuickActions element={element} />
       </div>
 
-      {/* Transparent Text Body (Microsoft OneNote seamless style) */}
       <div
         ref={textBodyRef}
         className="p-2 cursor-text text-gray-900 dark:text-[#ECECEC] leading-relaxed outline-none"

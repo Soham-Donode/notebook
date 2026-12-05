@@ -140,3 +140,16 @@ test('Trash keeps assets and survives a disk scan; restore re-enables saves', as
   assert.equal(restored.trashedAt, undefined);
   assert.equal(restored.name, 'renamed');
 });
+
+test('workspace organization metadata is atomically saved and loaded', async () => {
+  const { storage, files } = storageFixture();
+  storage.setMetadataWritesEnabled(true);
+  const organization = {
+    folders: [{ id: 'folder-1', name: 'Research', parentId: null, order: 0 }],
+    tags: [{ id: 'tag-1', name: 'Important', color: '#ff0000' }],
+    expandedGroups: { favorites: true, notebooks: true, tags: true },
+  };
+  assert.equal(await storage.saveWorkspaceOrganization(organization), true);
+  assert.deepEqual(await storage.loadWorkspaceOrganization(), organization);
+  assert.ok(files.has('Notebook/workspace.json'));
+});

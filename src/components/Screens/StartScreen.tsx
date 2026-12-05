@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight, BookOpen, Clock3, Download, Import, Loader2, MoreHorizontal, Pencil,
+  BookOpen, Download, Import, Loader2, MoreHorizontal, Pencil,
   Plus, RotateCcw, Search, Settings, Star, Trash2,
 } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
@@ -11,19 +11,11 @@ import { PreferencesDialog, preferenceControl } from '../Common/PreferencesDialo
 import { isTauriEnvironment } from '../../services/storageService';
 import type { Notebook } from '../../types';
 
-const surface = 'border border-stone-200 bg-white text-stone-950 dark:border-neutral-800 dark:bg-[#202020] dark:text-neutral-100';
-const secondary = `${surface} inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium transition hover:bg-stone-100 dark:hover:bg-neutral-800 disabled:opacity-50`;
-const primary = 'inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[#25433b] px-3.5 text-xs font-semibold text-white transition hover:bg-[#32564b] dark:bg-[#bce0cc] dark:text-[#142e25] dark:hover:bg-[#d1efde]';
-const headerButton = 'inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/10 text-white/85 transition hover:border-white/30 hover:bg-white/20 hover:text-white disabled:opacity-50';
-const subdued = 'text-stone-600 dark:text-neutral-400';
-const menuItem = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-stone-100 dark:hover:bg-white/10 disabled:opacity-40';
-
-const notebookCovers = [
-  'bg-[#e3eee6] text-[#376250] dark:bg-[#263d34] dark:text-[#bbe0cb]',
-  'bg-[#efe7dc] text-[#805b35] dark:bg-[#433629] dark:text-[#e6c9a7]',
-  'bg-[#e4e9f2] text-[#48628a] dark:bg-[#2a3448] dark:text-[#becde9]',
-  'bg-[#eee6ea] text-[#805369] dark:bg-[#422f3a] dark:text-[#dfbdcf]',
-];
+const surface = 'border border-[var(--ui-line)] bg-[var(--ui-surface)] text-neutral-900 dark:text-neutral-100';
+const secondary = `${surface} inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium transition hover:bg-[var(--ui-fill)] disabled:opacity-50`;
+const primary = 'app-action inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50';
+const subdued = 'text-[var(--ui-muted)]';
+const menuItem = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-[var(--ui-fill)] disabled:opacity-40';
 
 function showToast(detail: string) {
   window.dispatchEvent(new CustomEvent('notebook-toast', { detail }));
@@ -31,7 +23,7 @@ function showToast(detail: string) {
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const libraryFilters = [
-  { id: 'all', label: 'All notebooks', icon: BookOpen },
+  { id: 'all', label: 'Notebooks', icon: BookOpen },
   { id: 'favorites', label: 'Favorites', icon: Star },
   { id: 'trash', label: 'Trash', icon: Trash2 },
 ] as const;
@@ -128,79 +120,73 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
   const noResults = searchQuery.trim().length > 0;
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-[#141210] bg-[url(/bg.webp)] bg-cover bg-center text-white">
-      <header className="relative z-20">
-          <div className="drag-region h-9 w-full" />
-          <div className="mx-auto flex max-w-6xl items-center gap-2 px-5 pb-4 sm:gap-4 sm:px-9">
-            <div className="no-drag flex shrink-0 items-center gap-2">
-              <img src="/logo.png" alt="" className="size-8 rounded-lg sm:size-9" />
-              <span className="hidden text-lg font-black uppercase tracking-[0.09em] sm:inline">Notebook</span>
-            </div>
-            <div className="no-drag flex min-w-0 flex-1 justify-center">
-              <label className="flex h-10 w-full max-w-xl items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 text-white/70 transition focus-within:border-white/40 focus-within:bg-white/15">
-                <Search size={15} className="shrink-0" />
-                <input type="search" aria-label="Filter notebooks" value={searchQuery} placeholder="Search notebooks…"
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  className="w-full min-w-0 bg-transparent text-xs text-white outline-none placeholder:text-white/60 sm:text-sm" />
-              </label>
-            </div>
-            <div className="no-drag flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <button type="button" className={headerButton} onClick={onSettingsClick} aria-label="App Settings"
-                title={`App Settings (${formatShortcut(',')})`}>
-                <Settings size={16} />
-              </button>
-              <button type="button" className={headerButton} disabled={isImporting}
-                aria-label="Import a .notebook file" title="Import a .notebook file"
-                onClick={() => isTauriEnvironment() ? void runImport() : importFileRef.current?.click()}>
-                {isImporting ? <Loader2 size={16} className="animate-spin" /> : <Import size={16} />}
-              </button>
-              <button type="button" className={`${headerButton} gap-1.5 sm:w-auto sm:px-4`}
-                aria-label="New notebook" onClick={() => setIsCreateOpen(true)}>
-                <Plus size={16} /><span className="hidden text-xs font-semibold sm:inline">New notebook</span>
-              </button>
-            </div>
-          </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl px-5 pb-16 pt-6 sm:px-9 sm:pt-8">
-        <h1 className="sr-only">Library</h1>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3">
-          <nav aria-label="Library filters" className="flex flex-wrap gap-1">
+    <div className={`library-shell ${isTauriEnvironment() ? 'native-window' : ''}`}>
+      <div className="native-drag-strip drag-region library-drag-strip" />
+      <aside className="library-rail">
+          <label className="library-search">
+            <Search size={16} className="shrink-0" />
+            <input type="search" aria-label="Filter notebooks" value={searchQuery} placeholder="Search notebooks…"
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="w-full min-w-0 bg-transparent text-sm text-neutral-900 !outline-none placeholder:text-neutral-500 dark:text-neutral-100 dark:placeholder:text-neutral-400" />
+          </label>
+          <button type="button" className="library-row library-create"
+            aria-label="New notebook" onClick={() => setIsCreateOpen(true)}>
+            <Plus size={16} /><span>New notebook</span>
+          </button>
+          <button type="button" className="app-control library-row library-import" disabled={isImporting}
+            aria-label="Import a .notebook file" title="Import a .notebook file"
+            onClick={() => isTauriEnvironment() ? void runImport() : importFileRef.current?.click()}>
+            {isImporting ? <Loader2 size={16} className="animate-spin" /> : <Import size={16} />}
+            <span>Import notebook</span>
+          </button>
+          <div className="library-rail-divider" />
+          <div className="library-nav-heading">Library</div>
+          <nav aria-label="Library filters" className="library-filters">
             {libraryFilters.map(({ id, label, icon: Icon }) => (
               <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white aria-pressed:bg-white/20 aria-pressed:text-white">
-                <Icon size={14} />{label}
-                {id === 'trash' && trashedNotebooks.length > 0 && <span className="tabular-nums">({trashedNotebooks.length})</span>}
+                className={`app-control library-row ${filter === id ? 'sidebar-selection' : ''}`}>
+                <Icon size={16} className="text-[var(--sidebar-accent)]" />{label}
+                {id === 'trash' && trashedNotebooks.length > 0 && <span className="ml-auto tabular-nums text-neutral-500 dark:text-neutral-400">{trashedNotebooks.length}</span>}
               </button>
             ))}
           </nav>
-        </div>
+          <footer className="library-rail-footer">
+            <button type="button" className="app-control library-row library-settings" onClick={onSettingsClick} aria-label="App Settings"
+              title={`App Settings (${formatShortcut(',')})`}>
+              <Settings size={16} /><span>Settings</span>
+            </button>
+          </footer>
+      </aside>
 
-        {(filtered.length > 0 || filter === 'all') && (
-        <section aria-label={filter === 'trash' ? 'Notebook Trash' : activeFilter.label} className="pt-5">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold">{activeFilter.label}</h2>
-            <span className="text-xs tabular-nums text-white/75">{filtered.length} {filtered.length === 1 ? 'notebook' : 'notebooks'}</span>
+      <main className="library-layout">
+        <section aria-label={filter === 'trash' ? 'Notebook Trash' : activeFilter.label}
+          className="library-content">
+          <div className="library-heading">
+            <h1 className="library-title">{activeFilter.label}</h1>
+            <p className={`mt-1 text-xs tabular-nums ${subdued}`}>{filtered.length} {filtered.length === 1 ? 'notebook' : 'notebooks'}</p>
           </div>
           {filtered.length === 0 ? (
-            <div className={`${surface} flex min-h-56 flex-col items-center justify-center rounded-2xl px-5 py-8 text-center`}>
-              <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-stone-100 dark:bg-white/10">
-                <activeFilter.icon size={18} className={subdued} />
+            <div className="library-empty">
+              <div className="library-empty-icon">
+                <activeFilter.icon size={30} strokeWidth={1.45} />
               </div>
-              <h3 className="text-sm font-semibold">{noResults ? 'No matching notebooks' : 'Create your first notebook'}</h3>
+              <h3 className="text-base font-semibold tracking-tight">{noResults ? 'No matching notebooks' :
+                filter === 'favorites' ? 'No favorites yet' : filter === 'trash' ? 'Trash is empty' : 'No notebooks yet'}</h3>
               <p className={`mt-1 max-w-xs text-xs leading-relaxed ${subdued}`}>
-                {noResults ? 'Try a different name or clear the filter.' : 'Start with a blank canvas or import a notebook archive.'}
+                {noResults ? 'Try a different name or clear the filter.' :
+                  filter === 'favorites' ? 'Star a notebook to find it here.' :
+                  filter === 'trash' ? 'Deleted notebooks appear here.' : 'Create a notebook or import a notebook archive.'}
               </p>
               {noResults ? (
                 <button type="button" className={`${secondary} mt-4`} onClick={() => setSearchQuery('')}>Clear filter</button>
-              ) : (
-                <button type="button" className={`${primary} mt-4`} onClick={() => setIsCreateOpen(true)}>
+              ) : filter === 'all' && (
+                <button type="button" className="library-empty-action app-control" onClick={() => setIsCreateOpen(true)}>
                   <Plus size={15} /> New notebook
                 </button>
               )}
             </div>
           ) : filter === 'trash' ? (
-            <ul className={`${surface} divide-y divide-stone-100 rounded-xl dark:divide-neutral-800`}>
+            <ul className={`${surface} divide-y divide-[var(--ui-line)] rounded-xl`}>
               {filtered.map((notebook) => (
                 <li key={notebook.id} className="flex items-center gap-3 px-4 py-3">
                   <Trash2 size={15} className={`shrink-0 ${subdued}`} />
@@ -215,45 +201,42 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
               ))}
             </ul>
           ) : (
-            <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <ul className="divide-y divide-[var(--ui-line)]">
               {filtered.map((notebook) => {
-                const cover = notebookCovers[(notebook.id.charCodeAt(0) || 0) % notebookCovers.length];
                 const menuOpen = openMenuId === notebook.id;
                 return (
-                  <li key={notebook.id} className={`relative min-w-0 rounded-xl ${surface} ${menuOpen ? 'z-10' : ''}`}>
+                  <li key={notebook.id} className={`group relative min-w-0 py-0.5 ${menuOpen ? 'z-10' : ''}`}>
                     <button type="button" onClick={() => setActiveNotebook(notebook.id)} title={notebook.name}
-                      className="group flex min-h-28 w-full items-center gap-4 rounded-xl p-4 pr-20 text-left transition hover:bg-stone-100/60 dark:hover:bg-white/5">
-                      <div className={`relative flex h-17 w-13 shrink-0 items-center justify-center rounded-lg border border-black/5 ${cover}`}>
-                        <span className="absolute inset-y-0 left-1 w-px bg-current opacity-20" />
-                        <BookOpen size={19} />
+                      className="app-control flex min-h-20 w-full items-center gap-3.5 rounded-lg p-3 pr-22 text-left hover:bg-[var(--ui-fill)] sm:pr-49">
+                      <div className="notebook-cover">
+                        <BookOpen size={21} aria-hidden="true" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h3 className="truncate text-[15px] font-semibold">{notebook.name}</h3>
-                        <p className={`mt-1 truncate text-xs ${subdued}`}>
+                        <h3 className="truncate text-[17px] font-semibold">{notebook.name}</h3>
+                        <p className={`mt-1 truncate text-[13px] ${subdued}`}>
                           {notebook.sections.length} {notebook.sections.length === 1 ? 'section' : 'sections'}
                         </p>
-                        <p className={`mt-1.5 flex items-center gap-1.5 text-[11px] ${subdued}`}>
-                          <Clock3 size={11} className="shrink-0" />
-                          <span className="truncate">{dateFormat.format(notebook.updatedAt || notebook.createdAt || 0)}</span>
-                        </p>
+                        <p className={`mt-0.5 truncate text-[11px] sm:hidden ${subdued}`}>{dateFormat.format(notebook.updatedAt || notebook.createdAt || 0)}</p>
                       </div>
-                      <ArrowUpRight size={13} className="absolute right-4 bottom-3 text-stone-400 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100" />
                     </button>
-                    <div className="absolute right-2 top-2.5 flex items-center">
+                    <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                      <span className={`pointer-events-none mr-3 hidden whitespace-nowrap text-[13px] sm:block ${subdued}`}>
+                        {dateFormat.format(notebook.updatedAt || notebook.createdAt || 0)}
+                      </span>
                       <button type="button" aria-pressed={Boolean(notebook.favorite)}
                         aria-label={`Favorite ${notebook.name}`}
                         title={notebook.favorite ? 'Remove from favorites' : 'Add to favorites'}
                         onClick={() => toggleFavorite(notebook.id)}
-                        className={`rounded-md p-2 hover:bg-stone-100 dark:hover:bg-white/10 ${notebook.favorite ? 'text-amber-600 dark:text-amber-400' : subdued}`}>
-                        <Star size={15} fill={notebook.favorite ? 'currentColor' : 'none'} />
+                        className={`rounded-md p-2 hover:bg-[var(--ui-fill)] ${notebook.favorite ? 'text-[var(--ui-ink)]' : subdued}`}>
+                        <Star size={17} fill={notebook.favorite ? 'currentColor' : 'none'} />
                       </button>
                       <button type="button" aria-expanded={menuOpen} aria-label={`Options for ${notebook.name}`}
                         onClick={(event) => { event.stopPropagation(); setOpenMenuId(menuOpen ? null : notebook.id); }}
-                        className={`rounded-md p-2 hover:bg-stone-100 dark:hover:bg-white/10 ${subdued}`}>
-                        <MoreHorizontal size={15} />
+                        className={`rounded-md p-2 hover:bg-[var(--ui-fill)] ${subdued}`}>
+                        <MoreHorizontal size={17} />
                       </button>
                       {menuOpen && (
-                        <div className={`${surface} absolute right-0 top-full mt-1 w-44 rounded-lg p-1 shadow-xl`}>
+                         <div className="app-material absolute right-0 top-full mt-1 w-44 origin-top-right rounded-lg p-1">
                           <button type="button" className={menuItem} onClick={() => {
                             setRenamingNotebook(notebook);
                             setRenameInput(notebook.name);
@@ -277,7 +260,6 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
             </ul>
           )}
         </section>
-        )}
       </main>
 
       <input ref={importFileRef} type="file" accept=".notebook" className="hidden" onChange={(event) => {

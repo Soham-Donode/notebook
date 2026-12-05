@@ -7,9 +7,12 @@ import {
   DEFAULT_PAGE_SETTINGS,
   SCHEMA_VERSION,
   type Section,
+  type SectionGroup,
   type Viewport,
+  type WorkspaceFolder,
+  type WorkspaceTag,
 } from '../types.ts';
-import { calculateTargetZoom } from '../utils/canvasMath.ts';
+import { calculateTargetZoom, getCanvasWorkArea } from '../utils/canvasMath.ts';
 import {
   saveNotebooksToDisk,
   saveNotebookToDisk,
@@ -18,14 +21,21 @@ import {
   isTauriEnvironment,
   setMetadataWritesEnabled,
   sanitizeFolderName,
+  loadWorkspaceOrganization,
+  saveWorkspaceOrganization,
 } from '../services/storageService.ts';
 import { useUiStore } from './useUiStore.ts';
+import { moveSectionToGroup, type SectionDropTarget } from '../utils/sectionGroups.ts';
 
 const MAX_UNDO_STEPS = 50;
 
 interface NotesState {
   notebooks: Notebook[];
   trashedNotebooks: Notebook[];
+  // Legacy organization metadata is retained when saving existing workspaces.
+  folders: WorkspaceFolder[];
+  tags: WorkspaceTag[];
+  expandedGroups: Record<string, boolean>;
   activeNotebookId: string | null;
   activeSectionId: string | null;
 
@@ -43,7 +53,11 @@ interface NotesState {
 
   addSection: (notebookId: string, name?: string) => Section;
   renameSection: (notebookId: string, sectionId: string, name: string) => void;
-  moveSection: (notebookId: string, sectionId: string, toIndex: number) => void;
+  moveSection: (notebookId: string, sectionId: string, target: SectionDropTarget) => void;
+  createSectionGroup: (notebookId: string, name: string, sectionId?: string) => void;
+  updateSectionGroup: (notebookId: string, groupId: string, patch: Partial<Pick<SectionGroup, 'name' | 'collapsed'>>) => void;
+  removeSectionGroup: (notebookId: string, groupId: string) => void;
+  setSectionGroup: (notebookId: string, sectionId: string, groupId?: string) => void;
   deleteSection: (notebookId: string, sectionId: string) => Promise<void>;
   setActiveSection: (sectionId: string | null) => void;
   setPageSettings: (notebookId: string, sectionId: string, settings: Partial<PageSettings>) => void;
@@ -71,6 +85,9 @@ interface NotesState {
   // Import / Export helper
   setNotebooks: (notebooks: Notebook[]) => void;
   addNotebook: (notebook: Notebook) => void;
+  setExpandedGroup: (id: string, expanded: boolean) => void;
+  toggleSectionFavorite: (notebookId: string, sectionId: string) => void;
+  toggleNoteFlag: (notebookId: string, sectionId: string, elementId: string, flag: 'favorite' | 'pinned') => void;
   hydrateFromDisk: () => Promise<boolean>;
 }
 
@@ -83,6 +100,9 @@ export const useNotesStore = create<NotesState>()(
     (set, get) => ({
       notebooks: [],
       trashedNotebooks: [],
+      folders: [],
+      tags: [],
+      expandedGroups: { favorites: true },
       activeNotebookId: null,
       activeSectionId: null,
       undoStacks: {},
@@ -200,6 +220,16 @@ export const useNotesStore = create<NotesState>()(
           : notebook),
       })),
 
+      setExpandedGroup: (id, expanded) => set((state) => ({ expandedGroups: { ...state.expandedGroups, [id]: expanded } })),
+      toggleSectionFavorite: (notebookId, sectionId) => set((state) => ({ notebooks: state.notebooks.map((notebook) => notebook.id === notebookId
+        ? { ...notebook, sections: notebook.sections.map((section) => section.id === sectionId ? { ...section, favorite: !section.favorite } : section) }
+        : notebook) })),
+      toggleNoteFlag: (notebookId, sectionId, elementId, flag) => set((state) => ({ notebooks: state.notebooks.map((notebook) => notebook.id === notebookId
+        ? { ...notebook, sections: notebook.sections.map((section) => section.id === sectionId
+          ? { ...section, elements: section.elements.map((element) => element.id === elementId && element.type === 'text'
+            ? { ...element, [flag]: !element[flag] } : element) }
+          : section) }
+        : notebook) })),
       addSection: (notebookId: string, name?: string) => {
         const notebook = get().notebooks.find((nb) => nb.id === notebookId);
         const sectionName = name !== undefined ? name : `Section ${(notebook?.sections.length ?? 0) + 1}`;
@@ -243,27 +273,74 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      moveSection: (notebookId: string, sectionId: string, toIndex: number) => {
+      moveSection: (notebookId, sectionId, target) => {
         set((state) => ({
           notebooks: state.notebooks.map((nb) => {
             if (nb.id !== notebookId) return nb;
 
-            const fromIndex = nb.sections.findIndex((sec) => sec.id === sectionId);
-            if (fromIndex === -1) return nb;
+            const sections = moveSectionToGroup(nb.sections, nb.sectionGroups ?? [], sectionId, target);
+            if (sections === nb.sections) return nb;
 
-            const sections = [...nb.sections];
-            const [moved] = sections.splice(fromIndex, 1);
-            const target = Math.max(0, Math.min(toIndex, sections.length));
-            sections.splice(target, 0, moved);
-
-            if (sections.every((sec, index) => sec.id === nb.sections[index]?.id)) {
-              return nb;
-            }
-
-            return { ...nb, updatedAt: Date.now(), sections };
+            return {
+              ...nb,
+              updatedAt: Date.now(),
+              sections,
+              sectionGroups: nb.sectionGroups?.map((group) =>
+                group.id === target.groupId && group.collapsed ? { ...group, collapsed: false } : group
+              ),
+            };
           }),
         }));
       },
+
+      createSectionGroup: (notebookId, name, sectionId) => {
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        const group = { id: crypto.randomUUID(), name: trimmed };
+        set((state) => ({
+          notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
+            ...notebook,
+            sectionGroups: [...(notebook.sectionGroups ?? []), group],
+            sections: sectionId ? notebook.sections.map((section) =>
+              section.id === sectionId ? { ...section, groupId: group.id } : section
+            ) : notebook.sections,
+          }),
+        }));
+      },
+
+      updateSectionGroup: (notebookId, groupId, patch) => set((state) => ({
+        notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
+          ...notebook,
+          sectionGroups: notebook.sectionGroups?.map((group) => group.id !== groupId ? group : {
+            ...group,
+            name: patch.name?.trim() || group.name,
+            collapsed: patch.collapsed ?? group.collapsed,
+          }),
+        }),
+      })),
+
+      removeSectionGroup: (notebookId, groupId) => set((state) => ({
+        notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
+          ...notebook,
+          sectionGroups: notebook.sectionGroups?.filter((group) => group.id !== groupId),
+          sections: notebook.sections.map((section) =>
+            section.groupId === groupId ? { ...section, groupId: undefined } : section
+          ),
+        }),
+      })),
+
+      setSectionGroup: (notebookId, sectionId, groupId) => set((state) => ({
+        notebooks: state.notebooks.map((notebook) => {
+          if (notebook.id !== notebookId ||
+              (groupId && !notebook.sectionGroups?.some((group) => group.id === groupId))) return notebook;
+          return {
+            ...notebook,
+            sections: notebook.sections.map((section) =>
+              section.id === sectionId ? { ...section, groupId } : section
+            ),
+          };
+        }),
+      })),
 
       deleteSection: async (notebookId: string, sectionId: string) => {
         // Do not eagerly delete assets; a copied page can share its key with
@@ -341,8 +418,9 @@ export const useNotesStore = create<NotesState>()(
           .find((n) => n.id === activeNotebookId)
           ?.sections.find((s) => s.id === activeSectionId);
 
-        const SIDE_PADDING = 60;
-        const TOP_PADDING = 90;
+        const SIDE_PADDING = getCanvasWorkArea().left + 60;
+        const toolbarHeight = document.getElementById('board-toolbar')?.offsetHeight ?? 0;
+        const TOP_PADDING = Math.max(90, toolbarHeight + 16);
 
         if (!section || section.elements.length === 0) {
           get().setViewport({ x: SIDE_PADDING, y: TOP_PADDING, zoom: 1 });
@@ -400,14 +478,10 @@ export const useNotesStore = create<NotesState>()(
           ?.sections.find((s) => s.id === activeSectionId);
         if (!section) return;
 
-        const container = document.getElementById('infinite-canvas-container');
-        const rect = container?.getBoundingClientRect() ?? {
-          width: window.innerWidth - 280,
-          height: window.innerHeight,
-        };
+        const { left, width, height } = getCanvasWorkArea();
         const next = calculateTargetZoom(
-          rect.width / 2,
-          rect.height / 2,
+          left + width / 2,
+          height / 2,
           section.viewport.zoom * 1.2,
           section.viewport
         );
@@ -422,14 +496,10 @@ export const useNotesStore = create<NotesState>()(
           ?.sections.find((s) => s.id === activeSectionId);
         if (!section) return;
 
-        const container = document.getElementById('infinite-canvas-container');
-        const rect = container?.getBoundingClientRect() ?? {
-          width: window.innerWidth - 280,
-          height: window.innerHeight,
-        };
+        const { left, width, height } = getCanvasWorkArea();
         const next = calculateTargetZoom(
-          rect.width / 2,
-          rect.height / 2,
+          left + width / 2,
+          height / 2,
           section.viewport.zoom / 1.2,
           section.viewport
         );
@@ -444,14 +514,10 @@ export const useNotesStore = create<NotesState>()(
           ?.sections.find((s) => s.id === activeSectionId);
         if (!section) return;
 
-        const container = document.getElementById('infinite-canvas-container');
-        const rect = container?.getBoundingClientRect() ?? {
-          width: window.innerWidth - 280,
-          height: window.innerHeight,
-        };
+        const { left, width, height } = getCanvasWorkArea();
         const next = calculateTargetZoom(
-          rect.width / 2,
-          rect.height / 2,
+          left + width / 2,
+          height / 2,
           targetZoom,
           section.viewport
         );
@@ -853,6 +919,7 @@ export const useNotesStore = create<NotesState>()(
         if (!isTauriEnvironment()) return true;
         try {
           const diskNotebooks = await loadNotebooksFromDisk();
+          const organization = await loadWorkspaceOrganization();
 
           // Disk is the source of truth — use exactly what is on disk.
           // This ensures deleted notebooks (whose folders were removed) never reappear.
@@ -890,6 +957,9 @@ export const useNotesStore = create<NotesState>()(
           set({
             notebooks: notebooksToLoad,
             trashedNotebooks: diskNotebooks.filter((notebook) => notebook.trashedAt),
+            folders: organization?.folders ?? [],
+            tags: organization?.tags ?? [],
+            expandedGroups: organization?.expandedGroups ?? get().expandedGroups,
             activeNotebookId: nextActiveId,
             activeSectionId: activeSecId,
           });
@@ -907,15 +977,25 @@ export const useNotesStore = create<NotesState>()(
       partialize: (s) => ({
         notebooks: s.notebooks,
         trashedNotebooks: s.trashedNotebooks,
+        folders: s.folders,
+        tags: s.tags,
+        expandedGroups: s.expandedGroups,
         activeNotebookId: s.activeNotebookId,
         activeSectionId: s.activeSectionId,
       }),
-      migrate: (persisted, version) => {
-        if (version < 1) {
-          return { notebooks: [], trashedNotebooks: [], activeNotebookId: null, activeSectionId: null };
-        }
-        const state = persisted as Pick<NotesState, 'notebooks' | 'activeNotebookId' | 'activeSectionId'>;
-        return { ...state, trashedNotebooks: [] };
+      migrate: (persisted) => {
+        const state = persisted as Partial<Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' |
+          'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId'>> | undefined;
+        return {
+          notebooks: [],
+          activeNotebookId: null,
+          activeSectionId: null,
+          trashedNotebooks: [],
+          folders: [],
+          tags: [],
+          expandedGroups: { favorites: true },
+          ...state,
+        };
       },
       onRehydrateStorage: () => (state, error) => {
         if (error) {
@@ -952,15 +1032,32 @@ export const useNotesStore = create<NotesState>()(
 
 // Auto-save debounced subscriber to persist all changes to ~/Documents/Notebook/notebooks.json
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let lastSavedNotebooks: Notebook[] | null = null;
+let lastSavedOrganization: {
+  folders: WorkspaceFolder[];
+  tags: WorkspaceTag[];
+  expandedGroups: Record<string, boolean>;
+  notebooks: Notebook[];
+} | null = null;
 useNotesStore.subscribe((state) => {
-  if (state.notebooks === lastSavedNotebooks) return;
-  lastSavedNotebooks = state.notebooks;
+  const organization = { folders: state.folders, tags: state.tags, expandedGroups: state.expandedGroups };
+  if (
+    lastSavedOrganization &&
+    lastSavedOrganization.folders === state.folders &&
+    lastSavedOrganization.tags === state.tags &&
+    lastSavedOrganization.expandedGroups === state.expandedGroups &&
+    lastSavedOrganization.notebooks === state.notebooks
+  ) return;
+  lastSavedOrganization = { ...organization, notebooks: state.notebooks };
   if (autoSaveTimer) clearTimeout(autoSaveTimer);
   autoSaveTimer = setTimeout(() => {
     saveNotebooksToDisk(state.notebooks).catch((err) => {
       console.warn('[STORAGE] Failed to auto-save to Documents:', err);
     });
+    saveWorkspaceOrganization({
+      folders: state.folders,
+      tags: state.tags,
+      expandedGroups: state.expandedGroups,
+    }).catch((err) => console.warn('[STORAGE] Failed to save organization:', err));
   }, 350);
 });
 

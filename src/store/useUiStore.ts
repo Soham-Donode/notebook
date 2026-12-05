@@ -25,7 +25,7 @@ interface UiStore extends UiState {
 const TEXT_DEFAULTS_STORAGE_KEY = 'notebook_text_defaults';
 
 const DEFAULT_TEXT_DEFAULTS: TextDefaults = {
-  fontFamily: 'Comic Sans MS, Comic Neue, cursive, sans-serif',
+  fontFamily: 'var(--font-ui)',
   fontSize: 18,
   color: '',
   isBold: false,

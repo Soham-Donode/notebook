@@ -297,7 +297,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       className={`group absolute top-0 left-0 select-none ${
-        isSelected ? 'ring-1 ring-blue-500/70' : 'hover:ring-1 hover:ring-gray-400/40'
+        isSelected ? 'ring-1 ring-[var(--ui-accent)]' : 'hover:ring-1 hover:ring-gray-400/40'
       }`}
       style={{
         transform: `translate(${element.x}px, ${element.y}px)`,

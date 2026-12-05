@@ -8,10 +8,17 @@ import {
   rename,
   readDir,
 } from '@tauri-apps/plugin-fs';
-import { Notebook } from '../types';
+import { Notebook, WorkspaceFolder, WorkspaceTag } from '../types';
 
 const ROOT_DIR = 'Notebook';
 const IMAGES_DIR = 'Notebook/images';
+const WORKSPACE_PATH = `${ROOT_DIR}/workspace.json`;
+
+export interface WorkspaceOrganization {
+  folders: WorkspaceFolder[];
+  tags: WorkspaceTag[];
+  expandedGroups: Record<string, boolean>;
+}
 
 async function replaceDocumentFile(path: string, bytes: Uint8Array): Promise<void> {
   const temporaryPath = `${path}.pending-${crypto.randomUUID()}`;
@@ -30,6 +37,36 @@ let metadataWritesEnabled = false;
 
 export function setMetadataWritesEnabled(enabled: boolean): void {
   metadataWritesEnabled = enabled;
+}
+
+export async function saveWorkspaceOrganization(data: WorkspaceOrganization): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  if (!metadataWritesEnabled) return false;
+  try {
+    await replaceDocumentFile(WORKSPACE_PATH, new TextEncoder().encode(JSON.stringify(data, null, 2)));
+    return true;
+  } catch (error) {
+    console.error('[StorageService] Failed to save workspace organization:', error);
+    return false;
+  }
+}
+
+export async function loadWorkspaceOrganization(): Promise<WorkspaceOrganization | null> {
+  if (!isTauriEnvironment()) return null;
+  try {
+    if (!(await exists(WORKSPACE_PATH, { baseDir: BaseDirectory.Document }))) return null;
+    const raw = new TextDecoder().decode(await readFile(WORKSPACE_PATH, { baseDir: BaseDirectory.Document }));
+    const parsed = JSON.parse(raw) as Partial<WorkspaceOrganization>;
+    return {
+      folders: Array.isArray(parsed.folders) ? parsed.folders : [],
+      tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+      expandedGroups: parsed.expandedGroups && typeof parsed.expandedGroups === 'object'
+        ? parsed.expandedGroups : {},
+    };
+  } catch (error) {
+    console.error('[StorageService] Failed to load workspace organization:', error);
+    throw error;
+  }
 }
 
 export function isTauriEnvironment(): boolean {
