@@ -19,11 +19,13 @@ export function formatShortcut(key: string): string {
 
 interface SettingsState {
   showCanvasGrid: boolean;
+  showPaperGrain: boolean;
   fadeCanvasControls: boolean;
   aiEnabled: boolean;
   sidebarWidth: number;
   shortcuts: Record<ShortcutAction, string>;
   setShowCanvasGrid: (visible: boolean) => void;
+  setShowPaperGrain: (visible: boolean) => void;
   setFadeCanvasControls: (enabled: boolean) => void;
   setAiEnabled: (enabled: boolean) => void;
   setSidebarWidth: (width: number) => void;
@@ -33,11 +35,13 @@ interface SettingsState {
 
 export const useSettingsStore = create<SettingsState>()(persist((set) => ({
   showCanvasGrid: true,
+  showPaperGrain: true,
   fadeCanvasControls: true,
   aiEnabled: true,
   sidebarWidth: 232,
   shortcuts: defaultShortcuts,
   setShowCanvasGrid: (showCanvasGrid) => set({ showCanvasGrid }),
+  setShowPaperGrain: (showPaperGrain) => set({ showPaperGrain }),
   setFadeCanvasControls: (fadeCanvasControls) => set({ fadeCanvasControls }),
   setAiEnabled: (aiEnabled) => set({ aiEnabled }),
   setSidebarWidth: (width) => set({ sidebarWidth: Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width))) }),

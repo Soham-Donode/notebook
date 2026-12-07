@@ -248,7 +248,7 @@ export const AiComposer: FC<AiComposerProps> = ({ thread }) => {
             autoGrow();
           }}
           onKeyDown={handleKeyDown}
-          className="flex-1 bg-transparent resize-none text-[13px] text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 py-1.5 focus:outline-none max-h-[110px] disabled:cursor-default disabled:opacity-60"
+          className="flex-1 bg-transparent resize-none text-[13px] text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 py-1.5 focus:shadow-none max-h-[110px] disabled:cursor-default disabled:opacity-60"
         />
         {isStreaming ? (
           <button

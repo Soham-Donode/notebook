@@ -29,8 +29,11 @@ function AppearanceSketch({ tone, split = false }: { tone: 'light' | 'dark'; spl
 
 function AppearancePicker() {
   const name = useId();
+  const grainDescriptionId = useId();
   const preference = useThemeStore((state) => state.preference);
   const setTheme = useThemeStore((state) => state.setTheme);
+  const showPaperGrain = useSettingsStore((state) => state.showPaperGrain);
+  const setShowPaperGrain = useSettingsStore((state) => state.setShowPaperGrain);
 
   return (
     <fieldset className="settings-appearance">
@@ -55,6 +58,14 @@ function AppearancePicker() {
           </label>
         ))}
       </div>
+      <label className="settings-row mt-2">
+        <span>
+          Paper grain
+          <span className="settings-description" id={grainDescriptionId}>Texture on the canvas and library in Light mode</span>
+        </span>
+        <SettingsSwitch checked={showPaperGrain} onChange={setShowPaperGrain}
+          label="Paper grain" descriptionId={grainDescriptionId} />
+      </label>
     </fieldset>
   );
 }

@@ -5,21 +5,23 @@ This document describes features currently implemented in the application.
 ## Notebook library
 
 - Create, open, rename, and search notebooks.
+- The New notebook dialog has equal-width Cancel and Create notebook buttons. Text fields use a subtle focus treatment throughout the app.
 - Filter the library by Notebooks, Favorites, or Trash.
 - Favorite notebooks. In Trash, restore a notebook or choose **Delete permanently** to remove its saved data.
 - Moving a notebook to Trash or permanently deleting a notebook or section opens a confirmation that highlights the affected name.
 - Notebook rows use a spacious list layout with larger titles and warm brown book covers with a darker spine and visible paper edges.
 - Export a notebook to a portable `.notebook` archive or import an archive from the library sidebar.
 - Archives include notebook sections and embedded images/document pages. Imports create independent copies with regenerated IDs and handle name collisions.
-- The library has an inset left sidebar with rounded controls and a marker on the selected view. Search and New Notebook sit at the top, import and library filters below, and Settings at the bottom. Notebook rows show the section count and last update, with favorites and archive actions alongside.
+- The library has an inset left sidebar with rounded controls and a marker on the selected view. Search and the **New notebook** button (with an animated rotating border gradient and blue hover highlight) sit at the top, import and library filters below, and Settings at the bottom. Notebook rows show the section count and last update, with favorites and archive actions alongside.
 
 ## Sections and workspace navigation
 
 - Create, rename, reorder, and delete sections within a notebook.
+- Sections created without a custom name are called **New section**.
 - Organize sections into folders within a notebook. Folders appear above ungrouped sections in creation order, oldest first. Use **New section folder** above the list, then drag a section onto a folder header or between its rows. Drop a section on the **Sections** header or beside an ungrouped row to take it out of a folder. Choose **Ungroup** in a folder’s options to move all its sections into the ungrouped list. Membership and expanded state are saved with the notebook and included in archives.
 - Remember whether Favorites and individual section folders are expanded.
 - Sections inside a folder are indented beneath its heading.
-- Create or rename section folders in a compact dialog with a full-width name field that receives focus on open.
+- Create, rename, or ungroup section folders in a focused **New folder** / **Edit folder** dialog with a labeled name field (**Untitled folder** default when creating) and **Cancel**, **Create folder** / **Save changes**, and **Ungroup** actions.
 - Switch notebooks from the full-width selector at the top of the workspace sidebar. The dropdown sizes to its notebook list when space allows. Sections appear above Favorites, with the selected section highlighted. The sidebar floats above the canvas, with the grid visible around the panel. Opening and closing it animates the panel and toolbar together, without moving canvas content. Drag the right edge to resize the panel up to 300 px. The width is remembered. At compact widths, click outside the panel to dismiss it.
 - Search notebooks, sections, notes, and imported pages in the workspace palette using fuzzy matching.
 - Use `>` in the palette to find actions such as opening settings, returning to the library, toggling the sidebar, and resetting the canvas view.
@@ -29,7 +31,7 @@ This document describes features currently implemented in the application.
 ## Infinite canvas
 
 - Pan and zoom a canvas independently in each section. Zoom is anchored to the pointer; trackpad pinch, two-finger scrolling, space-drag, middle-drag, and the Hand tool are supported.
-- By default, floating canvas controls fade while dragging to pan, scrolling, or pinching, and return after 1.2 seconds of inactivity. Toggle this under **App Settings → Workspace**.
+- By default, floating canvas controls fade while dragging to pan, scrolling, or pinching, and return after 0.6 seconds of inactivity. Toggle this under **App Settings → Workspace**.
 - Reset the view to the canvas content or selected element.
 - Use Select, Hand, Arrow, and Rectangle tools.
 - Create notes and attach files from the vertical floating toolbar on the right edge of the canvas. The Ask AI panel opens beside it. Canvas content stays visible between control groups up to the top edge. When the workspace sidebar is closed, the section name shares a compact pill with the sidebar and back buttons, and the zoom percentage selector appears in the compact top-right pill. Use **Aa** for font, size, bold, and color controls. Reset View is available in More options.
@@ -69,7 +71,8 @@ This document describes features currently implemented in the application.
 
 ## Preferences and appearance
 
-- Choose light, dark, or system appearance. Dark mode uses solid graphite surfaces, cooler charcoal panels, and muted slate selections.
+- Choose light, dark, or system appearance. Light mode uses soft paper gray and a fine grain on the canvas and library background. Dark mode uses solid graphite surfaces, cooler charcoal panels, and muted slate selections.
+- Turn the light mode texture on or off under **App Settings → Appearance → Paper grain**. It is on by default.
 - Notebook uses system typography, translucent toolbars and menus, and solid dialogs. It reduces motion or translucency when the corresponding system preference is available.
 - Set the default canvas grid visibility, new-note font size and bold style, and configurable library/search/sidebar shortcuts.
 - App Settings shows visual previews for System, Light, and Dark appearance above the workspace, new note, keyboard shortcut, and Ask AI preferences. The settings stack on narrow windows.
@@ -92,7 +95,8 @@ Shortcuts below use Command on macOS and Ctrl on Windows/Linux unless noted.
 | Workspace search / command palette | `⌘K` |
 | Return to library | `⌘J` |
 | Toggle sidebar | `⌘B` |
-| App settings | `⌘,` |
+| Toggle app settings | `⌘,` |
+| Open New notebook in the library / add a section in a notebook | `⌘N` |
 | Select / Hand / Arrow / Rectangle tool | `V` / `H` / `A` / `R` |
 | Create note | `T` or double-click empty canvas |
 | Pan temporarily | Hold Space and drag |

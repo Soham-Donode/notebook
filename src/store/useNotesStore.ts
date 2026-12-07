@@ -131,7 +131,7 @@ export const useNotesStore = create<NotesState>()(
         const notebookId = crypto.randomUUID();
         const initialSection: Section = {
           id: crypto.randomUUID(),
-          name: 'Section 1',
+          name: 'New section',
           viewport: { x: 0, y: 0, zoom: 1 },
           elements: [],
         };
@@ -296,12 +296,9 @@ export const useNotesStore = create<NotesState>()(
           : section) }
         : notebook) })),
       addSection: (notebookId: string, name?: string) => {
-        const notebook = get().notebooks.find((nb) => nb.id === notebookId);
-        const sectionName = name !== undefined ? name : `Section ${(notebook?.sections.length ?? 0) + 1}`;
-
         const newSection: Section = {
           id: crypto.randomUUID(),
-          name: sectionName,
+          name: name ?? 'New section',
           viewport: { x: 0, y: 0, zoom: 1 },
           elements: [],
         };

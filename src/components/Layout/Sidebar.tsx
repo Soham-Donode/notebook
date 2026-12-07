@@ -571,7 +571,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
                   onClick={() => setGroupEditor({ name: '' })} className={iconButton}>
                   <FolderPlus size={15} />
                 </button>
-                <button type="button" title="Add Section" aria-label="Add Section"
+                <button type="button" title={`Add Section (${formatShortcut('n')})`} aria-label="Add Section"
                   onClick={handleAddSection} className={iconButton}>
                   <Plus size={17} />
                 </button>
@@ -715,36 +715,38 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
         </PreferencesDialog>
       )}
       {groupEditor && activeNotebookId && (
-        <PreferencesDialog title={groupEditor.id ? 'Edit section folder' : 'New section folder'} compact
+        <PreferencesDialog title={groupEditor.id ? 'Edit folder' : 'New folder'}
+          subtitle={groupEditor.id ? 'Rename it or ungroup its sections.' : 'Organize related sections in one place.'}
+          compact className="folder-editor-dialog"
           initialFocusRef={folderNameInput} onClose={() => setGroupEditor(null)}>
-          <form className="space-y-4 px-2.5 pb-2 pt-1" onSubmit={(event) => {
+          <form className="folder-editor-form" onSubmit={(event) => {
             event.preventDefault();
-            if (!groupEditor.name.trim()) return;
+            const trimmed = groupEditor.name.trim();
+            if (groupEditor.id && !trimmed) return;
             const store = useNotesStore.getState();
-            if (groupEditor.id) store.updateSectionGroup(activeNotebookId, groupEditor.id, { name: groupEditor.name });
-            else store.createSectionGroup(activeNotebookId, groupEditor.name, groupEditor.sectionId);
+            if (groupEditor.id) store.updateSectionGroup(activeNotebookId, groupEditor.id, { name: trimmed });
+            else store.createSectionGroup(activeNotebookId, trimmed || 'Untitled folder', groupEditor.sectionId);
             setGroupEditor(null);
           }}>
             <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-[var(--ui-muted)]">Folder name</span>
-              <span className="relative block">
-                <Folder size={16} aria-hidden="true"
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ui-muted)]" />
-                <input ref={folderNameInput} required value={groupEditor.name} placeholder="e.g. Research"
-                  className="h-10 w-full rounded-lg border border-[var(--ui-line)] bg-[var(--ui-fill)] pr-3 pl-9 text-sm placeholder:text-[var(--ui-muted)]"
-                  onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
-              </span>
+              <span className="folder-editor-label">Folder name</span>
+              <input ref={folderNameInput} value={groupEditor.name} placeholder="Untitled folder"
+                className="folder-editor-input"
+                onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
             </label>
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--ui-line)] pt-3">
+            <div className="folder-editor-actions">
               {groupEditor.id && <button type="button"
-                className="app-control mr-auto rounded-lg px-2.5 py-2 text-xs font-medium hover:bg-[var(--ui-fill)]"
+                className="folder-editor-ungroup app-control"
                 onClick={() => {
                   if (groupEditor.id) useNotesStore.getState().removeSectionGroup(activeNotebookId, groupEditor.id);
                   setGroupEditor(null);
                 }}>Ungroup</button>}
-              <button type="submit" className="app-action min-h-9 rounded-lg px-3.5 text-xs font-semibold disabled:opacity-40"
-                disabled={!groupEditor.name.trim()}>
-                {groupEditor.id ? 'Save name' : 'Create folder'}
+              <button type="button" className="folder-editor-cancel app-control" onClick={() => setGroupEditor(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="folder-editor-save"
+                disabled={Boolean(groupEditor.id) && !groupEditor.name.trim()}>
+                {groupEditor.id ? 'Save changes' : 'Create folder'}
               </button>
             </div>
           </form>

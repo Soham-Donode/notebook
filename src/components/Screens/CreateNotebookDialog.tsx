@@ -36,7 +36,7 @@ function CreateNotebookForm({ onClose, onCreate }: Omit<CreateNotebookDialogProp
       ref={dialog}
       aria-labelledby={titleId}
       onClose={onClose}
-      className="app-sheet m-auto w-[min(25rem,calc(100%-2rem))] overflow-hidden rounded-xl p-0 text-neutral-900 backdrop:bg-black/35 dark:text-neutral-100"
+      className="app-sheet m-auto w-[min(25rem,calc(100%-2rem))] overflow-hidden rounded-2xl p-0 text-neutral-900 backdrop:bg-black/35 dark:text-neutral-100"
     >
       <form onSubmit={handleSubmit}>
         <div className="space-y-5 px-6 py-5">
@@ -54,17 +54,17 @@ function CreateNotebookForm({ onClose, onCreate }: Omit<CreateNotebookDialogProp
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="Untitled notebook"
-              className="h-9 w-full rounded-md border border-[var(--ui-line)] bg-[var(--ui-fill)] px-2.5 text-sm placeholder:text-neutral-500 dark:placeholder:text-neutral-400"
+              className="h-10 w-full rounded-lg border border-[var(--ui-line)] bg-[var(--ui-fill)] px-3 text-sm placeholder:text-neutral-500 dark:placeholder:text-neutral-400"
             />
           </label>
         </div>
-        <footer className="flex items-center justify-end gap-2 border-t border-black/10 bg-white/20 px-6 py-3.5 dark:border-white/10 dark:bg-black/10">
+        <footer className="grid grid-cols-2 gap-2 border-t border-[var(--ui-line)] px-6 py-4">
           <button type="button" onClick={() => dialog.current?.close()}
-            className="app-control h-8 shrink-0 rounded-md bg-[var(--ui-fill)] px-3 text-xs font-medium">
+            className="app-control min-h-9 rounded-lg bg-[var(--ui-fill)] px-2 py-2 text-xs font-medium hover:bg-[var(--ui-press)]">
             Cancel
           </button>
           <button type="submit" disabled={!name.trim()}
-            className="app-action h-8 shrink-0 rounded-md px-3 text-xs font-semibold disabled:opacity-50">
+            className="app-action min-h-9 rounded-lg px-2 py-2 text-xs font-semibold disabled:opacity-50">
             Create notebook
           </button>
         </footer>

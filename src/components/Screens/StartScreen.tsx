@@ -5,9 +5,9 @@ import {
 } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
 import { formatShortcut } from '../../store/useSettingsStore';
-import { CreateNotebookDialog } from './CreateNotebookDialog';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
 import { PreferencesDialog, preferenceControl } from '../Common/PreferencesDialog';
+import { HoverBorderGradient } from '../ui/hover-border-gradient';
 import { isTauriEnvironment } from '../../services/storageService';
 import type { Notebook } from '../../types';
 
@@ -29,8 +29,10 @@ const libraryFilters = [
 ] as const;
 type LibraryFilter = typeof libraryFilters[number]['id'];
 
-export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }) {
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
+export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
+  onSettingsClick: () => void;
+  onNewNotebookClick: () => void;
+}) {
   const [confirmDelete, setConfirmDelete] = useState<{ notebook: Notebook; permanently: boolean } | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingNotebook, setRenamingNotebook] = useState<Notebook | null>(null);
@@ -44,7 +46,7 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
 
   const notebooks = useNotesStore((state) => state.notebooks);
   const trashedNotebooks = useNotesStore((state) => state.trashedNotebooks);
-  const { createNotebook, deleteNotebook, permanentlyDeleteNotebook, restoreNotebook, renameNotebook, toggleFavorite, setActiveNotebook, addNotebook } =
+  const { deleteNotebook, permanentlyDeleteNotebook, restoreNotebook, renameNotebook, toggleFavorite, setActiveNotebook, addNotebook } =
     useNotesStore.getState();
 
   useEffect(() => {
@@ -129,10 +131,18 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
             <input type="search" aria-label="Filter notebooks" value={searchQuery} placeholder="Search notebooks…"
               onChange={(event) => setSearchQuery(event.target.value)} />
           </label>
-          <button type="button" className="library-row library-create"
-            aria-label="New notebook" onClick={() => setIsCreateOpen(true)}>
-            <Plus size={16} /><span>New notebook</span>
-          </button>
+          <HoverBorderGradient
+            as="button"
+            type="button"
+            containerClassName="w-full rounded-[var(--library-control-radius)] border-black/15 dark:border-white/15"
+            className="flex min-h-[36px] w-full items-center justify-center gap-2 bg-white px-3 py-2 text-[13px] font-semibold text-black dark:bg-black dark:text-white"
+            aria-label="New notebook"
+            title={`New notebook (${formatShortcut('n')})`}
+            onClick={onNewNotebookClick}
+          >
+            <Plus size={16} strokeWidth={1.7} />
+            <span>New notebook</span>
+          </HoverBorderGradient>
           <button type="button" className="app-control library-row library-import" disabled={isImporting}
             aria-label="Import a .notebook file" title="Import a .notebook file"
             onClick={() => isTauriEnvironment() ? void runImport() : importFileRef.current?.click()}>
@@ -179,7 +189,7 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
               {noResults ? (
                 <button type="button" className={`${secondary} mt-4`} onClick={() => setSearchQuery('')}>Clear filter</button>
               ) : filter === 'all' && (
-                <button type="button" className="library-empty-action app-control" onClick={() => setIsCreateOpen(true)}>
+                <button type="button" className="library-empty-action app-control" onClick={onNewNotebookClick}>
                   <Plus size={15} /> New notebook
                 </button>
               )}
@@ -275,7 +285,6 @@ export function StartScreen({ onSettingsClick }: { onSettingsClick: () => void }
         event.target.value = '';
         if (file) void runImport(file);
       }} />
-      <CreateNotebookDialog isOpen={isCreateOpen} onClose={() => setIsCreateOpen(false)} onCreate={createNotebook} />
       {renamingNotebook && (
         <PreferencesDialog title="Rename notebook" onClose={() => setRenamingNotebook(null)}>
           <form className="space-y-4" onSubmit={(event) => {

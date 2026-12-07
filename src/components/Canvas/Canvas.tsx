@@ -39,7 +39,7 @@ const MIN_RECT_SIZE = 16;
 const DEFAULT_RECT_RADIUS = 14;
 /** Drag distance below which a rectangle click counts as a cancel. */
 const MIN_RECT_DRAG = 4;
-const CANVAS_CONTROLS_RETURN_DELAY_MS = 1200;
+const CANVAS_CONTROLS_RETURN_DELAY_MS = 600;
 
 export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1240,7 +1240,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
   const pageGrid = activeSection?.settings?.grid;
   const gridVisible = pageGrid === 'show' || (pageGrid !== 'hide' && showCanvasGrid);
-  const gridStyle = gridVisible ? getDotGridStyle(viewport) : { backgroundImage: 'none' };
+  const gridStyle = gridVisible ? getDotGridStyle(viewport) : undefined;
   const pagePaper = activeSection?.settings?.paper;
 
   const cursorClass = isPanning
@@ -1276,9 +1276,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       onContextMenu={handleContextMenu}
       className={`relative w-full h-full overflow-hidden select-none outline-none ${cursorClass}`}
       data-paper={pagePaper}
-      style={{
-        ...gridStyle,
-      }}
+      style={gridStyle}
     >
       <WorldLayer viewport={viewport}>
         {/* Block all card interactions while the capture crosshair is active.

@@ -84,7 +84,7 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
               if (e.key === 'Enter') void handleContinue();
             }}
             placeholder="Paste your Google AI Studio key (AIza…)"
-            className="w-full h-10 rounded-xl border border-black/10 dark:border-white/10 bg-gray-50 dark:bg-white/[0.05] px-3 text-xs font-mono text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-300 dark:focus:ring-white/20"
+            className="w-full h-10 rounded-xl border border-black/10 dark:border-white/10 bg-gray-50 dark:bg-white/[0.05] px-3 text-xs font-mono text-gray-900 dark:text-gray-100 placeholder:text-gray-400"
           />
 
           {error && (
@@ -127,7 +127,7 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
           <select
             value={model}
             onChange={(e) => setModel(e.target.value)}
-            className="w-full h-10 rounded-xl border border-black/10 dark:border-white/10 bg-gray-50 dark:bg-white/[0.05] px-2.5 text-xs font-mono text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-gray-300 dark:focus:ring-white/20 cursor-pointer"
+            className="w-full h-10 rounded-xl border border-black/10 dark:border-white/10 bg-gray-50 dark:bg-white/[0.05] px-2.5 text-xs font-mono text-gray-900 dark:text-gray-100 cursor-pointer"
           >
             {models.map((m) => (
               <option key={m} value={m} className="bg-white dark:bg-[#262626]">

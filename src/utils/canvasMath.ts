@@ -111,8 +111,8 @@ export function getDotGridStyle(viewport: Viewport): React.CSSProperties {
   const posY = ((viewport.y % spacing) + spacing) % spacing;
 
   return {
-    backgroundImage: `radial-gradient(circle, var(--color-dot) ${dotSize}px, transparent ${dotSize + 0.4}px)`,
-    backgroundSize: `${spacing}px ${spacing}px`,
-    backgroundPosition: `${posX}px ${posY}px`,
+    backgroundImage: `radial-gradient(circle, var(--color-dot) ${dotSize}px, transparent ${dotSize + 0.4}px), var(--paper-grain)`,
+    backgroundSize: `${spacing}px ${spacing}px, auto`,
+    backgroundPosition: `${posX}px ${posY}px, 0 0`,
   };
 }

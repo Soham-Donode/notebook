@@ -169,7 +169,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
             aria-controls="notebook-search-results"
             aria-activedescendant={results[selectedIndex] ? `search-result-${selectedIndex}` : undefined}
             placeholder={commandMode ? 'Search commands…' : 'Search notebooks, notes, and documents…'}
-            className="min-w-0 flex-1 bg-transparent text-base !outline-none placeholder:text-neutral-500 dark:placeholder:text-neutral-400"
+            className="min-w-0 flex-1 bg-transparent text-base focus:shadow-none placeholder:text-neutral-500 dark:placeholder:text-neutral-400"
           />
 
           <kbd

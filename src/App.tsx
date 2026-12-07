@@ -27,8 +27,15 @@ export default function App() {
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
   const aiEnabled = useSettingsStore((state) => state.aiEnabled);
   const fadeCanvasControls = useSettingsStore((state) => state.fadeCanvasControls);
+  const showPaperGrain = useSettingsStore((state) => state.showPaperGrain);
   const sidebarWidth = useSettingsStore((state) => state.sidebarWidth);
   const notebooks = useNotesStore((state) => state.notebooks);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.toggleAttribute('data-paper-grain-off', !showPaperGrain);
+    return () => root.removeAttribute('data-paper-grain-off');
+  }, [showPaperGrain]);
 
   const activeNotebook = notebooks.find((nb) => nb.id === activeNotebookId);
   const activeSection = activeNotebook?.sections.find((s) => s.id === activeSectionId);
@@ -80,13 +87,32 @@ export default function App() {
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey ||
-          e.metaKey === e.ctrlKey || document.querySelector('dialog[open]')) return;
+          e.metaKey === e.ctrlKey) return;
       const key = e.key.toLowerCase();
-      const { shortcuts } = useSettingsStore.getState();
       if (key === ',') {
+        const openSettings = document.querySelector<HTMLDialogElement>('dialog.settings-dialog[open]');
+        if (openSettings) {
+          e.preventDefault();
+          openSettings.close();
+          return;
+        }
+        if (document.querySelector('dialog[open]')) return;
         e.preventDefault();
         setIsCommandPaletteOpen(false);
         setIsSettingsOpen(true);
+        return;
+      }
+      if (document.querySelector('dialog[open]')) return;
+      const { shortcuts } = useSettingsStore.getState();
+      if (key === 'n' && storageStatus === 'ready') {
+        e.preventDefault();
+        setIsCommandPaletteOpen(false);
+        const { activeNotebookId, notebooks, addSection } = useNotesStore.getState();
+        if (activeNotebookId && notebooks.some((notebook) => notebook.id === activeNotebookId)) {
+          addSection(activeNotebookId);
+        } else {
+          setIsCreateModalOpen(true);
+        }
         return;
       }
       if (key === shortcuts.search) {
@@ -118,7 +144,7 @@ export default function App() {
       window.removeEventListener('keydown', handleGlobalKeyDown, true);
       window.removeEventListener('notebook-open-command-palette', handleOpenCommandPalette);
     };
-  }, []);
+  }, [storageStatus]);
 
   // Suppress the WebView's native right-click menu (Reload / Inspect Element)
   // everywhere except plain text inputs, where the native text menu is useful.
@@ -612,6 +638,8 @@ export default function App() {
         onSettingsClick={() => setIsSettingsOpen(true)}
       />
       {isSettingsOpen && <SettingsDialog onClose={() => setIsSettingsOpen(false)} />}
+      <CreateNotebookDialog isOpen={isCreateModalOpen}
+        onClose={() => setIsCreateModalOpen(false)} onCreate={createNotebook} />
       {activeNotebook && activeSection && pageSettingsId === activeSection.id && (
         <PageSettingsDialog section={activeSection}
           onChange={(settings) => useNotesStore.getState().setPageSettings(activeNotebook.id, activeSection.id, settings)}
@@ -620,7 +648,7 @@ export default function App() {
 
       {/* If no notebook is active, render StartScreen */}
       {!activeNotebookId || !activeNotebook ? (
-        <StartScreen onSettingsClick={() => setIsSettingsOpen(true)} />
+        <StartScreen onSettingsClick={() => setIsSettingsOpen(true)} onNewNotebookClick={() => setIsCreateModalOpen(true)} />
       ) : (
         <div className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`} data-sidebar-open={isSidebarOpen}
           data-fade-canvas-controls={fadeCanvasControls}
@@ -675,13 +703,6 @@ export default function App() {
               <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
             </Canvas>
           </main>
-
-          {/* New Notebook Dialog when triggered from workspace sidebar */}
-          <CreateNotebookDialog
-            isOpen={isCreateModalOpen}
-            onClose={() => setIsCreateModalOpen(false)}
-            onCreate={(name) => createNotebook(name)}
-          />
 
           {/* Export section as PDF */}
           {activeSection && (
