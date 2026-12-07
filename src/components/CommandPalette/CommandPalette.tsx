@@ -20,9 +20,10 @@ interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
   onSettingsClick: () => void;
+  onGoToLibrary?: () => void;
 }
 
-export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSettingsClick }) => {
+export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSettingsClick, onGoToLibrary }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -51,7 +52,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
     const commands: Array<[string, () => void]> = [['Open settings', onSettingsClick]];
     if (activeNotebookId) {
       commands.push(
-        ['Return to library', () => setActiveNotebook(null)],
+        ['Return to library', () => (onGoToLibrary ? onGoToLibrary() : setActiveNotebook(null))],
         ['Toggle sidebar', () => useUiStore.getState().toggleSidebar()],
         ['Reset canvas view', () => useNotesStore.getState().resetViewport()],
       );
@@ -60,7 +61,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
       id: `command-${title}`, type: 'command', title, run,
       notebookId: '', notebookName: '', isCurrentNotebook: false, isCurrentNotebookSection: false,
     })), effectiveQuery);
-  }, [activeNotebookId, allSearchItems, commandMode, effectiveQuery, onSettingsClick, setActiveNotebook]);
+  }, [activeNotebookId, allSearchItems, commandMode, effectiveQuery, onGoToLibrary, onSettingsClick, setActiveNotebook]);
 
   // Reset state on open
   useEffect(() => {

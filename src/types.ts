@@ -21,11 +21,15 @@ export interface SectionGroup {
   collapsed?: boolean;
 }
 
+export type FolderColor = 'blue' | 'purple' | 'green' | 'pink' | 'amber';
+
 export interface WorkspaceFolder {
   id: string;
   name: string;
   parentId: string | null;
   order: number;
+  color?: FolderColor;
+  updatedAt?: number;
   favorite?: boolean;
   trashedAt?: number;
 }

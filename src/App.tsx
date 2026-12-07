@@ -1,4 +1,5 @@
 import { useRef, useEffect, useState, useCallback, type ChangeEvent } from 'react';
+import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react';
 import { useNotesStore } from './store/useNotesStore';
 import { useUiStore } from './store/useUiStore';
 import { useSettingsStore } from './store/useSettingsStore';
@@ -55,13 +56,44 @@ export default function App() {
   const setImportProgress = useUiStore((state) => state.setImportProgress);
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [createFolderId, setCreateFolderId] = useState<string | null>(null);
   const [isPdfDialogOpen, setIsPdfDialogOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [pageSettingsId, setPageSettingsId] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isLeavingWorkspace, setIsLeavingWorkspace] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reduceMotion = useReducedMotion();
+
+  const handleGoToLibrary = useCallback(() => {
+    if (!useNotesStore.getState().activeNotebookId) return;
+    if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+    setIsLeavingWorkspace(true);
+    const delay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 120 : 190;
+    leaveTimerRef.current = setTimeout(() => {
+      leaveTimerRef.current = null;
+      setActiveNotebook(null);
+      setIsLeavingWorkspace(false);
+    }, delay);
+  }, [setActiveNotebook]);
+
+  const handleGoToLibraryRef = useRef(handleGoToLibrary);
+  handleGoToLibraryRef.current = handleGoToLibrary;
+
+  useEffect(() => {
+    if (activeNotebookId && leaveTimerRef.current) {
+      clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    setIsLeavingWorkspace(false);
+  }, [activeNotebookId]);
+
+  useEffect(() => () => {
+    if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+  }, []);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -126,7 +158,7 @@ export default function App() {
           useUiStore.getState().editingId || !useNotesStore.getState().activeNotebookId) return;
       if (key === shortcuts.library) {
         e.preventDefault();
-        useNotesStore.getState().setActiveNotebook(null);
+        handleGoToLibraryRef.current();
       } else if (key === shortcuts.sidebar) {
         e.preventDefault();
         useUiStore.getState().toggleSidebar();
@@ -636,92 +668,173 @@ export default function App() {
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
         onSettingsClick={() => setIsSettingsOpen(true)}
+        onGoToLibrary={handleGoToLibrary}
       />
       {isSettingsOpen && <SettingsDialog onClose={() => setIsSettingsOpen(false)} />}
-      <CreateNotebookDialog isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)} onCreate={createNotebook} />
+      <CreateNotebookDialog
+        isOpen={isCreateModalOpen}
+        onClose={() => {
+          setIsCreateModalOpen(false);
+          setCreateFolderId(null);
+        }}
+        onCreate={(name) => createNotebook(name, createFolderId)}
+      />
       {activeNotebook && activeSection && pageSettingsId === activeSection.id && (
         <PageSettingsDialog section={activeSection}
           onChange={(settings) => useNotesStore.getState().setPageSettings(activeNotebook.id, activeSection.id, settings)}
           onClose={() => setPageSettingsId(null)} />
       )}
 
-      {/* If no notebook is active, render StartScreen */}
-      {!activeNotebookId || !activeNotebook ? (
-        <StartScreen onSettingsClick={() => setIsSettingsOpen(true)} onNewNotebookClick={() => setIsCreateModalOpen(true)} />
-      ) : (
-        <div className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`} data-sidebar-open={isSidebarOpen}
-          data-fade-canvas-controls={fadeCanvasControls}
-          style={{ ['--workspace-sidebar-width' as string]: `${sidebarWidth}px` }}>
-          {/* Titlebar drag region for macOS Overlay */}
-          <div className="fixed top-0 left-0 right-0 native-drag-strip drag-region z-50 pointer-events-none" />
-
-          {/* Hidden import input — documents and images */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.doc,.docx,.ppt,.pptx,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation"
-            multiple
-            onChange={handleImportFiles}
-            className="hidden"
-          />
-
-          {/* Sidebar */}
-          <Sidebar
-            onNewNotebookClick={() => setIsCreateModalOpen(true)}
-            onGoToStartScreen={() => setActiveNotebook(null)}
-          />
-
-          <main className="board-area @container relative h-full min-w-0 flex-1 overflow-hidden">
-            <div id="canvas-work-area" className="board-controls">
-              <FloatingToolbar
-                onGoToLibrary={() => setActiveNotebook(null)}
-                onNewNote={() => {
-                  if (!activeSection) return;
-                  const { x, y } = getCanvasCenter(activeSection.viewport);
-                  handleDoubleClickCanvas(x - 160, y - 24);
+      {/* Smooth dissociate/reassociate transition between Library and opened Notebook */}
+      <MotionConfig reducedMotion="user">
+        <div className="relative h-full w-full overflow-hidden bg-[var(--color-canvas)]">
+          <AnimatePresence initial={false} mode="sync">
+            {!activeNotebookId || !activeNotebook ? (
+              <StartScreen
+                key="library"
+                onSettingsClick={() => setIsSettingsOpen(true)}
+                onNewNotebookClick={(folderId) => {
+                  setCreateFolderId(folderId ?? null);
+                  setIsCreateModalOpen(true);
                 }}
-                onPageSettingsClick={activeSection ? () => setPageSettingsId(activeSection.id) : undefined}
-                onAddDocumentClick={handleImportClick}
-                onExportPdfClick={handleExportPdfClick}
               />
+            ) : (
+              <motion.div
+                key="workspace"
+                className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`}
+                data-sidebar-open={isSidebarOpen}
+                data-fade-canvas-controls={fadeCanvasControls}
+                style={{ ['--workspace-sidebar-width' as string]: `${sidebarWidth}px`, position: 'absolute', inset: 0 }}
+                initial={{ opacity: 0 }}
+                animate={{
+                  opacity: isLeavingWorkspace ? 0 : 1,
+                  zIndex: isLeavingWorkspace ? 10 : 20,
+                  pointerEvents: isLeavingWorkspace ? 'none' : 'auto',
+                  transition: {
+                    duration: reduceMotion ? 0.16 : isLeavingWorkspace ? 0.19 : 0.28,
+                    delay: reduceMotion ? 0 : isLeavingWorkspace ? 0.03 : 0.09,
+                    ease: [0.22, 1, 0.36, 1],
+                  },
+                }}
+                exit={{ opacity: 0, zIndex: 10, pointerEvents: 'none', transition: { duration: 0.12 } }}
+              >
+                {/* Titlebar drag region for macOS Overlay */}
+                <div className="fixed top-0 left-0 right-0 native-drag-strip drag-region z-50 pointer-events-none" />
 
-              {isImporting && importProgress && (
-                <div className="absolute bottom-8 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/10 bg-gray-900/90 px-5 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl animate-slide-up dark:bg-[#1E1E1E]/95 dark:text-gray-100">
-                  <span className="w-2 h-2 shrink-0 animate-ping rounded-full bg-white" />
-                  <span>
-                    {importProgress.done > 0
-                      ? `Importing page ${importProgress.done} of ${importProgress.total}…`
-                      : 'Importing document…'}
-                  </span>
-                </div>
-              )}
-            </div>
+                {/* Hidden import input — documents and images */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                  multiple
+                  onChange={handleImportFiles}
+                  className="hidden"
+                />
 
-            {/* Infinite Canvas */}
-            <Canvas onDoubleClickCanvas={handleDoubleClickCanvas}>
-              <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
-            </Canvas>
-          </main>
+                {/* Sidebar */}
+                <Sidebar
+                  isExiting={isLeavingWorkspace}
+                  onNewNotebookClick={() => setIsCreateModalOpen(true)}
+                  onGoToStartScreen={handleGoToLibrary}
+                />
 
-          {/* Export section as PDF */}
-          {activeSection && (
-            <PdfExportDialog
-              isOpen={isPdfDialogOpen}
-              onClose={() => setIsPdfDialogOpen(false)}
-              elements={activeSection.elements}
-              notebookName={activeNotebook.name}
-              sectionName={activeSection.name}
-              onExported={(pages) =>
-                showToast(`Exported ${pages} page${pages === 1 ? '' : 's'} to PDF`)
-              }
-            />
-          )}
+                <motion.main
+                  className="board-area @container relative h-full min-w-0 flex-1 overflow-hidden"
+                  initial={reduceMotion ? false : { opacity: 0, scale: 0.96, filter: 'blur(8px)' }}
+                  animate={
+                    isLeavingWorkspace
+                      ? reduceMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.965, filter: 'blur(7px)' }
+                      : {
+                          opacity: 1,
+                          scale: 1,
+                          filter: 'blur(0px)',
+                          transitionEnd: { filter: 'none', transform: 'none' },
+                        }
+                  }
+                  transition={
+                    isLeavingWorkspace
+                      ? { duration: reduceMotion ? 0.14 : 0.18, ease: [0.32, 0, 0.67, 0] }
+                      : reduceMotion
+                        ? { duration: 0.16 }
+                        : {
+                            scale: { type: 'spring', bounce: 0, duration: 0.46, delay: 0.11 },
+                            opacity: { duration: 0.3, delay: 0.11, ease: [0.22, 1, 0.36, 1] },
+                            filter: { duration: 0.32, delay: 0.11, ease: [0.22, 1, 0.36, 1] },
+                          }
+                  }
+                >
+                  <motion.div
+                    id="canvas-work-area"
+                    className="board-controls"
+                    initial={reduceMotion ? false : { opacity: 0, y: -8 }}
+                    animate={
+                      isLeavingWorkspace
+                        ? reduceMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, y: -6 }
+                        : { opacity: 1, y: 0, transitionEnd: { transform: 'none' } }
+                    }
+                    transition={
+                      isLeavingWorkspace
+                        ? { duration: reduceMotion ? 0.12 : 0.15, ease: [0.32, 0, 0.67, 0] }
+                        : reduceMotion
+                          ? { duration: 0.16 }
+                          : { type: 'spring', bounce: 0, duration: 0.4, delay: 0.16 }
+                    }
+                  >
+                    <FloatingToolbar
+                      onGoToLibrary={handleGoToLibrary}
+                      onNewNote={() => {
+                        if (!activeSection) return;
+                        const { x, y } = getCanvasCenter(activeSection.viewport);
+                        handleDoubleClickCanvas(x - 160, y - 24);
+                      }}
+                      onPageSettingsClick={activeSection ? () => setPageSettingsId(activeSection.id) : undefined}
+                      onAddDocumentClick={handleImportClick}
+                      onExportPdfClick={handleExportPdfClick}
+                    />
 
-          {/* Floating AI sidebar (right) — panel or minimized circular icon */}
-          {aiEnabled && <AiSidebar />}
+                    {isImporting && importProgress && (
+                      <div className="absolute bottom-8 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/10 bg-gray-900/90 px-5 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl animate-slide-up dark:bg-[#1E1E1E]/95 dark:text-gray-100">
+                        <span className="w-2 h-2 shrink-0 animate-ping rounded-full bg-white" />
+                        <span>
+                          {importProgress.done > 0
+                            ? `Importing page ${importProgress.done} of ${importProgress.total}…`
+                            : 'Importing document…'}
+                        </span>
+                      </div>
+                    )}
+                  </motion.div>
+
+                  {/* Infinite Canvas */}
+                  <Canvas onDoubleClickCanvas={handleDoubleClickCanvas}>
+                    <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
+                  </Canvas>
+                </motion.main>
+
+                {/* Export section as PDF */}
+                {activeSection && (
+                  <PdfExportDialog
+                    isOpen={isPdfDialogOpen}
+                    onClose={() => setIsPdfDialogOpen(false)}
+                    elements={activeSection.elements}
+                    notebookName={activeNotebook.name}
+                    sectionName={activeSection.name}
+                    onExported={(pages) =>
+                      showToast(`Exported ${pages} page${pages === 1 ? '' : 's'} to PDF`)
+                    }
+                  />
+                )}
+
+                {/* Floating AI sidebar (right) — panel or minimized circular icon */}
+                {aiEnabled && <AiSidebar />}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-      )}
+      </MotionConfig>
     </>
   );
 }

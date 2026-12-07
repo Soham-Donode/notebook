@@ -4,9 +4,10 @@ This document describes features currently implemented in the application.
 
 ## Notebook library
 
-- Create, open, rename, and search notebooks.
+- Create, open, rename, and search notebooks. Opening a notebook smoothly dissociates the library sidebar and list before reassociating into the opened notebook workspace (and reverses symmetrically when returning to the library), respecting reduced motion preferences.
 - The New notebook dialog has equal-width Cancel and Create notebook buttons. Text fields use a subtle focus treatment throughout the app.
-- Filter the library by Notebooks, Favorites, or Trash.
+- Filter the library by **Notebooks**, **Folders**, **Favorites**, or **Trash**.
+- Open the **Folders** tab in the library sidebar to browse a grid of color-coded folder cards (with last-updated timestamps). Click any folder card to view its grouped notebooks, use **Add notebook** inside a folder to select and add existing notebooks (or create a new one), create, rename, recolor, or delete folders (deleting a folder keeps its notebooks ungrouped), or assign notebooks via **Move to folder…** in a notebook’s options menu. Folder membership is persisted with the workspace.
 - Favorite notebooks. In Trash, restore a notebook or choose **Delete permanently** to remove its saved data.
 - Moving a notebook to Trash or permanently deleting a notebook or section opens a confirmation that highlights the affected name.
 - Notebook rows use a spacious list layout with larger titles and warm brown book covers with a darker spine and visible paper edges.
@@ -71,9 +72,9 @@ This document describes features currently implemented in the application.
 
 ## Preferences and appearance
 
-- Choose light, dark, or system appearance. Light mode uses soft paper gray and a fine grain on the canvas and library background. Dark mode uses solid graphite surfaces, cooler charcoal panels, and muted slate selections.
+- Choose light, dark, or system appearance. Light mode uses soft paper gray and a fine grain on the canvas and library background. Dark mode uses solid graphite surfaces, cooler charcoal panels, and muted slate selections, while the library dashboard displays a subtly blurred full-viewport starry background with a translucent blurred sidebar and transparent notebook list.
 - Turn the light mode texture on or off under **App Settings → Appearance → Paper grain**. It is on by default.
-- Notebook uses system typography, translucent toolbars and menus, and solid dialogs. It reduces motion or translucency when the corresponding system preference is available.
+- Notebook uses system typography, translucent toolbars and menus, crisp white dialogs in Light mode, and deep frosted obsidian dialogs in Dark mode. It reduces motion or translucency when the corresponding system preference is available.
 - Set the default canvas grid visibility, new-note font size and bold style, and configurable library/search/sidebar shortcuts.
 - App Settings shows visual previews for System, Light, and Dark appearance above the workspace, new note, keyboard shortcut, and Ask AI preferences. The settings stack on narrow windows.
 - Customize text and shape colors using toolbar presets or a custom color.

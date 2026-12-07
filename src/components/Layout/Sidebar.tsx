@@ -4,6 +4,7 @@ import {
   useRef,
   useEffect,
 } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   PanelLeft,
   ChevronDown,
@@ -39,11 +40,13 @@ const iconButton = 'flex h-8 w-7 shrink-0 items-center justify-center rounded-md
 interface SidebarProps {
   onNewNotebookClick?: () => void;
   onGoToStartScreen?: () => void;
+  isExiting?: boolean;
 }
 
-export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScreen }) => {
+export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScreen, isExiting = false }) => {
   const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const reduceMotion = useReducedMotion();
   const closeSidebarRef = useRef<HTMLButtonElement>(null);
   const wasCompactOpen = useRef(false);
 
@@ -373,7 +376,30 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
         className="workspace-sidebar app-material"
         data-open={isSidebarOpen}
       >
-        <div className="sidebar-inner">
+        <motion.div
+          className="sidebar-inner"
+          initial={reduceMotion ? false : { opacity: 0, x: -22, scale: 0.98, filter: 'blur(5px)' }}
+          animate={
+            isExiting
+              ? reduceMotion
+                ? { opacity: 0 }
+                : { opacity: 0, x: -20, scale: 0.975, filter: 'blur(5px)' }
+              : {
+                  opacity: 1,
+                  x: 0,
+                  scale: 1,
+                  filter: 'blur(0px)',
+                  transitionEnd: { filter: 'none', transform: 'none' },
+                }
+          }
+          transition={
+            isExiting
+              ? { duration: reduceMotion ? 0.14 : 0.18, ease: [0.32, 0, 0.67, 0] }
+              : reduceMotion
+                ? { duration: 0.16 }
+                : { type: 'spring', bounce: 0, duration: 0.44, delay: 0.15 }
+          }
+        >
           <div className="sidebar-header">
             <button
               type="button"
@@ -669,7 +695,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
               );
             })()}
           </div>
-        </div>
+        </motion.div>
         <SidebarResizeHandle />
       </aside>
 

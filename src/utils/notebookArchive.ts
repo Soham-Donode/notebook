@@ -417,6 +417,7 @@ export async function exportNotebookArchive(notebook: Notebook): Promise<Noteboo
   const exportedNotebook = cloneNotebook(notebook);
   delete exportedNotebook.folderName;
   delete exportedNotebook.folderPath;
+  delete exportedNotebook.folderId;
   // Imported copies get fresh dates from the importer; exports keep their history.
   exportedNotebook.updatedAt = Date.now();
 
@@ -560,6 +561,7 @@ export async function importNotebookArchive(
   };
   delete importedNotebook.folderPath;
   delete importedNotebook.trashedAt;
+  delete importedNotebook.folderId;
 
   const tauri = isTauriEnvironment();
 

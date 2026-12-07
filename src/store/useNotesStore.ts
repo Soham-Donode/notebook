@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import {
   type CanvasElement,
+  type FolderColor,
   type Notebook,
   type PageSettings,
   DEFAULT_PAGE_SETTINGS,
@@ -49,13 +50,17 @@ interface NotesState {
   redoStacks: Record<string, CanvasElement[][]>;
 
   // Actions
-  createNotebook: (name: string) => Notebook;
+  createNotebook: (name: string, folderId?: string | null) => Notebook;
   deleteNotebook: (id: string) => Promise<void>;
   restoreNotebook: (id: string) => Promise<boolean>;
   permanentlyDeleteNotebook: (id: string) => Promise<boolean>;
   setActiveNotebook: (id: string | null) => void;
   renameNotebook: (id: string, name: string) => void;
   toggleFavorite: (id: string) => void;
+  setNotebookFolder: (notebookId: string, folderId: string | null) => void;
+  createFolder: (name: string, color?: FolderColor) => WorkspaceFolder;
+  updateFolder: (folderId: string, patch: Partial<Pick<WorkspaceFolder, 'name' | 'color' | 'favorite'>>) => void;
+  deleteFolder: (folderId: string) => void;
 
   addSection: (notebookId: string, name?: string) => Section;
   renameSection: (notebookId: string, sectionId: string, name: string) => void;
@@ -127,7 +132,7 @@ export const useNotesStore = create<NotesState>()(
       undoStacks: {},
       redoStacks: {},
 
-      createNotebook: (name: string) => {
+      createNotebook: (name: string, folderId?: string | null) => {
         const notebookId = crypto.randomUUID();
         const initialSection: Section = {
           id: crypto.randomUUID(),
@@ -143,6 +148,7 @@ export const useNotesStore = create<NotesState>()(
           folderName: `${sanitizeFolderName(name)}-${notebookId}`,
           createdAt: Date.now(),
           updatedAt: Date.now(),
+          ...(folderId ? { folderId } : {}),
           sections: [initialSection],
         };
 
@@ -284,6 +290,67 @@ export const useNotesStore = create<NotesState>()(
           ? { ...notebook, favorite: !notebook.favorite }
           : notebook),
       })),
+
+      setNotebookFolder: (notebookId, folderId) => {
+        const now = Date.now();
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === notebookId ? { ...nb, folderId, updatedAt: now } : nb
+          ),
+          folders: state.folders.map((folder) =>
+            folder.id === folderId ? { ...folder, updatedAt: now } : folder
+          ),
+        }));
+        const updated = get().notebooks.find((nb) => nb.id === notebookId);
+        if (updated) {
+          saveNotebookToDisk(updated).catch(console.error);
+        }
+      },
+
+      createFolder: (name: string, color?: FolderColor) => {
+        const trimmed = name.trim() || 'Untitled folder';
+        const existing = get().folders;
+        const maxOrder = existing.reduce((max, folder) => Math.max(max, folder.order), -1);
+        const palette: FolderColor[] = ['blue', 'purple', 'green', 'pink', 'amber'];
+        const chosenColor = color ?? palette[existing.length % palette.length];
+        const folder: WorkspaceFolder = {
+          id: crypto.randomUUID(),
+          name: trimmed,
+          parentId: null,
+          order: maxOrder + 1,
+          color: chosenColor,
+          updatedAt: Date.now(),
+        };
+        set((state) => ({ folders: [...state.folders, folder] }));
+        return folder;
+      },
+
+      updateFolder: (folderId, patch) => {
+        set((state) => ({
+          folders: state.folders.map((folder) => {
+            if (folder.id !== folderId) return folder;
+            const nextName = patch.name !== undefined ? patch.name.trim() || folder.name : folder.name;
+            return {
+              ...folder,
+              ...patch,
+              name: nextName,
+              updatedAt: Date.now(),
+            };
+          }),
+        }));
+      },
+
+      deleteFolder: (folderId: string) => {
+        set((state) => ({
+          folders: state.folders.filter((folder) => folder.id !== folderId),
+          notebooks: state.notebooks.map((nb) =>
+            nb.folderId === folderId ? { ...nb, folderId: null } : nb
+          ),
+          trashedNotebooks: state.trashedNotebooks.map((nb) =>
+            nb.folderId === folderId ? { ...nb, folderId: null } : nb
+          ),
+        }));
+      },
 
       setExpandedGroup: (id, expanded) => set((state) => ({ expandedGroups: { ...state.expandedGroups, [id]: expanded } })),
       toggleSectionFavorite: (notebookId, sectionId) => set((state) => ({ notebooks: state.notebooks.map((notebook) => notebook.id === notebookId
