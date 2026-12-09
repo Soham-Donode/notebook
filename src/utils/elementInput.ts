@@ -1,0 +1,97 @@
+import type { CanvasElement } from '../types';
+import { sanitizedNoteContent } from './noteHtml';
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finite(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function positive(value: unknown, fallback: number): number {
+  return Math.max(1, finite(value, fallback));
+}
+
+function string(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+export function readCanvasElement(value: unknown): CanvasElement | null {
+  if (!isRecord(value) || typeof value.x !== 'number' || typeof value.y !== 'number' ||
+      !Number.isFinite(value.x) || !Number.isFinite(value.y)) return null;
+
+  const groupIds = Array.isArray(value.groupIds)
+    ? Array.from(
+        new Set(
+          value.groupIds.filter(
+            (gid): gid is string => typeof gid === 'string' && gid.length > 0 && gid.length <= 128
+          )
+        )
+      )
+    : [];
+  const base = {
+    id: string(value.id),
+    x: value.x,
+    y: value.y,
+    zIndex: finite(value.zIndex),
+    ...(groupIds.length > 0 ? { groupIds } : {}),
+  };
+  const dimensions = { width: positive(value.width, 320), height: positive(value.height, 240) };
+  const color = string(value.color) || undefined;
+  switch (value.type) {
+    case 'text': {
+      if (typeof value.content !== 'string') return null;
+      const template = document.createElement('template');
+      template.content.appendChild(sanitizedNoteContent(value.content));
+      return {
+        ...base, type: 'text', width: dimensions.width,
+        height: value.height == null ? null : dimensions.height,
+        content: template.innerHTML, fontSize: positive(value.fontSize, 18),
+        fontFamily: string(value.fontFamily, 'sans-serif'), color, isBold: value.isBold === true,
+        favorite: value.favorite === true, pinned: value.pinned === true,
+        tags: Array.isArray(value.tags) ? value.tags.filter((tag): tag is string => typeof tag === 'string') : undefined,
+      };
+    }
+    case 'rect':
+      return { ...base, ...dimensions, type: 'rect', radius: Math.max(0, finite(value.radius)), color,
+        strokeWidth: positive(value.strokeWidth, 2) };
+    case 'arrow': {
+      const { startX, startY, endX, endY } = value;
+      if (typeof startX !== 'number' || typeof startY !== 'number' ||
+          typeof endX !== 'number' || typeof endY !== 'number' ||
+          ![startX, startY, endX, endY].every(Number.isFinite)) return null;
+      const position = value.arrowHeadPosition;
+      return { ...base, type: 'arrow', startX, startY, endX, endY, color,
+        controlOffset: finite(value.controlOffset), strokeWidth: positive(value.strokeWidth, 2),
+        arrowHeadPosition: position === 'start' || position === 'both' ? position : 'end' };
+    }
+    case 'image':
+    case 'pdf-page': {
+      const imageKey = string(value.imageKey);
+      if (!/^(?:img|page):[\w:-]{1,200}$/.test(imageKey)) return null;
+      const image = { ...base, ...dimensions, imageKey, isLocked: value.isLocked === true };
+      const rawTextKey = string(value.textKey);
+      const textKey = /^pdftext:[\w:-]{1,200}$/.test(rawTextKey) ? rawTextKey : undefined;
+      return value.type === 'image'
+        ? { ...image, type: 'image', name: string(value.name, 'Image') }
+        : { ...image, type: 'pdf-page', pdfId: string(value.pdfId), pdfName: string(value.pdfName, 'Document'),
+            pageNumber: positive(value.pageNumber, 1), totalPages: positive(value.totalPages, 1),
+            ...(textKey ? { textKey } : {}) };
+    }
+    default:
+      return null;
+  }
+}
+
+export function parseClipboardElements(raw: string): CanvasElement[] | null {
+  if (raw.length > 8 * 1024 * 1024) return null;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data) || !data.length || data.length > 10_000) return null;
+    const elements = data.map(readCanvasElement);
+    return elements.every((element) => element !== null) ? elements : null;
+  } catch {
+    return null;
+  }
+}

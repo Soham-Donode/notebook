@@ -20,12 +20,12 @@ import {
   type Zippable,
 } from 'fflate';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, writeFile } from '@tauri-apps/plugin-fs';
-import { type CanvasElement, type Notebook, type Section, SCHEMA_VERSION } from '../types';
-import { cachePageImage, getPageBlob } from '../store/imageStore';
+import { readFile, stat, writeFile } from '@tauri-apps/plugin-fs';
+import { type CanvasElement, type Notebook, type NotebookResource, type Section, SCHEMA_VERSION } from '../types';
+import { cachePageImage, deleteCachedPageImage, getPageBlob } from '../store/imageStore';
 import { useNotesStore } from '../store/useNotesStore';
 import {
-  deleteNotebookFromDisk,
+  deleteImageFromDisk,
   findAvailableNotebookTarget,
   isTauriEnvironment,
   sanitizeFolderName,
@@ -33,17 +33,17 @@ import {
   saveImageToDisk,
   saveNotebookToDisk,
 } from '../services/storageService';
+import { isRecord, readCanvasElement } from './elementInput';
+import { parseExternalUrl } from './resourceUrl';
+import { clamp, MAX_ZOOM, MIN_ZOOM } from './canvasMath';
 
 const ARCHIVE_FORMAT = 'notebook';
 const NOTEBOOK_ENTRY = 'notebook.json';
 const MANIFEST_ENTRY = 'manifest.json';
-const KNOWN_ELEMENT_TYPES = new Set<CanvasElement['type']>([
-  'text',
-  'pdf-page',
-  'image',
-  'arrow',
-  'rect',
-]);
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_METADATA_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 10_000;
 
 interface NotebookArchiveManifest {
   format: typeof ARCHIVE_FORMAT;
@@ -79,12 +79,42 @@ function zipAsync(files: Zippable): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 function unzipAsync(data: Uint8Array): Promise<Unzipped> {
+  if (data.byteLength < 22) return Promise.reject(new Error('Incomplete archive'));
+  ensureArchiveSize(data.byteLength);
+
   return new Promise((resolve, reject) => {
-    unzip(data, (error, files) => {
+    let total = 0;
+    let count = 0;
+    let limitExceeded = false;
+    const names = new Set<string>();
+    const cancel = unzip(data, { filter: ({ name, originalSize, size, compression }) => {
+      const path = normaliseArchivePath(name);
+      const metadata = /^(?:[^/]+\/)?(?:notebook|manifest)\.json$/.test(path);
+      const image = /^(?:[^/]+\/)?images\/[\w.-]+$/.test(path);
+      if (++count > MAX_ARCHIVE_ENTRIES) limitExceeded = true;
+      if (limitExceeded || (!metadata && !image)) return false;
+      const bytes = Math.max(originalSize, size);
+      total += bytes;
+      if (names.has(path) || (compression === 0 && originalSize !== size) ||
+          bytes > (metadata ? MAX_METADATA_BYTES : MAX_IMAGE_BYTES) || total > MAX_ARCHIVE_BYTES) {
+        limitExceeded = true;
+        return false;
+      }
+      names.add(path);
+      return true;
+    } }, (error, files) => {
       if (error) reject(error);
       else resolve(files);
     });
+    if (limitExceeded) {
+      cancel();
+      reject(new Error('Archive exceeds import limits or contains duplicate entries.'));
+    }
   });
+}
+
+function ensureArchiveSize(bytes: number): void {
+  if (bytes > MAX_ARCHIVE_BYTES) throw new Error('Notebook archives are limited to 256 MB.');
 }
 
 function safeMessage(error: unknown): string {
@@ -107,6 +137,9 @@ function collectImageKeys(notebook: Notebook): string[] {
       ) {
         keys.add(element.imageKey);
       }
+      if (element.type === 'pdf-page' && typeof element.textKey === 'string' && element.textKey) {
+        keys.add(element.textKey);
+      }
     }
   }
   return [...keys];
@@ -114,10 +147,11 @@ function collectImageKeys(notebook: Notebook): string[] {
 
 function createArchiveImagePath(key: string, used: Set<string>): string {
   const stem = sanitizeKey(key);
-  let path = `images/${stem}.jpg`;
+  const ext = key.startsWith('pdftext:') ? 'json' : 'jpg';
+  let path = `images/${stem}.${ext}`;
   let suffix = 2;
   while (used.has(path)) {
-    path = `images/${stem}-${suffix}.jpg`;
+    path = `images/${stem}-${suffix}.${ext}`;
     suffix += 1;
   }
   used.add(path);
@@ -130,7 +164,7 @@ function normaliseArchivePath(path: string): string {
 
 function findEntry(files: Unzipped, path: string): Uint8Array<ArrayBuffer> | undefined {
   const wanted = normaliseArchivePath(path);
-  const exact = files[wanted];
+  const exact = Object.prototype.hasOwnProperty.call(files, wanted) ? files[wanted] : undefined;
   if (exact) return exact;
 
   // Tolerate archives that wrap everything in a single top-level folder.
@@ -155,10 +189,6 @@ function parseArchiveNotebook(files: Unzipped): Notebook {
   }
 
   return normaliseImportedNotebook(parsed);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function normaliseImportedNotebook(value: unknown): Notebook {
@@ -189,37 +219,47 @@ function normaliseImportedNotebook(value: unknown): Notebook {
           y: typeof viewport.y === 'number' && Number.isFinite(viewport.y) ? viewport.y : 0,
           zoom:
             typeof viewport.zoom === 'number' && Number.isFinite(viewport.zoom) && viewport.zoom > 0
-              ? viewport.zoom
+              ? clamp(viewport.zoom, MIN_ZOOM, MAX_ZOOM)
               : 1,
         },
         settings: settings ? {
           grid: settings.grid === 'show' || settings.grid === 'hide' ? settings.grid : 'default',
           paper: settings.paper === 'warm' || settings.paper === 'cool' ? settings.paper : 'neutral',
         } : undefined,
-        elements: Array.isArray(rawSection.elements)
-          ? rawSection.elements.filter(
-              (element): element is CanvasElement =>
-                isRecord(element) &&
-                KNOWN_ELEMENT_TYPES.has(element.type as CanvasElement['type']) &&
-                typeof element.x === 'number' &&
-                Number.isFinite(element.x) &&
-                typeof element.y === 'number' &&
-                Number.isFinite(element.y) &&
-                ((element.type !== 'pdf-page' && element.type !== 'image') ||
-                  (typeof element.imageKey === 'string' && element.imageKey.length > 0))
-            )
-          : [],
+        favorite: rawSection.favorite === true,
+        elements: Array.isArray(rawSection.elements) ? rawSection.elements.map((value) => {
+          const element = readCanvasElement(value);
+          if (!element) throw new Error('The archive contains an invalid canvas item.');
+          return element;
+        }) : [],
       };
     });
 
   if (sections.length === 0) {
     sections.push({
       id: crypto.randomUUID(),
-      name: 'Section 1',
+      name: 'New section',
       viewport: { x: 0, y: 0, zoom: 1 },
       elements: [],
     });
   }
+
+  const resources: NotebookResource[] = Array.isArray(value.resources)
+    ? value.resources.filter(isRecord).flatMap((item) => {
+        const kind = item.kind === 'embed' ? 'embed' : item.kind === 'link' ? 'link' : null;
+        const url = typeof item.url === 'string' ? parseExternalUrl(item.url)?.href : undefined;
+        if (!kind || !url) return [];
+        const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : url;
+        return [{
+          id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),
+          kind,
+          title,
+          url,
+          pinned: item.pinned === true,
+          createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+        }];
+      })
+    : [];
 
   return {
     id: typeof value.id === 'string' && value.id ? value.id : crypto.randomUUID(),
@@ -238,6 +278,7 @@ function normaliseImportedNotebook(value: unknown): Notebook {
     favorite: value.favorite === true,
     sectionGroups,
     sections,
+    ...(resources.length > 0 ? { resources } : {}),
   };
 }
 
@@ -267,7 +308,7 @@ function parseManifest(files: Unzipped): NotebookArchiveManifest | null {
     );
   }
 
-  const images: Record<string, string> = {};
+  const images: Record<string, string> = Object.create(null);
   if (isRecord(parsed.images)) {
     for (const [key, path] of Object.entries(parsed.images)) {
       if (typeof path === 'string' && path) {
@@ -302,7 +343,8 @@ function findArchiveImage(
     if (fromManifest) return fromManifest;
   }
 
-  const expected = `images/${sanitizeKey(key)}.jpg`;
+  const ext = key.startsWith('pdftext:') ? 'json' : 'jpg';
+  const expected = `images/${sanitizeKey(key)}.${ext}`;
   const direct = findEntry(files, expected);
   if (direct) return direct;
 
@@ -316,6 +358,7 @@ function findArchiveImage(
 
 function newImageKey(oldKey: string): string {
   if (oldKey.startsWith('img:')) return `img:${crypto.randomUUID()}`;
+  if (oldKey.startsWith('pdftext:')) return `pdftext:${crypto.randomUUID()}`;
   return `page:${crypto.randomUUID()}`;
 }
 
@@ -326,6 +369,7 @@ function regenerateNotebookIds(notebook: Notebook): {
   const imageKeyMap = new Map<string, string>();
   const pdfIdMap = new Map<string, string>();
   const groupIdMap = new Map<string, string>();
+  const elementGroupIdMap = new Map<string, string>();
   const sectionGroups = notebook.sectionGroups?.map((group) => {
     const id = crypto.randomUUID();
     groupIdMap.set(group.id, id);
@@ -342,6 +386,17 @@ function regenerateNotebookIds(notebook: Notebook): {
         id: crypto.randomUUID(),
       } as CanvasElement;
 
+      if (Array.isArray(next.groupIds) && next.groupIds.length > 0) {
+        next.groupIds = next.groupIds.map((gid) => {
+          let mapped = elementGroupIdMap.get(gid);
+          if (!mapped) {
+            mapped = crypto.randomUUID();
+            elementGroupIdMap.set(gid, mapped);
+          }
+          return mapped;
+        });
+      }
+
       if (next.type === 'pdf-page' || next.type === 'image') {
         if (typeof next.imageKey === 'string' && next.imageKey) {
           let mapped = imageKeyMap.get(next.imageKey);
@@ -353,6 +408,15 @@ function regenerateNotebookIds(notebook: Notebook): {
         }
 
         if (next.type === 'pdf-page') {
+          if (typeof next.textKey === 'string' && next.textKey) {
+            let mappedText = imageKeyMap.get(next.textKey);
+            if (!mappedText) {
+              mappedText = newImageKey(next.textKey);
+              imageKeyMap.set(next.textKey, mappedText);
+            }
+            next.textKey = mappedText;
+          }
+
           const oldPdfId = typeof next.pdfId === 'string' ? next.pdfId : '';
           let mappedPdfId = pdfIdMap.get(oldPdfId);
           if (!mappedPdfId) {
@@ -367,12 +431,18 @@ function regenerateNotebookIds(notebook: Notebook): {
     }),
   }));
 
+  const resources = notebook.resources?.map((item) => ({
+    ...item,
+    id: crypto.randomUUID(),
+  }));
+
   return {
     notebook: {
       ...notebook,
       id: crypto.randomUUID(),
       sectionGroups,
       sections,
+      ...(resources && resources.length > 0 ? { resources } : {}),
     },
     imageKeyMap,
   };
@@ -411,7 +481,7 @@ export async function exportNotebookArchive(notebook: Notebook): Promise<Noteboo
     if (!target) {
       return { saved: false, imageCount: 0, missingImages: 0 };
     }
-    targetPath = target.toLowerCase().endsWith('.notebook') ? target : `${target}.notebook`;
+    targetPath = target;
   }
 
   const exportedNotebook = cloneNotebook(notebook);
@@ -484,10 +554,11 @@ async function readArchiveForImport(
   }
 
   if (typeof source === 'string') {
-    return { bytes: await readFile(source) };
+    return readNativeArchive(source);
   }
 
   if (typeof File !== 'undefined' && source instanceof File) {
+    ensureArchiveSize(source.size);
     return { bytes: new Uint8Array(await source.arrayBuffer()) };
   }
 
@@ -504,7 +575,14 @@ async function readArchiveForImport(
 
   if (!selected || Array.isArray(selected)) return null;
 
-  return { bytes: await readFile(selected) };
+  return readNativeArchive(selected);
+}
+
+async function readNativeArchive(path: string): Promise<{ bytes: Uint8Array }> {
+  const info = await stat(path);
+  if (!info.isFile) throw new Error('Choose a .notebook file to import.');
+  ensureArchiveSize(info.size);
+  return { bytes: await readFile(path) };
 }
 
 /**
@@ -527,8 +605,8 @@ export async function importNotebookArchive(
   let files: Unzipped;
   try {
     files = await unzipAsync(archive.bytes);
-  } catch {
-    throw new Error('This file is not a valid .notebook archive.');
+  } catch (error) {
+    throw new Error(`Could not unpack the .notebook archive: ${safeMessage(error)}`);
   }
 
   const manifest = parseManifest(files);
@@ -548,14 +626,17 @@ export async function importNotebookArchive(
       continue;
     }
 
-    const blob = new Blob([bytes], { type: 'image/jpeg' });
+    const mime = newKey.startsWith('pdftext:') ? 'application/json' : 'image/jpeg';
+    const blob = new Blob([bytes], { type: mime });
     blobs.set(newKey, blob);
   }
 
+  const tauri = isTauriEnvironment();
+  const folder = tauri ? `${sanitizeFolderName(target.name)}-${notebook.id}` : target.folder;
   const importedNotebook: Notebook = {
     ...notebook,
     name: target.name,
-    folderName: target.folder,
+    folderName: folder,
     createdAt: notebook.createdAt || Date.now(),
     updatedAt: Date.now(),
   };
@@ -563,15 +644,15 @@ export async function importNotebookArchive(
   delete importedNotebook.trashedAt;
   delete importedNotebook.folderId;
 
-  const tauri = isTauriEnvironment();
-
+  const storedKeys: string[] = [];
   try {
     if (tauri) {
       for (const [key, blob] of blobs) {
-        const written = await saveImageToDisk(key, blob, target.folder);
+        const written = await saveImageToDisk(key, blob, folder, importedNotebook.id);
         if (!written) {
           throw new Error('Could not write the notebook images to Documents.');
         }
+        storedKeys.push(key);
         imageCount += 1;
       }
 
@@ -580,22 +661,22 @@ export async function importNotebookArchive(
         throw new Error('Could not write the notebook to Documents.');
       }
     } else {
+      for (const [key, blob] of blobs) {
+        await cachePageImage(key, blob);
+        storedKeys.push(key);
+      }
       imageCount = blobs.size;
     }
-
-    for (const [key, blob] of blobs) {
-      await cachePageImage(key, blob);
-    }
   } catch (error) {
-    if (tauri) {
-      await deleteNotebookFromDisk(importedNotebook);
-    }
+    await Promise.allSettled(storedKeys.map((key) => tauri
+      ? deleteImageFromDisk(key, folder)
+      : deleteCachedPageImage(key)));
     throw new Error(`Import failed: ${safeMessage(error)}`);
   }
 
   return {
     notebook: importedNotebook,
-    folder: tauri ? target.folder : null,
+    folder: tauri ? folder : null,
     imageCount,
     missingImages,
   };

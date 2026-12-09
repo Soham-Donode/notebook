@@ -7,6 +7,7 @@ import { PdfPageCard } from './PdfPageCard';
 import { ImageCard } from './ImageCard';
 import { ArrowCard } from './ArrowCard';
 import { RectCard } from './RectCard';
+import { GroupSelectionOverlay } from './GroupSelectionOverlay';
 
 interface CanvasElementsProps {
   onDoubleClickCanvas?: (canvasX: number, canvasY: number) => void;
@@ -72,6 +73,7 @@ const CanvasElementsInner = ({ onDoubleClickCanvas }: CanvasElementsProps) => {
         }
         return null;
       })}
+      <GroupSelectionOverlay />
     </>
   );
 };

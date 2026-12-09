@@ -6,12 +6,19 @@ import {
   useRef,
   useCallback,
 } from 'react';
-import { GripHorizontal, Lock } from 'lucide-react';
-import { PdfPageElement } from '../../types';
+import { GripHorizontal } from 'lucide-react';
+import { PdfPageElement, PdfPageTextLayer } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
-import { getPageImageUrl } from '../../store/imageStore';
+import { getPageImageUrl, getPageText } from '../../store/imageStore';
 import { ElementQuickActions } from './ElementQuickActions';
+import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import {
+  enterGroupFromElement,
+  prepareDragSelectionForElement,
+  selectElementAtScope,
+  toggleElementSelectionAtScope,
+} from '../../utils/elementActions';
 
 interface PdfPageCardProps {
   element: PdfPageElement;
@@ -20,10 +27,13 @@ interface PdfPageCardProps {
 
 const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }) => {
   const cardRef = useRef<HTMLDivElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [textLayer, setTextLayer] = useState<PdfPageTextLayer | null>(null);
 
   // Ref-based drag state — zero React re-renders during drag
   const isDraggingRef = useRef(false);
+  const didDragRef = useRef(false);
   const posRef = useRef({ x: element.x, y: element.y });
   const dragStartRef = useRef<{
     clientX: number;
@@ -55,10 +65,14 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
   // UI state
   const selectedId = useUiStore((state) => state.selectedId);
   const selectedIds = useUiStore((state) => state.selectedIds);
+  const activeGroupId = useUiStore((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
+  const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const activeTool = useUiStore((state) => state.activeTool);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
+  const isMultiSelected = selectedIds.length > 1;
+  const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
   // Sync external position updates (from undo, store changes) when NOT dragging
   useEffect(() => {
@@ -93,6 +107,23 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     };
   }, [element.imageKey]);
 
+  // Fetch optional extracted PDF text layer sidecar
+  useEffect(() => {
+    let isCancelled = false;
+    if (!element.textKey) {
+      setTextLayer(null);
+      return;
+    }
+    getPageText(element.textKey).then((layer) => {
+      if (!isCancelled) {
+        setTextLayer(layer);
+      }
+    });
+    return () => {
+      isCancelled = true;
+    };
+  }, [element.textKey]);
+
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
       const target = e.target as HTMLElement;
@@ -112,31 +143,48 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
 
       if (element.isLocked) {
         e.stopPropagation();
-        setSelectedId(element.id);
+        if (!e.shiftKey) {
+          if (e.metaKey || e.ctrlKey) {
+            const gids = getElementGroupIds(element);
+            setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+            setSelectedId(element.id);
+          } else {
+            const { selectedIds: curIds, selectedId: curId } = useUiStore.getState();
+            const alreadyPart = curIds.includes(element.id) && curIds.length > 1;
+            if (!alreadyPart && curId !== element.id) {
+              selectElementAtScope(element);
+            }
+          }
+        }
         return;
       }
 
       e.stopPropagation();
-      const { selectedIds, selectedId } = useUiStore.getState();
-      const isPartOfMultiSelect = selectedIds.includes(element.id) && selectedIds.length > 1;
+      if (e.shiftKey) return;
 
-      if (!isPartOfMultiSelect && selectedId !== element.id) {
+      let draggedIds: string[];
+      if (e.metaKey || e.ctrlKey) {
+        const gids = getElementGroupIds(element);
+        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
         setSelectedId(element.id);
+        draggedIds = [element.id];
+      } else {
+        draggedIds = prepareDragSelectionForElement(element);
       }
 
       e.currentTarget.setPointerCapture(e.pointerId);
       isDraggingRef.current = true;
+      didDragRef.current = false;
 
       const state = useNotesStore.getState();
       const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
       const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
 
-      const draggedIds = isPartOfMultiSelect ? selectedIds : [element.id];
       const startPositions: Record<string, { type: string; x: number; y: number }> = {};
 
       for (const id of draggedIds) {
         const el = activeSec?.elements.find((item) => item.id === id);
-        if (el) {
+        if (el && !('isLocked' in el && el.isLocked)) {
           startPositions[id] = { type: el.type, x: el.x, y: el.y };
         }
       }
@@ -150,7 +198,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         startPositions,
       };
     },
-    [element.id, element.isLocked, activeTool, setSelectedId]
+    [element, activeTool, setSelectedId, setActiveGroupId]
   );
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -163,6 +211,9 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
 
     const dxCanvas = (e.clientX - dragStartRef.current.clientX) / zoom;
     const dyCanvas = (e.clientY - dragStartRef.current.clientY) / zoom;
+    if (Math.abs(e.clientX - dragStartRef.current.clientX) > 3 || Math.abs(e.clientY - dragStartRef.current.clientY) > 3) {
+      didDragRef.current = true;
+    }
 
     const draggedIds = dragStartRef.current.draggedIds;
     for (const id of draggedIds) {
@@ -307,18 +358,62 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     }
   };
 
+  const hasActiveTextSelectionInCard = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.toString().length === 0) return false;
+    const layer = textLayerRef.current;
+    if (!layer) return false;
+    return (
+      (sel.anchorNode ? layer.contains(sel.anchorNode) : false) ||
+      (sel.focusNode ? layer.contains(sel.focusNode) : false)
+    );
+  };
+
   const handleCardClick = (e: React.MouseEvent) => {
     if (activeTool !== 'select') return;
     e.stopPropagation();
-    setSelectedId(element.id);
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    if (e.shiftKey) {
+      toggleElementSelectionAtScope(element);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey) {
+      const gids = getElementGroupIds(element);
+      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+      setSelectedId(element.id);
+      return;
+    }
+    if (hasActiveTextSelectionInCard()) return;
+    selectElementAtScope(element);
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (element.isLocked && activeTool === 'select') {
+    if (activeTool !== 'select') return;
+    if (isGroupedAtScope) {
+      e.stopPropagation();
+      enterGroupFromElement(element);
+      return;
+    }
+    if (element.isLocked) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.pdf-text-layer span') || hasActiveTextSelectionInCard()) {
+        e.stopPropagation();
+        return;
+      }
       e.stopPropagation();
       onDoubleClickLocked?.(e.clientX, e.clientY);
     }
   };
+
+  const canSelectText = Boolean(textLayer && element.isLocked && activeTool === 'select' && !isGroupedAtScope);
+  const containScale = textLayer
+    ? Math.min(element.width / Math.max(1, textLayer.width), element.height / Math.max(1, textLayer.height))
+    : 1;
+  const textOffsetX = textLayer ? (element.width - textLayer.width * containScale) / 2 : 0;
+  const textOffsetY = textLayer ? (element.height - textLayer.height * containScale) / 2 : 0;
 
   const ringStyle = isSelected
     ? 'ring-2 ring-black shadow-[0_16px_48px_rgba(0,0,0,0.16)]'
@@ -345,8 +440,8 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         zIndex: element.zIndex,
       }}
     >
-      {/* Floating Control Bar (ONLY shows when isSelected) */}
-      {isSelected && (
+      {/* Floating Control Bar (ONLY shows when single-selected) */}
+      {isSelected && !isMultiSelected && (
         <div
           data-control-bar="true"
           onPointerDown={(e) => e.stopPropagation()}
@@ -369,25 +464,11 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         </div>
       )}
 
-      {/* Persistent Lock Badge when page is locked */}
-      {element.isLocked && (
-        <div
-          data-lock-badge="true"
-          onClick={(e) => {
-            e.stopPropagation();
-            setSelectedId(element.id);
-          }}
-          title="Locked (click to select and unlock)"
-          className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1 px-2 py-1 rounded-lg bg-black/60 dark:bg-black/80 backdrop-blur-md text-white text-[10px] font-medium shadow-md pointer-events-auto cursor-pointer hover:bg-black/80 transition"
-        >
-          <Lock size={11} className="fill-current/20" strokeWidth={2.2} />
-          <span>Locked</span>
-        </div>
-      )}
-
       {/* Page image layer */}
       <div
-        className="w-full h-full relative bg-white rounded-2xl overflow-hidden pointer-events-auto cursor-pointer"
+        className={`w-full h-full relative bg-white rounded-2xl overflow-hidden pointer-events-auto ${
+          canSelectText ? 'cursor-text' : element.isLocked || activeTool === 'hand' ? 'cursor-default' : 'cursor-grab'
+        }`}
       >
         {imageUrl ? (
           <img
@@ -401,10 +482,43 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
             Loading page {element.pageNumber}...
           </div>
         )}
+
+        {textLayer && (
+          <div
+            ref={textLayerRef}
+            className={`pdf-text-layer ${canSelectText ? 'pointer-events-auto select-text' : 'pointer-events-none select-none'}`}
+            onPointerDown={(e) => {
+              if (!canSelectText || e.button !== 0) return;
+              e.stopPropagation();
+            }}
+            style={{
+              width: textLayer.width,
+              height: textLayer.height,
+              transform: `translate(${textOffsetX}px, ${textOffsetY}px) scale(${containScale})`,
+            }}
+          >
+            {textLayer.spans.map((span, idx) => (
+              <span
+                key={idx}
+                role="presentation"
+                style={{
+                  left: span.l,
+                  top: span.top,
+                  fontSize: span.h,
+                  fontFamily: span.ff,
+                  transform: `${span.rot ? `rotate(${span.rot}) ` : ''}${span.sx ? `scaleX(${span.sx})` : ''}`.trim() || undefined,
+                }}
+              >
+                {span.t}
+                {span.eol ? '\n' : null}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Resize Handles (Bottom-right and Bottom-left corner handles) */}
-      {isSelected && !element.isLocked && activeTool !== 'hand' && (
+      {isSelected && !isMultiSelected && !element.isLocked && activeTool !== 'hand' && (
         <>
           {/* Bottom-right corner (primary) */}
           <div
@@ -452,9 +566,11 @@ export const PdfPageCard = memo(PdfPageCardInner, (prev, next) => {
     pe.isLocked === ne.isLocked &&
     pe.zIndex === ne.zIndex &&
     pe.imageKey === ne.imageKey &&
+    pe.textKey === ne.textKey &&
     pe.pageNumber === ne.pageNumber &&
     pe.totalPages === ne.totalPages &&
     pe.pdfName === ne.pdfName &&
+    pe.groupIds === ne.groupIds &&
     prev.onDoubleClickLocked === next.onDoubleClickLocked
   );
 });

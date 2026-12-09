@@ -2,15 +2,20 @@ import { create } from 'zustand';
 import { CanvasElement, ShapeDefaults, TextDefaults, ToolMode, UiState } from '../types';
 
 interface UiStore extends UiState {
+  resourceSidebarWidth: number;
+  setResourceSidebarWidth: (width: number) => void;
   setSelectedId: (id: string | null) => void;
   setSelectedIds: (ids: string[]) => void;
   toggleSelectedId: (id: string) => void;
   clearSelection: () => void;
+  setActiveGroupId: (groupId: string | null) => void;
   setEditingId: (id: string | null) => void;
   setSidebarOpen: (isOpen: boolean) => void;
   toggleSidebar: () => void;
   setAiSidebarOpen: (isOpen: boolean) => void;
   toggleAiSidebar: () => void;
+  setResourceSidebarOpen: (isOpen: boolean) => void;
+  toggleResourceSidebar: () => void;
   setIsImporting: (isImporting: boolean) => void;
   setImportProgress: (progress: { done: number; total: number } | null) => void;
   setActiveTool: (tool: ToolMode) => void;
@@ -23,6 +28,26 @@ interface UiStore extends UiState {
 }
 
 const TEXT_DEFAULTS_STORAGE_KEY = 'notebook_text_defaults';
+const RESOURCE_SIDEBAR_WIDTH_KEY = 'notebook_resource_sidebar_width';
+export const MIN_RESOURCE_SIDEBAR_WIDTH = 320;
+export const DEFAULT_RESOURCE_SIDEBAR_WIDTH = 400;
+
+export function getMaxResourceSidebarWidth(): number {
+  if (typeof window === 'undefined') return 680;
+  return Math.max(MIN_RESOURCE_SIDEBAR_WIDTH, Math.round(window.innerWidth * 0.48));
+}
+
+function loadResourceSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(RESOURCE_SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_RESOURCE_SIDEBAR_WIDTH) {
+      return Math.min(getMaxResourceSidebarWidth(), Math.round(raw));
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return DEFAULT_RESOURCE_SIDEBAR_WIDTH;
+}
 
 const DEFAULT_TEXT_DEFAULTS: TextDefaults = {
   fontFamily: 'var(--font-ui)',
@@ -62,9 +87,11 @@ function loadTextDefaults(): TextDefaults {
 const initialState: UiState = {
   selectedId: null,
   selectedIds: [],
+  activeGroupId: null,
   editingId: null,
   isSidebarOpen: true,
   isAiSidebarOpen: false,
+  isResourceSidebarOpen: false,
   isImporting: false,
   importProgress: null,
   activeTool: 'select',
@@ -76,6 +103,16 @@ const initialState: UiState = {
 
 export const useUiStore = create<UiStore>((set) => ({
   ...initialState,
+  resourceSidebarWidth: loadResourceSidebarWidth(),
+  setResourceSidebarWidth: (width) => {
+    const clamped = Math.min(getMaxResourceSidebarWidth(), Math.max(MIN_RESOURCE_SIDEBAR_WIDTH, Math.round(width)));
+    try {
+      localStorage.setItem(RESOURCE_SIDEBAR_WIDTH_KEY, String(clamped));
+    } catch {
+      // Ignore storage errors.
+    }
+    set({ resourceSidebarWidth: clamped });
+  },
   setSelectedId: (id) =>
     set({
       selectedId: id,
@@ -102,11 +139,36 @@ export const useUiStore = create<UiStore>((set) => ({
       selectedId: null,
       selectedIds: [],
     }),
+  setActiveGroupId: (activeGroupId) => set({ activeGroupId }),
   setEditingId: (id) => set({ editingId: id }),
   setSidebarOpen: (isOpen) => set({ isSidebarOpen: isOpen }),
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
-  setAiSidebarOpen: (isOpen) => set({ isAiSidebarOpen: isOpen }),
-  toggleAiSidebar: () => set((state) => ({ isAiSidebarOpen: !state.isAiSidebarOpen })),
+  setAiSidebarOpen: (isOpen) =>
+    set((state) => ({
+      isAiSidebarOpen: isOpen,
+      isResourceSidebarOpen: isOpen ? false : state.isResourceSidebarOpen,
+    })),
+  toggleAiSidebar: () =>
+    set((state) => {
+      const next = !state.isAiSidebarOpen;
+      return {
+        isAiSidebarOpen: next,
+        isResourceSidebarOpen: next ? false : state.isResourceSidebarOpen,
+      };
+    }),
+  setResourceSidebarOpen: (isOpen) =>
+    set((state) => ({
+      isResourceSidebarOpen: isOpen,
+      isAiSidebarOpen: isOpen ? false : state.isAiSidebarOpen,
+    })),
+  toggleResourceSidebar: () =>
+    set((state) => {
+      const next = !state.isResourceSidebarOpen;
+      return {
+        isResourceSidebarOpen: next,
+        isAiSidebarOpen: next ? false : state.isAiSidebarOpen,
+      };
+    }),
   setIsImporting: (isImporting) => set({ isImporting }),
   setImportProgress: (importProgress) => set({ importProgress }),
   setActiveTool: (activeTool) => set({ activeTool }),

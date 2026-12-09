@@ -6,18 +6,24 @@ import {
   useRef,
   useState,
 } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { writeText as writeNativeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   ClipboardPaste,
   Copy,
   CopyPlus,
   CornerUpRight,
   CornerDownRight,
+  FolderOpen,
+  Group,
   Lock,
+  LogOut,
   Pencil,
   RotateCcw,
   Scissors,
   Sparkles,
   Trash2,
+  Ungroup,
   Unlock,
   MousePointer2,
   Star,
@@ -30,10 +36,21 @@ import {
   bringElementsToFront,
   copyElements,
   duplicateElements,
+  enterGroupFromElement,
   getSelectedElements,
+  groupSelection,
   removeElements,
   sendElementsToBack,
+  ungroupSelection,
 } from '../../utils/elementActions';
+import {
+  canGroupSelection,
+  canUngroupSelection,
+  getElementGroupIds,
+  getGroupMemberElements,
+  getParentGroupId,
+  getSelectedGroupId,
+} from '../../utils/canvasGrouping';
 import { hasClipboardContent, pasteFromClipboard } from '../../utils/clipboard';
 
 interface CanvasContextMenuProps {
@@ -106,6 +123,14 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
   const [systemHasClipboard, setSystemHasClipboard] = useState(true);
   const hasClipboard = appHasClipboard || systemHasClipboard;
 
+  const [selectedPdfText] = useState(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return '';
+    const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+    if (!anchor?.closest('.pdf-text-layer')) return '';
+    return sel.toString();
+  });
+
   // Ask the OS clipboard whether Paste should be enabled. If we can't read
   // it, keep the item enabled rather than falsely greying it out.
   useEffect(() => {
@@ -117,12 +142,18 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
       cancelled = true;
     };
   }, []);
-  const activeElementCount = useNotesStore((state) => {
+  const activeSectionElements = useNotesStore((state) => {
     const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
     const sec = nb?.sections.find((s) => s.id === state.activeSectionId);
-    return sec?.elements.length ?? 0;
+    return sec?.elements ?? [];
   });
+  const activeElementCount = activeSectionElements.length;
+  const activeGroupId = useUiStore((state) => state.activeGroupId);
   const selection = element ? getSelectedElements(element) : [];
+  const selectionIds = selection.map((item) => item.id);
+  const canGroup = canGroupSelection(activeSectionElements, selectionIds, activeGroupId);
+  const canUngroup = canUngroupSelection(activeSectionElements, selectionIds, activeGroupId);
+  const selectedGroupId = getSelectedGroupId(activeSectionElements, selectionIds, null);
 
   // Keep the menu inside the window.
   useLayoutEffect(() => {
@@ -175,9 +206,31 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     removeElements(selection);
   };
 
-  const handleLockToggle = () => {
-    if (!element || (element.type !== 'image' && element.type !== 'pdf-page')) return;
-    useNotesStore.getState().updateElement(element.id, { isLocked: !element.isLocked }, true);
+  const lockableSelection = selection.filter(
+    (item): item is Extract<CanvasElement, { type: 'image' | 'pdf-page' }> =>
+      item.type === 'image' || item.type === 'pdf-page'
+  );
+  const lockedCount = lockableSelection.filter((item) => item.isLocked).length;
+  const unlockedCount = lockableSelection.length - lockedCount;
+
+  const setSelectionLocked = (isLocked: boolean) => {
+    if (lockableSelection.length === 0) return;
+    useNotesStore.getState().setElementsLocked(
+      lockableSelection.map((item) => item.id),
+      isLocked
+    );
+  };
+
+  const copySelectedPdfText = () => {
+    if (!selectedPdfText) return;
+    if (isTauri()) {
+      void writeNativeText(selectedPdfText).catch(() => {
+        void navigator.clipboard?.writeText(selectedPdfText).catch(() => {});
+      });
+    } else {
+      void navigator.clipboard?.writeText(selectedPdfText).catch(() => {});
+    }
+    window.dispatchEvent(new CustomEvent('notebook-toast', { detail: 'Copied selected text' }));
   };
 
   const handleSelectAll = () => {
@@ -190,8 +243,22 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
 
   const handleEdit = () => {
     if (!element || element.type !== 'text') return;
+    const gids = getElementGroupIds(element);
+    if (gids.length > 0) {
+      useUiStore.getState().setActiveGroupId(gids[gids.length - 1]);
+    }
     useUiStore.getState().setSelectedId(element.id);
     useUiStore.getState().setEditingId(element.id);
+  };
+
+  const handleExitGroup = () => {
+    if (!activeGroupId) return;
+    const parent = getParentGroupId(activeSectionElements, activeGroupId);
+    const members = getGroupMemberElements(activeSectionElements, activeGroupId);
+    useUiStore.getState().setActiveGroupId(parent);
+    if (members.length > 0) {
+      useUiStore.getState().setSelectedIds(members.map((m) => m.id));
+    }
   };
 
   const toggleNoteFlag = (flag: 'favorite' | 'pinned') => {
@@ -213,6 +280,12 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     >
       {element ? (
         <>
+          {selectedPdfText && (
+            <>
+              <MenuItem icon={<Copy size={14} />} label="Copy selected text" shortcut="⌘C" onClick={run(copySelectedPdfText)} />
+              <Separator />
+            </>
+          )}
           {onAskSelection && (
             <>
               <MenuItem icon={<Sparkles size={14} />} label="Ask" shortcut="⌥A" onClick={run(onAskSelection)} />
@@ -249,6 +322,44 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             onClick={run(() => duplicateElements(selection))}
           />
 
+          {(canGroup || canUngroup || selectedGroupId || activeGroupId) && (
+            <>
+              <Separator />
+              {canGroup && (
+                <MenuItem
+                  icon={<Group size={14} />}
+                  label="Group"
+                  shortcut="⌘G"
+                  onClick={run(() => groupSelection(selection))}
+                />
+              )}
+              {canUngroup && (
+                <MenuItem
+                  icon={<Ungroup size={14} />}
+                  label="Ungroup"
+                  shortcut="⇧⌘G"
+                  onClick={run(() => ungroupSelection(selection))}
+                />
+              )}
+              {selectedGroupId && selectedGroupId !== activeGroupId && (
+                <MenuItem
+                  icon={<FolderOpen size={14} />}
+                  label="Enter group"
+                  shortcut="↵"
+                  onClick={run(() => enterGroupFromElement(element))}
+                />
+              )}
+              {activeGroupId && (
+                <MenuItem
+                  icon={<LogOut size={14} />}
+                  label="Exit group"
+                  shortcut="Esc"
+                  onClick={run(handleExitGroup)}
+                />
+              )}
+            </>
+          )}
+
           <Separator />
 
           <MenuItem
@@ -262,14 +373,23 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             onClick={run(() => sendElementsToBack(selection))}
           />
 
-          {(element.type === 'image' || element.type === 'pdf-page') && (
+          {lockableSelection.length > 0 && (
             <>
               <Separator />
-              <MenuItem
-                icon={element.isLocked ? <Lock size={14} /> : <Unlock size={14} />}
-                label={element.isLocked ? 'Unlock' : 'Lock'}
-                onClick={run(handleLockToggle)}
-              />
+              {unlockedCount > 0 && (
+                <MenuItem
+                  icon={<Lock size={14} />}
+                  label={lockableSelection.length > 1 ? `Lock ${lockableSelection.length} items` : 'Lock'}
+                  onClick={run(() => setSelectionLocked(true))}
+                />
+              )}
+              {lockedCount > 0 && (
+                <MenuItem
+                  icon={<Unlock size={14} />}
+                  label={lockableSelection.length > 1 ? `Unlock ${lockableSelection.length} items` : 'Unlock'}
+                  onClick={run(() => setSelectionLocked(false))}
+                />
+              )}
             </>
           )}
 

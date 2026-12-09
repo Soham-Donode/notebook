@@ -54,12 +54,15 @@ async function describeError(res: Response): Promise<string> {
   if (res.status === 503) {
     return 'The model is overloaded right now. Try again shortly.';
   }
-  return detail ? `${detail} (HTTP ${res.status})` : `Request failed with HTTP ${res.status}.`;
+  return `Request failed with HTTP ${res.status}.`;
 }
 
 /** Lists chat-capable model IDs (e.g. "gemini-2.0-flash"), best first. */
 export async function listGeminiModels(apiKey: string): Promise<string[]> {
-  const res = await fetch(`${BASE_URL}/models?key=${encodeURIComponent(apiKey)}&pageSize=1000`);
+  const res = await fetch(`${BASE_URL}/models?pageSize=1000`, {
+    headers: { 'x-goog-api-key': apiKey },
+    redirect: 'error',
+  });
   if (!res.ok) throw new Error(await describeError(res));
 
   const data = (await res.json()) as {
@@ -89,7 +92,7 @@ function modelScore(name: string): number {
 export async function streamGemini(options: StreamGeminiOptions): Promise<string> {
   const { apiKey, model, systemPrompt, turns, signal, onDelta } = options;
 
-  const url = `${BASE_URL}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+  const url = `${BASE_URL}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
   const body = {
     contents: turns.map((turn) => ({
       role: turn.role,
@@ -105,9 +108,10 @@ export async function streamGemini(options: StreamGeminiOptions): Promise<string
 
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify(body),
     signal,
+    redirect: 'error',
   });
   if (!res.ok) throw new Error(await describeError(res));
   if (!res.body) throw new Error('The model did not return a readable response stream.');
@@ -129,46 +133,48 @@ export async function streamGemini(options: StreamGeminiOptions): Promise<string
     lastFlush = now;
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  const readLine = (line: string) => {
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
 
-    let newlineIndex = buffer.indexOf('\n');
-    while (newlineIndex >= 0) {
-      const line = buffer.slice(0, newlineIndex).trim();
-      buffer = buffer.slice(newlineIndex + 1);
-      newlineIndex = buffer.indexOf('\n');
-
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-
-      let parsed: {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        error?: { code?: number; message?: string };
-      };
-      try {
-        parsed = JSON.parse(payload);
-      } catch {
-        continue; // Incomplete/ignorable SSE chunk.
-      }
-
-      if (parsed.error) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(parsed.error.message || 'The Gemini API returned an error.');
-      }
-
-      const parts = parsed.candidates?.[0]?.content?.parts;
-      if (Array.isArray(parts)) {
-        for (const part of parts) {
-          if (typeof part.text === 'string') pending += part.text;
-        }
-      }
-      flush();
+    let parsed: {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      error?: object;
+    };
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return;
     }
+    if (parsed?.error) throw new Error('The Gemini API returned an error.');
+    const parts = parsed?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      for (const part of parts) {
+        if (typeof part?.text === 'string') pending += part.text;
+      }
+    }
+    flush();
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) readLine(line.trim());
+      if (buffer.length > 2 * 1024 * 1024) throw new Error('The model response exceeded the streaming limit.');
+      if (done) {
+        readLine(buffer.trim());
+        break;
+      }
+    }
+    flush(true);
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
-  flush(true);
 
   if (!full.trim()) {
     throw new Error('The model returned an empty response — try rephrasing or recapture a clearer region.');
@@ -194,5 +200,9 @@ export async function loadImageBase64(imageKey: string, blob: Blob): Promise<str
   });
 
   base64Cache.set(imageKey, base64);
+  if (base64Cache.size > 4) {
+    const oldest = base64Cache.keys().next();
+    if (!oldest.done) base64Cache.delete(oldest.value);
+  }
   return base64;
 }

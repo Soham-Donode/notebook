@@ -2,6 +2,7 @@ import { type FC, useState } from 'react';
 import { KeyRound, Loader2, Sparkles } from 'lucide-react';
 import { useAiStore } from '../../store/aiStore';
 import { listGeminiModels } from '../../utils/aiClient';
+import { openExternalResourceUrl } from '../../utils/resourceUrl';
 
 const AI_STUDIO_URL = 'https://aistudio.google.com/apikey';
 
@@ -22,15 +23,6 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState(settings.model);
 
-  const handleOpenAiStudio = async () => {
-    try {
-      const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(AI_STUDIO_URL);
-    } catch {
-      window.open(AI_STUDIO_URL, '_blank', 'noopener');
-    }
-  };
-
   const handleContinue = async () => {
     const key = keyInput.trim();
     if (!key || isValidating) return;
@@ -42,7 +34,7 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
         throw new Error('This key has no text models available.');
       }
       setModels(list);
-      setModel(list[0]);
+      setModel(list.includes(settings.model) ? settings.model : list[0]);
       setPhase('model');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not verify the key.');
@@ -66,8 +58,7 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
           {settings.apiKey ? 'AI settings' : 'Connect Gemini'}
         </h2>
         <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed max-w-[240px]">
-          Paste a free API key from Google AI Studio. It stays on this Mac — the app shares your
-          captures with Google only when you send a question.
+          Enter a Google AI Studio key for this session. Notebook sends captures to Google when you ask a question.
         </p>
       </div>
 
@@ -103,7 +94,7 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
 
           <button
             type="button"
-            onClick={() => void handleOpenAiStudio()}
+            onClick={() => void openExternalResourceUrl(AI_STUDIO_URL)}
             className="text-[11px] text-gray-500 dark:text-gray-400 underline underline-offset-2 hover:text-gray-700 dark:hover:text-gray-300 cursor-pointer transition"
           >
             Get a free key at aistudio.google.com ↗
@@ -145,7 +136,7 @@ export const AiSettings: FC<AiSettingsProps> = ({ onDone }) => {
             className="h-9 mt-1 rounded-xl bg-gray-900 dark:bg-white text-white dark:text-black text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition hover:opacity-90 active:scale-[0.98]"
           >
             <Sparkles size={14} />
-            <span>Save &amp; start</span>
+            <span>Start session</span>
           </button>
 
           <button

@@ -1,10 +1,34 @@
-import { putPageImage } from '../store/imageStore';
+import { unzip } from 'fflate';
 import { PdfPageElement, Viewport } from '../types';
 import { getPageRasterScale, normalizePageSize } from './pageSizing';
 
 const PAGE_GAP = 40;
 const START_OFFSET_Y = 60;
 const JPEG_QUALITY = 0.85;
+const MAX_OFFICE_EXPANDED_BYTES = 256 * 1024 * 1024;
+
+/** Check the ZIP directory before handing Office content to a DOM renderer. */
+async function readOfficePackage(file: File): Promise<ArrayBuffer> {
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength < 22) throw new Error('The Office file is incomplete.');
+  await new Promise<void>((resolve, reject) => {
+    let total = 0;
+    let entries = 0;
+    unzip(new Uint8Array(bytes), {
+      filter: ({ originalSize, size }) => {
+        total += Math.max(originalSize, size);
+        entries++;
+        return false;
+      },
+    }, (error) => {
+      if (error) reject(error);
+      else if (total > MAX_OFFICE_EXPANDED_BYTES || entries > 10_000) {
+        reject(new Error('The unpacked Office file exceeds the import limit.'));
+      } else resolve();
+    });
+  });
+  return bytes;
+}
 
 interface ImportGeometry {
   viewport: Viewport;
@@ -32,11 +56,16 @@ async function waitForPageAssets(node: HTMLElement) {
             resolve();
             return;
           }
-          const done = () => resolve();
-          img.addEventListener('load', done, { once: true });
-          img.addEventListener('error', done, { once: true });
+          const done = () => {
+            clearTimeout(timeout);
+            img.removeEventListener('load', done);
+            img.removeEventListener('error', done);
+            resolve();
+          };
+          img.addEventListener('load', done);
+          img.addEventListener('error', done);
           // Never block an import indefinitely on a broken asset.
-          window.setTimeout(done, 3000);
+          const timeout = window.setTimeout(done, 3000);
         })
     )
   );
@@ -77,12 +106,14 @@ async function pagesToElements(
   pages: RenderedPage[],
   fileName: string,
   geometry: ImportGeometry,
+  savePage: (key: string, blob: Blob) => Promise<void>,
   onProgress?: (done: number, total: number) => void
 ): Promise<PdfPageElement[]> {
   const totalPages = pages.length;
   if (totalPages === 0) {
     throw new Error('No pages found in this document');
   }
+  if (totalPages > 1000) throw new Error('Document imports are limited to 1,000 pages.');
 
   const screenCenterX = geometry.containerRect.width / 2;
   const screenCenterY = geometry.containerRect.height / 2;
@@ -104,7 +135,7 @@ async function pagesToElements(
     const blob = await rasterizePage(node, naturalWidth, naturalHeight);
 
     const imageKey = `page:${documentId}:${pageNumber}`;
-    await putPageImage(imageKey, blob);
+    await savePage(imageKey, blob);
 
     elements.push({
       id: crypto.randomUUID(),
@@ -118,7 +149,7 @@ async function pagesToElements(
       width,
       height,
       imageKey,
-      isLocked: false,
+      isLocked: true,
       zIndex: pageNumber,
     });
 
@@ -133,8 +164,10 @@ export async function processDocxFile(
   file: File,
   viewport: Viewport,
   containerRect: { width: number; height: number },
+  savePage: (key: string, blob: Blob) => Promise<void>,
   onProgress?: (done: number, total: number) => void
 ): Promise<PdfPageElement[]> {
+  const bytes = await readOfficePackage(file);
   const host = document.createElement('div');
   host.style.cssText =
     'position: fixed; left: -10000px; top: 0; width: 900px; background: #ffffff; z-index: -1;';
@@ -142,7 +175,7 @@ export async function processDocxFile(
 
   try {
     const { renderAsync } = await import('docx-preview');
-    await renderAsync(file, host, host, {
+    await renderAsync(bytes, host, host, {
       className: 'docx',
       inWrapper: true,
       ignoreWidth: false,
@@ -154,6 +187,7 @@ export async function processDocxFile(
       renderFootnotes: true,
       renderEndnotes: true,
       useBase64URL: true,
+      renderAltChunks: false,
     });
 
     const sections = Array.from(host.querySelectorAll<HTMLElement>('section.docx'));
@@ -166,7 +200,7 @@ export async function processDocxFile(
       };
     });
 
-    return await pagesToElements(pages, file.name, { viewport, containerRect }, onProgress);
+    return await pagesToElements(pages, file.name, { viewport, containerRect }, savePage, onProgress);
   } finally {
     host.remove();
   }
@@ -177,8 +211,10 @@ export async function processPptxFile(
   file: File,
   viewport: Viewport,
   containerRect: { width: number; height: number },
+  savePage: (key: string, blob: Blob) => Promise<void>,
   onProgress?: (done: number, total: number) => void
 ): Promise<PdfPageElement[]> {
+  const buffer = await readOfficePackage(file);
   const host = document.createElement('div');
   host.style.cssText =
     'position: fixed; left: -10000px; top: 0; background: #ffffff; z-index: -1;';
@@ -197,7 +233,6 @@ export async function processPptxFile(
       mode: 'list',
     });
 
-    const buffer = await file.arrayBuffer();
     await previewer.preview(buffer);
 
     const slideNodes = Array.from(
@@ -213,7 +248,7 @@ export async function processPptxFile(
       };
     });
 
-    return await pagesToElements(pages, file.name, { viewport, containerRect }, onProgress);
+    return await pagesToElements(pages, file.name, { viewport, containerRect }, savePage, onProgress);
   } finally {
     try {
       previewer?.destroy();

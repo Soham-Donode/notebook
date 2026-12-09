@@ -9,6 +9,10 @@ function noteText(note: TextElement): string {
   const template = document.createElement('template');
   template.innerHTML = note.content.replace(/<(?:br\b[^>]*|\/(?:p|div|li|h[1-6]|tr|td|pre|blockquote))>/gi, '$& ');
   template.content.querySelectorAll('script, style').forEach((node) => node.remove());
+  template.content.querySelectorAll('[data-latex]').forEach((node) => {
+    const latex = node.getAttribute('data-latex');
+    if (latex) node.textContent = ` ${latex} `;
+  });
   const text = (template.content.textContent ?? '').replace(/\s+/g, ' ').trim();
   textCache.set(note, text);
   return text;

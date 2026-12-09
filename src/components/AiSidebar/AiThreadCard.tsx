@@ -8,6 +8,7 @@ import { Trash2 } from 'lucide-react';
 import type { AiThread, AiMessage } from '../../types';
 import { getPageImageUrl } from '../../store/imageStore';
 import { useAiStore } from '../../store/aiStore';
+import { openExternalResourceUrl, parseExternalUrl } from '../../utils/resourceUrl';
 
 function formatThreadDate(ts: number): string {
   const date = new Date(ts);
@@ -78,6 +79,15 @@ function MessageBubble({ message }: { message: AiMessage }) {
           <Markdown
             remarkPlugins={[remarkGfm, remarkMath]}
             rehypePlugins={[[rehypeKatex, { errorColor: 'currentColor' }]]}
+            components={{
+              img: ({ alt }) => alt ? <span>{alt}</span> : null,
+              a: ({ href, children }) => href && parseExternalUrl(href)
+                ? <a href={href} onClick={(event) => {
+                    event.preventDefault();
+                    void openExternalResourceUrl(href);
+                  }}>{children}</a>
+                : <span>{children}</span>,
+            }}
           >
             {message.text}
           </Markdown>

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AiMessage, AiSettings, AiThread, AiTone } from '../types';
-import { deletePageImage, getPageBlob, putAiImage } from './imageStore';
+import { deleteCachedPageImage, getPageBlob, putAiImage } from './imageStore';
 import { loadImageBase64, streamGemini, type GeminiTurn } from '../utils/aiClient';
 import { useSettingsStore } from './useSettingsStore';
 import { useUiStore } from './useUiStore';
@@ -61,6 +61,12 @@ interface AiStore {
   removeThread: (threadId: string) => void;
 }
 
+interface SavedAiState {
+  settings: Pick<AiSettings, 'model' | 'tone'>;
+  threads: AiThread[];
+  activeThreadId: string | null;
+}
+
 export const useAiStore = create<AiStore>()(
   persist(
     (set, get) => ({
@@ -77,7 +83,7 @@ export const useAiStore = create<AiStore>()(
         const imageKey = `ai:${newId()}`;
         await putAiImage(imageKey, blob);
         if (!useSettingsStore.getState().aiEnabled) {
-          void deletePageImage(imageKey).catch(console.warn);
+          void deleteCachedPageImage(imageKey).catch(console.warn);
           throw new Error('Ask AI is disabled');
         }
 
@@ -220,7 +226,7 @@ export const useAiStore = create<AiStore>()(
           activeThreadId: state.activeThreadId === threadId ? null : state.activeThreadId,
         }));
         if (thread) {
-          deletePageImage(thread.imageKey).catch((err) =>
+          deleteCachedPageImage(thread.imageKey).catch((err) =>
             console.warn('[AiStore] Failed to delete screenshot blob:', err)
           );
         }
@@ -228,10 +234,30 @@ export const useAiStore = create<AiStore>()(
     }),
     {
       name: 'notebook-ai-v1',
-      version: 1,
-      partialize: (s) => ({
+      version: 2,
+      migrate: (value): SavedAiState => {
+        const saved = value as Partial<SavedAiState> | undefined;
+        return {
+          settings: { model: saved?.settings?.model ?? DEFAULT_SETTINGS.model, tone: saved?.settings?.tone },
+          threads: saved?.threads ?? [],
+          activeThreadId: saved?.activeThreadId ?? null,
+        };
+      },
+      merge: (value, current) => {
+        const saved = value as Partial<SavedAiState> | undefined;
+        return {
+          ...current,
+          threads: saved?.threads ?? current.threads,
+          activeThreadId: saved?.activeThreadId ?? current.activeThreadId,
+          settings: {
+            ...current.settings,
+            model: saved?.settings?.model ?? current.settings.model,
+            tone: saved?.settings?.tone ?? current.settings.tone,
+          },
+        };
+      },
+      partialize: (s): SavedAiState => ({
         settings: {
-          apiKey: s.settings.apiKey,
           model: s.settings.model,
           tone: s.settings.tone ?? 'friendly',
         },

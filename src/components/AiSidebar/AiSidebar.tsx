@@ -97,7 +97,7 @@ export const AiSidebar: FC = () => {
           type="button"
           onClick={() => setAiSidebarOpen(true)}
           title="Ask AI" aria-label="Ask AI"
-          className="board-ai-launcher app-material app-control fixed bottom-5 right-5 z-40 flex size-10 items-center justify-center rounded-full text-[var(--ui-muted)] no-drag"
+          className="board-ai-launcher app-material app-control fixed bottom-5 right-[calc(1.25rem+var(--board-resource-offset,0px))] z-40 flex size-10 items-center justify-center rounded-full text-[var(--ui-muted)] no-drag"
         >
           <GraduationCap size={18} />
         </button>

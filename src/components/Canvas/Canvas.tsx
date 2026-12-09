@@ -22,8 +22,21 @@ import {
 } from '../../utils/canvasMath';
 import { captureCanvasRegion } from '../../utils/captureRegion';
 import { getElementsBBox, sendCanvasRegionToAI } from '../../utils/aiActions';
-import { Viewport, ArrowElement, CanvasElement, RectElement } from '../../types';
-import { rememberCopiedPlainText } from '../../utils/elementActions';
+import { Viewport, ArrowElement, RectElement } from '../../types';
+import {
+  duplicateElements,
+  groupSelection,
+  rememberCopiedPlainText,
+  selectElementAtScope,
+  ungroupSelection,
+} from '../../utils/elementActions';
+import {
+  expandSelectionWithGroups,
+  getGroupMemberElements,
+  getParentGroupId,
+  getSelectedGroupId,
+  isElementInGroup,
+} from '../../utils/canvasGrouping';
 import { resolveShapeColor, withAlpha } from '../../utils/color';
 import { WorldLayer } from './WorldLayer';
 import { CanvasContextMenu } from './CanvasContextMenu';
@@ -51,7 +64,6 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   });
 
   const addElement = useNotesStore((state) => state.addElement);
-  const addElements = useNotesStore((state) => state.addElements);
   const setViewport = useNotesStore((state) => state.setViewport);
   const resetViewport = useNotesStore((state) => state.resetViewport);
   const zoomIn = useNotesStore((state) => state.zoomIn);
@@ -68,6 +80,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setSelectedIds = useUiStore((state) => state.setSelectedIds);
   const clearSelection = useUiStore((state) => state.clearSelection);
+  const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const setEditingId = useUiStore((state) => state.setEditingId);
   const setActiveTool = useUiStore((state) => state.setActiveTool);
   const shapeColorDefault = useUiStore((state) => state.shapeDefaults.color);
@@ -116,6 +129,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const marqueeBoxRef = useRef(marqueeBox);
   marqueeBoxRef.current = marqueeBox;
   const isMarqueeDraggingRef = useRef(false);
+  const marqueeShiftRef = useRef(false);
+  const marqueeBaseIdsRef = useRef<string[]>([]);
   const justFinishedMarqueeRef = useRef(false);
 
   // Custom right-click context menu
@@ -475,6 +490,16 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
       if (isInput || editingId) return;
 
+      const domSelection = window.getSelection();
+      if (
+        domSelection &&
+        !domSelection.isCollapsed &&
+        domSelection.toString().length > 0 &&
+        containerRef.current?.contains(domSelection.anchorNode)
+      ) {
+        return;
+      }
+
       const state = useNotesStore.getState();
       const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
       const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
@@ -496,9 +521,9 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
       let plainText: string;
       if (elementsToCopy.length === 1 && elementsToCopy[0].type === 'text') {
-        const temp = document.createElement('div');
+        const temp = document.createElement('template');
         temp.innerHTML = elementsToCopy[0].content;
-        plainText = temp.textContent || temp.innerText || '';
+        plainText = temp.content.textContent || '';
       } else {
         plainText = `[Notebook Elements (${elementsToCopy.length} items)]`;
       }
@@ -611,18 +636,33 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         resetViewport();
       } else if (
         (e.metaKey || e.ctrlKey) &&
+        e.code === 'KeyG' &&
+        !isInput &&
+        !editingId
+      ) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          ungroupSelection();
+        } else {
+          groupSelection();
+        }
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
         (e.code === 'KeyA' || e.key === 'a' || e.key === 'A') &&
         !isInput &&
         !editingId
       ) {
-        // Cmd+A / Ctrl+A: Select all canvas elements in the active section
+        // Cmd+A / Ctrl+A: Select all canvas elements in active group scope (or section)
         e.preventDefault();
         const state = useNotesStore.getState();
         const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
         const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-        const allElements = currentSec?.elements || [];
-        if (allElements.length > 0) {
-          setSelectedIds(allElements.map((el) => el.id));
+        const currentGroupId = useUiStore.getState().activeGroupId;
+        const scopedElements = (currentSec?.elements || []).filter(
+          (el) => !currentGroupId || isElementInGroup(el, currentGroupId)
+        );
+        if (scopedElements.length > 0) {
+          setSelectedIds(scopedElements.map((el) => el.id));
         }
       } else if (
         (e.metaKey || e.ctrlKey) &&
@@ -645,51 +685,39 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         ]);
         const elementsToDuplicate = currentSec.elements.filter((el) => selectedSet.has(el.id));
         if (elementsToDuplicate.length === 0) return;
-
-        const maxZ = currentSec.elements.reduce((m, el) => Math.max(m, el.zIndex), 100);
-        const offset = 32;
-
-        const duplicatedElements: CanvasElement[] = elementsToDuplicate.map((el, idx) => {
-          const newId = crypto.randomUUID();
-          const newZ = maxZ + 1 + idx;
-
-          if (el.type === 'arrow') {
-            return {
-              ...el,
-              id: newId,
-              startX: el.startX + offset,
-              startY: el.startY + offset,
-              endX: el.endX + offset,
-              endY: el.endY + offset,
-              x: el.x + offset,
-              y: el.y + offset,
-              zIndex: newZ,
-            };
+        duplicateElements(elementsToDuplicate);
+      } else if (
+        e.key === 'Enter' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isInput &&
+        !editingId
+      ) {
+        const state = useNotesStore.getState();
+        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
+        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+        const ui = useUiStore.getState();
+        const groupId = currentSec
+          ? getSelectedGroupId(currentSec.elements, ui.selectedIds, ui.selectedId)
+          : null;
+        if (groupId && currentSec) {
+          e.preventDefault();
+          setActiveGroupId(groupId);
+          const members = getGroupMemberElements(currentSec.elements, groupId);
+          if (members.length > 0) {
+            const firstUnit = expandSelectionWithGroups(
+              currentSec.elements,
+              [members[0].id],
+              groupId
+            );
+            if (firstUnit.length === 1) setSelectedId(firstUnit[0]);
+            else setSelectedIds(firstUnit);
           }
-
-          return {
-            ...el,
-            id: newId,
-            x: el.x + offset,
-            y: el.y + offset,
-            zIndex: newZ,
-          };
-        });
-
-        addElements(duplicatedElements);
-        if (duplicatedElements.length === 1) {
-          setSelectedId(duplicatedElements[0].id);
-        } else {
-          setSelectedIds(duplicatedElements.map((item) => item.id));
         }
-
-        window.dispatchEvent(
-          new CustomEvent('notebook-toast', {
-            detail: `Duplicated ${duplicatedElements.length} item${duplicatedElements.length > 1 ? 's' : ''}`,
-          })
-        );
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        const currentGroupId = useUiStore.getState().activeGroupId;
         if (aiCaptureDraftRef.current) {
           aiCaptureDraftRef.current = null;
           setAiCaptureDraft(null);
@@ -709,6 +737,20 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           setEditingId(null);
         } else if (selectedId || selectedIds.length > 0) {
           clearSelection();
+        } else if (currentGroupId) {
+          const state = useNotesStore.getState();
+          const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
+          const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+          const parentGroup = currentSec
+            ? getParentGroupId(currentSec.elements, currentGroupId)
+            : null;
+          setActiveGroupId(parentGroup);
+          if (currentSec) {
+            const members = getGroupMemberElements(currentSec.elements, currentGroupId);
+            if (members.length > 0) {
+              setSelectedIds(members.map((el) => el.id));
+            }
+          }
         }
       } else if (
         (e.key === 'Backspace' || e.key === 'Delete') &&
@@ -761,6 +803,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     setSelectedId,
     setSelectedIds,
     clearSelection,
+    setActiveGroupId,
     deleteElements,
     resetViewport,
     zoomIn,
@@ -881,6 +924,11 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
 
         isMarqueeDraggingRef.current = true;
+        marqueeShiftRef.current = e.shiftKey;
+        const ui = useUiStore.getState();
+        marqueeBaseIdsRef.current = e.shiftKey
+          ? Array.from(new Set([...(ui.selectedId ? [ui.selectedId] : []), ...ui.selectedIds]))
+          : [];
         const initialBox = {
           startX: coords.x,
           startY: coords.y,
@@ -1006,7 +1054,16 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
             }
           }
 
-          setSelectedIds(matchedIds);
+          const currentGroupId = useUiStore.getState().activeGroupId;
+          const expandedIds = expandSelectionWithGroups(
+            activeSection.elements,
+            matchedIds,
+            currentGroupId
+          );
+          const nextIds = marqueeShiftRef.current
+            ? Array.from(new Set([...marqueeBaseIdsRef.current, ...expandedIds]))
+            : expandedIds;
+          setSelectedIds(nextIds);
         }
         return;
       }
@@ -1172,6 +1229,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     if (activeTool === 'arrow' || activeTool === 'rect' || activeTool === 'ai-capture') return;
     if (e.target === containerRef.current || (e.target as HTMLElement).id === 'canvas-world-layer') {
       clearSelection();
+      setActiveGroupId(null);
       setEditingId(null);
     }
   };
@@ -1211,14 +1269,15 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     if (element) {
       const ui = useUiStore.getState();
       if (ui.selectedId !== element.id && !ui.selectedIds.includes(element.id)) {
-        ui.setSelectedId(element.id);
+        selectElementAtScope(element);
       }
     } else if (
       target === container ||
       target.id === 'canvas-world-layer'
     ) {
-      // Empty canvas: clear any current selection.
+      // Empty canvas: clear any current selection and group scope.
       useUiStore.getState().clearSelection();
+      useUiStore.getState().setActiveGroupId(null);
       useUiStore.getState().setEditingId(null);
     }
 

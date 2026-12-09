@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 export interface Notebook {
   id: string;
@@ -13,6 +13,16 @@ export interface Notebook {
   order?: number;
   sections: Section[];
   sectionGroups?: SectionGroup[];
+  resources?: NotebookResource[];
+}
+
+export interface NotebookResource {
+  id: string;
+  kind: 'link' | 'embed';
+  title: string;
+  url: string;
+  pinned?: boolean;
+  createdAt: number;
 }
 
 export interface SectionGroup {
@@ -70,6 +80,8 @@ export interface BaseElement {
   x: number;          // canvas-space, NOT screen-space
   y: number;
   zIndex: number;
+  /** Group hierarchy from outermost to innermost group ID. */
+  groupIds?: string[];
 }
 
 export interface TextElement extends BaseElement {
@@ -86,6 +98,23 @@ export interface TextElement extends BaseElement {
   tags?: string[];
 }
 
+export interface PdfTextSpan {
+  t: string;
+  l: string;
+  top: string;
+  h: string;
+  ff: string;
+  sx?: string;
+  rot?: string;
+  eol?: boolean;
+}
+
+export interface PdfPageTextLayer {
+  width: number;
+  height: number;
+  spans: PdfTextSpan[];
+}
+
 export interface PdfPageElement extends BaseElement {
   type: 'pdf-page';
   pdfId: string;           // groups pages from one import
@@ -95,6 +124,7 @@ export interface PdfPageElement extends BaseElement {
   width: number;           // canvas-space CSS px at zoom 1
   height: number;
   imageKey: string;        // IndexedDB key — NOT a data URL. See §7.
+  textKey?: string;        // IndexedDB/disk sidecar JSON key (`pdftext:<pdfId>:<n>`)
   isLocked: boolean;
 }
 
@@ -148,7 +178,7 @@ export interface ShapeDefaults {
 /** Answer-tone presets for the "Ask AI" sidebar. */
 export type AiTone = 'formal' | 'friendly' | 'genz' | 'hinglish';
 
-/** Connection settings for the right-hand "Ask AI" sidebar (persisted to its own localStorage key). */
+/** Connection settings for Ask AI. The API key is held in memory for the session. */
 export interface AiSettings {
   apiKey: string;
   model: string;
@@ -178,9 +208,12 @@ export interface AiThread {
 export interface UiState {
   selectedId: string | null;
   selectedIds: string[];
+  /** Group ID currently entered for sub-selection/editing, or null for root canvas. */
+  activeGroupId: string | null;
   editingId: string | null;
   isSidebarOpen: boolean;
   isAiSidebarOpen: boolean;
+  isResourceSidebarOpen: boolean;
   isImporting: boolean;
   importProgress: { done: number; total: number } | null;
   activeTool: ToolMode;

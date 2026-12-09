@@ -5,6 +5,13 @@ import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { ElementQuickActions } from './ElementQuickActions';
+import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import {
+  enterGroupFromElement,
+  prepareDragSelectionForElement,
+  selectElementAtScope,
+  toggleElementSelectionAtScope,
+} from '../../utils/elementActions';
 
 interface ArrowCardProps {
   element: ArrowElement;
@@ -13,7 +20,9 @@ interface ArrowCardProps {
 const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
   const selectedId = useUiStore((state) => state.selectedId);
   const selectedIds = useUiStore((state) => state.selectedIds);
+  const activeGroupId = useUiStore((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
+  const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const activeTool = useUiStore((state) => state.activeTool);
 
   const theme = useThemeStore((state) => state.theme);
@@ -23,12 +32,15 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
   const moveElements = useNotesStore((state) => state.moveElements);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
+  const isMultiSelected = selectedIds.length > 1;
   // The floating action bar ("dialog box") should ONLY appear when this arrow is directly and individually selected,
   // NOT when selected via marquee/drag selection or part of a multi-selection.
-  const isDirectlySelected = selectedId === element.id && selectedIds.length <= 1;
+  const isDirectlySelected = isSelected && !isMultiSelected;
+  const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
   // Drag interaction refs for handles
   const isDraggingHandleRef = useRef<'start' | 'end' | 'control' | 'body' | null>(null);
+  const didDragRef = useRef(false);
   const dragStartRef = useRef<{
     clientX: number;
     clientY: number;
@@ -132,29 +144,39 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       if (activeTool !== 'select') return;
       e.stopPropagation();
 
-      const { selectedIds, selectedId } = useUiStore.getState();
-      const isPartOfMultiSelect = handleType === 'body' && selectedIds.includes(element.id) && selectedIds.length > 1;
+      if (handleType === 'body' && e.shiftKey) return;
 
-      if (!isPartOfMultiSelect && selectedId !== element.id) {
+      let draggedIds: string[] | undefined;
+      if (handleType === 'body') {
+        if (e.metaKey || e.ctrlKey) {
+          const gids = getElementGroupIds(element);
+          setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+          setSelectedId(element.id);
+        } else {
+          const resolved = prepareDragSelectionForElement(element);
+          if (resolved.length > 1) {
+            draggedIds = resolved;
+          }
+        }
+      } else if (useUiStore.getState().selectedId !== element.id) {
         setSelectedId(element.id);
       }
 
       if (e.button !== 0) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       isDraggingHandleRef.current = handleType;
+      didDragRef.current = false;
 
-      let draggedIds: string[] | undefined;
       let startPositions: Record<string, { type: string; x: number; y: number }> | undefined;
 
-      if (isPartOfMultiSelect) {
-        draggedIds = selectedIds;
+      if (draggedIds && draggedIds.length > 1) {
         startPositions = {};
         const state = useNotesStore.getState();
         const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
         const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
         for (const id of draggedIds) {
           const el = currentSec?.elements.find((item) => item.id === id);
-          if (el) {
+          if (el && !('isLocked' in el && el.isLocked)) {
             startPositions[id] = { type: el.type, x: el.x, y: el.y };
           }
         }
@@ -172,7 +194,39 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         startPositions,
       };
     },
-    [activeTool, element.id, element.startX, element.startY, element.endX, element.endY, h, setSelectedId]
+    [activeTool, element, h, setSelectedId, setActiveGroupId]
+  );
+
+  const handleBodyClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (activeTool !== 'select') return;
+      e.stopPropagation();
+      if (didDragRef.current) {
+        didDragRef.current = false;
+        return;
+      }
+      if (e.shiftKey) {
+        toggleElementSelectionAtScope(element);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey) {
+        const gids = getElementGroupIds(element);
+        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+        setSelectedId(element.id);
+        return;
+      }
+      selectElementAtScope(element);
+    },
+    [activeTool, element, setActiveGroupId, setSelectedId]
+  );
+
+  const handleBodyDoubleClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (activeTool !== 'select' || !isGroupedAtScope) return;
+      e.stopPropagation();
+      enterGroupFromElement(element);
+    },
+    [activeTool, element, isGroupedAtScope]
   );
 
   const handlePointerMove = useCallback(
@@ -187,6 +241,9 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
       const dCanvasX = (e.clientX - dragStartRef.current.clientX) / zoom;
       const dCanvasY = (e.clientY - dragStartRef.current.clientY) / zoom;
+      if (Math.abs(e.clientX - dragStartRef.current.clientX) > 3 || Math.abs(e.clientY - dragStartRef.current.clientY) > 3) {
+        didDragRef.current = true;
+      }
 
       const handle = isDraggingHandleRef.current;
 
@@ -315,12 +372,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
           strokeWidth={32}
           strokeLinecap="round"
           style={{ pointerEvents: 'stroke', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
-          onClick={(e) => {
-            if (activeTool === 'select') {
-              e.stopPropagation();
-              setSelectedId(element.id);
-            }
-          }}
+          onClick={handleBodyClick}
+          onDoubleClick={handleBodyDoubleClick}
           onPointerDown={(e) => handlePointerDown(e, 'body')}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -335,12 +388,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
           strokeWidth={strokeWidth}
           strokeLinecap="round"
           style={{ pointerEvents: 'stroke', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
-          onClick={(e) => {
-            if (activeTool === 'select') {
-              e.stopPropagation();
-              setSelectedId(element.id);
-            }
-          }}
+          onClick={handleBodyClick}
+          onDoubleClick={handleBodyDoubleClick}
           onPointerDown={(e) => handlePointerDown(e, 'body')}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -353,12 +402,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
             points={`${startTipX},${startTipY} ${startLeftX},${startLeftY} ${startRightX},${startRightY}`}
             fill={color}
             style={{ pointerEvents: 'all', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
-            onClick={(e) => {
-              if (activeTool === 'select') {
-                e.stopPropagation();
-                setSelectedId(element.id);
-              }
-            }}
+            onClick={handleBodyClick}
+            onDoubleClick={handleBodyDoubleClick}
             onPointerDown={(e) => handlePointerDown(e, 'body')}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -372,12 +417,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
             points={`${endTipX},${endTipY} ${endLeftX},${endLeftY} ${endRightX},${endRightY}`}
             fill={color}
             style={{ pointerEvents: 'all', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
-            onClick={(e) => {
-              if (activeTool === 'select') {
-                e.stopPropagation();
-                setSelectedId(element.id);
-              }
-            }}
+            onClick={handleBodyClick}
+            onDoubleClick={handleBodyDoubleClick}
             onPointerDown={(e) => handlePointerDown(e, 'body')}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -386,8 +427,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         )}
       </svg>
 
-      {/* Interactive Selection Handles & Controls (visible when selected) */}
-      {isSelected && (
+      {/* Interactive Selection Handles & Controls (visible when directly selected) */}
+      {isDirectlySelected && (
         <div style={{ pointerEvents: 'auto' }}>
           {/* Start Point Handle (Resizes / repositions arrow start) */}
           <div
@@ -495,6 +536,7 @@ export const ArrowCard = memo(ArrowCardInner, (prev, next) => {
     pe.color === ne.color &&
     pe.strokeWidth === ne.strokeWidth &&
     pe.arrowHeadPosition === ne.arrowHeadPosition &&
-    pe.zIndex === ne.zIndex
+    pe.zIndex === ne.zIndex &&
+    pe.groupIds === ne.groupIds
   );
 });

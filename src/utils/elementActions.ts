@@ -1,6 +1,15 @@
 import { CanvasElement, Section } from '../types';
 import { useNotesStore } from '../store/useNotesStore';
 import { useUiStore } from '../store/useUiStore';
+import {
+  canGroupSelection,
+  canUngroupSelection,
+  getGroupAncestorChain,
+  getGroupMemberElements,
+  getSelectableGroupId,
+  remapClonedGroupIds,
+  resolveClickSelection,
+} from './canvasGrouping';
 
 const DUPLICATE_OFFSET = 32;
 const PASTE_GAP = 24;
@@ -81,9 +90,11 @@ function cloneWithOffset(
   elements: CanvasElement[],
   dx: number,
   dy: number,
-  startZ: number
+  startZ: number,
+  cloneOptions?: { preserveAncestorPrefix?: string[]; stripOrphanGroups?: boolean }
 ): CanvasElement[] {
-  return elements.map((el, index) => {
+  const remapped = remapClonedGroupIds(elements, cloneOptions);
+  return remapped.map((el, index) => {
     const zIndex = startZ + index;
 
     if (el.type === 'arrow') {
@@ -129,9 +140,9 @@ function showToast(message: string) {
 
 function getPlainText(elements: CanvasElement[]): string {
   if (elements.length === 1 && elements[0].type === 'text') {
-    const temp = document.createElement('div');
+    const temp = document.createElement('template');
     temp.innerHTML = elements[0].content;
-    return temp.textContent || temp.innerText || '';
+    return temp.content.textContent || '';
   }
   return `[Notebook Elements (${elements.length} items)]`;
 }
@@ -281,7 +292,9 @@ function insertElements(
   const section = getActiveSection();
   if (!section) return [];
 
-  const pasted = cloneWithOffset(elements, dx, dy, getMaxZIndex(section) + 1);
+  const pasted = cloneWithOffset(elements, dx, dy, getMaxZIndex(section) + 1, {
+    stripOrphanGroups: true,
+  });
   useNotesStore.getState().addElements(pasted);
   selectElements(pasted);
   useUiStore.getState().incrementPasteCount();
@@ -296,17 +309,178 @@ export function duplicateElements(elements: CanvasElement[]): CanvasElement[] {
   const section = getActiveSection();
   if (!section) return [];
 
+  const { activeGroupId } = useUiStore.getState();
+  const preserveAncestorPrefix = activeGroupId
+    ? getGroupAncestorChain(section.elements, activeGroupId)
+    : [];
+
   const duplicated = cloneWithOffset(
     elements,
     DUPLICATE_OFFSET,
     DUPLICATE_OFFSET,
-    getMaxZIndex(section) + 1
+    getMaxZIndex(section) + 1,
+    { preserveAncestorPrefix, stripOrphanGroups: !activeGroupId }
   );
 
   useNotesStore.getState().addElements(duplicated);
   selectElements(duplicated);
   showToast(`Duplicated ${duplicated.length} item${duplicated.length > 1 ? 's' : ''}`);
   return duplicated;
+}
+
+/**
+ * Selects the element (or its group at the current `activeGroupId` scope),
+ * stepping up `activeGroupId` if the target sits outside it.
+ * Returns the resolved list of selected IDs.
+ */
+export function selectElementAtScope(element: CanvasElement): string[] {
+  const section = getActiveSection();
+  const ui = useUiStore.getState();
+  if (!section) {
+    ui.setSelectedId(element.id);
+    return [element.id];
+  }
+
+  const { ids, nextActiveGroupId } = resolveClickSelection(
+    section.elements,
+    element,
+    ui.activeGroupId
+  );
+  if (nextActiveGroupId !== ui.activeGroupId) {
+    ui.setActiveGroupId(nextActiveGroupId);
+  }
+  if (ids.length === 1) {
+    ui.setSelectedId(ids[0]);
+  } else {
+    ui.setSelectedIds(ids);
+  }
+  return ids;
+}
+
+/**
+ * Toggles an element (or its selectable group unit at the current scope) in multi-selection.
+ */
+export function toggleElementSelectionAtScope(element: CanvasElement): void {
+  const section = getActiveSection();
+  const ui = useUiStore.getState();
+  if (!section) {
+    ui.toggleSelectedId(element.id);
+    return;
+  }
+
+  const { ids: unitIds, nextActiveGroupId } = resolveClickSelection(
+    section.elements,
+    element,
+    ui.activeGroupId
+  );
+  if (nextActiveGroupId !== ui.activeGroupId) {
+    ui.setActiveGroupId(nextActiveGroupId);
+  }
+
+  const currentSet = new Set<string>([
+    ...(ui.selectedId ? [ui.selectedId] : []),
+    ...ui.selectedIds,
+  ]);
+  const allPresent = unitIds.every((id) => currentSet.has(id));
+  if (allPresent) {
+    for (const id of unitIds) currentSet.delete(id);
+  } else {
+    for (const id of unitIds) currentSet.add(id);
+  }
+
+  const nextIds = Array.from(currentSet);
+  if (nextIds.length === 0) {
+    ui.clearSelection();
+  } else if (nextIds.length === 1) {
+    ui.setSelectedId(nextIds[0]);
+  } else {
+    ui.setSelectedIds(nextIds);
+  }
+}
+
+/**
+ * Resolves the IDs that should drag when pointer-down happens on `element`.
+ * If `element` is already in a multi-selection, drags the whole multi-selection;
+ * otherwise selects `element`'s group unit (if grouped at current scope) and drags it.
+ */
+export function prepareDragSelectionForElement(element: CanvasElement): string[] {
+  const ui = useUiStore.getState();
+  const currentSet = new Set<string>([
+    ...(ui.selectedId ? [ui.selectedId] : []),
+    ...ui.selectedIds,
+  ]);
+
+  if (currentSet.has(element.id) && currentSet.size > 1) {
+    return Array.from(currentSet);
+  }
+
+  return selectElementAtScope(element);
+}
+
+/** Groups the current selection (or explicit elements) and keeps the new group selected. */
+export function groupSelection(elements?: CanvasElement[]): string | null {
+  const section = getActiveSection();
+  if (!section) return null;
+
+  const ui = useUiStore.getState();
+  const targetElements = elements ?? getSelectedElements();
+  const ids = targetElements.map((el) => el.id);
+  if (!canGroupSelection(section.elements, ids, ui.activeGroupId)) return null;
+
+  const newGroupId = useNotesStore.getState().groupElements(ids, ui.activeGroupId);
+  if (!newGroupId) return null;
+
+  const updatedSection = getActiveSection();
+  const members = updatedSection
+    ? getGroupMemberElements(updatedSection.elements, newGroupId)
+    : targetElements;
+  selectElements(members);
+  showToast(`Grouped ${members.length} items`);
+  return newGroupId;
+}
+
+/** Ungroups the selected grouped items at the current scope while preserving selection. */
+export function ungroupSelection(elements?: CanvasElement[]): boolean {
+  const section = getActiveSection();
+  if (!section) return false;
+
+  const ui = useUiStore.getState();
+  const targetElements = elements ?? getSelectedElements();
+  const ids = targetElements.map((el) => el.id);
+  if (!canUngroupSelection(section.elements, ids, ui.activeGroupId)) return false;
+
+  const ungrouped = useNotesStore.getState().ungroupElements(ids, ui.activeGroupId);
+  if (ungrouped.length === 0) return false;
+
+  if (ui.activeGroupId && ungrouped.includes(ui.activeGroupId)) {
+    const parent = getGroupAncestorChain(section.elements, ui.activeGroupId);
+    ui.setActiveGroupId(parent.length >= 2 ? parent[parent.length - 2] : null);
+  }
+
+  selectElements(targetElements);
+  showToast('Ungrouped');
+  return true;
+}
+
+/** Enters one level deeper into a grouped element (or enters `activeGroupId` for a selected group). */
+export function enterGroupFromElement(element: CanvasElement): 'entered' | 'leaf' {
+  const section = getActiveSection();
+  const ui = useUiStore.getState();
+  if (!section) return 'leaf';
+
+  const subGroup = getSelectableGroupId(element, ui.activeGroupId);
+  if (!subGroup) return 'leaf';
+
+  ui.setActiveGroupId(subGroup);
+  // Check if element has an even deeper subgroup inside `subGroup`; if so select that subgroup, else select the element itself!
+  const deeperGroup = getSelectableGroupId(element, subGroup);
+  if (deeperGroup) {
+    const members = getGroupMemberElements(section.elements, deeperGroup);
+    selectElements(members);
+    return 'entered';
+  }
+  ui.setSelectedId(element.id);
+  return 'leaf';
 }
 
 /** Delete elements and clear the selection. */

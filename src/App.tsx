@@ -1,10 +1,11 @@
 import { useRef, useEffect, useState, useCallback, type ChangeEvent } from 'react';
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react';
-import { useNotesStore } from './store/useNotesStore';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { flushNotebookStorage, useNotesStore } from './store/useNotesStore';
 import { useUiStore } from './store/useUiStore';
 import { useSettingsStore } from './store/useSettingsStore';
-import { collectGarbage, putPageImage } from './store/imageStore';
-import { initDocumentsStorage, isTauriEnvironment, saveNotebooksToDisk } from './services/storageService';
+import { collectGarbage, deleteCachedPageImage, putPageImage, putPageText } from './store/imageStore';
+import { deleteImageFromDisk, getNotebookFolderName, isTauriEnvironment } from './services/storageService';
 import { StartScreen } from './components/Screens/StartScreen';
 import { CreateNotebookDialog } from './components/Screens/CreateNotebookDialog';
 import { PdfExportDialog } from './components/Screens/PdfExportDialog';
@@ -16,12 +17,53 @@ import { FloatingToolbar } from './components/Layout/FloatingToolbar';
 import { CanvasElements } from './components/Canvas/CanvasElements';
 import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/documentProcessor';
 import { insertElementsAt, isCopiedPlainText } from './utils/elementActions';
-import { CanvasElement, ImageElement, TextElement } from './types';
+import { CanvasElement, ImageElement, PdfPageTextLayer, TextElement } from './types';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
+import { ResourceSidebar } from './components/ResourceSidebar/ResourceSidebar';
 import { useAiStore } from './store/aiStore';
 import { getCanvasCenter, getCanvasWorkArea } from './utils/canvasMath';
-import { plainTextToHtml } from './utils/plainText';
+import { clipboardTextToNoteHtml } from './utils/markdownNote';
+import { parseClipboardElements } from './utils/elementInput';
+import { remapClonedGroupIds } from './utils/canvasGrouping';
+
+let startup: Promise<boolean> | undefined;
+
+function initializeNotebookStorage(): Promise<boolean> {
+  startup ??= (async () => {
+    if (!(await useNotesStore.getState().hydrateFromDisk())) return false;
+    // Another browser tab can have assets staged in IndexedDB before its
+    // localStorage backup is committed. Only collect on desktop startup.
+    if (!isTauriEnvironment()) return true;
+
+    const { notebooks, trashedNotebooks } = useNotesStore.getState();
+    const liveKeys = new Set<string>();
+    for (const notebook of [...notebooks, ...trashedNotebooks]) {
+      for (const section of notebook.sections) {
+        for (const element of section.elements) {
+          if ((element.type === 'pdf-page' || element.type === 'image') && element.imageKey) {
+            liveKeys.add(element.imageKey);
+          }
+          if (element.type === 'pdf-page' && element.textKey) {
+            liveKeys.add(element.textKey);
+          }
+        }
+      }
+    }
+    for (const thread of useAiStore.getState().threads) {
+      if (thread.imageKey) liveKeys.add(thread.imageKey);
+    }
+    await collectGarbage(liveKeys).catch(console.error);
+    return true;
+  })().catch((error) => {
+    console.error('Error initializing notebook storage:', error);
+    return false;
+  }).then((ready) => {
+    if (!ready) startup = undefined;
+    return ready;
+  });
+  return startup;
+}
 
 export default function App() {
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
@@ -50,6 +92,8 @@ export default function App() {
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setSelectedIds = useUiStore((state) => state.setSelectedIds);
   const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
+  const isResourceSidebarOpen = useUiStore((state) => state.isResourceSidebarOpen);
+  const resourceSidebarWidth = useUiStore((state) => state.resourceSidebarWidth);
   const isImporting = useUiStore((state) => state.isImporting);
   const importProgress = useUiStore((state) => state.importProgress);
   const setIsImporting = useUiStore((state) => state.setIsImporting);
@@ -62,6 +106,8 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [pageSettingsId, setPageSettingsId] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [storageRecoveryMessage, setStorageRecoveryMessage] = useState<string | null>(null);
+  const [choosingNotebookFolder, setChoosingNotebookFolder] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLeavingWorkspace, setIsLeavingWorkspace] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -190,64 +236,63 @@ export default function App() {
     return () => document.removeEventListener('contextmenu', handleContextMenu);
   }, []);
 
-  // Initialize permanent ~/Documents/Notebook filesystem storage and hydrate notebooks
   useEffect(() => {
-    initDocumentsStorage()
-      .then(async () => {
-        const hydrated = await useNotesStore.getState().hydrateFromDisk();
-        if (!hydrated) {
-          setStorageStatus('error');
-          return;
-        }
-        const state = useNotesStore.getState();
-        const nbs = state.notebooks;
-        if (nbs && nbs.length > 0) {
-          // Guarantee the app opens directly with the last active or recent notebook, never the home screen
-          if (!state.activeNotebookId || !nbs.some((n) => n.id === state.activeNotebookId)) {
-            const lastSavedId = localStorage.getItem('notebook_last_opened_notebook');
-            const found = nbs.find((n) => n.id === lastSavedId);
-            const target = found || [...nbs].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))[0];
-            if (target) {
-              state.setActiveNotebook(target.id);
-            }
-          }
-
-        }
-        const liveKeys = new Set<string>();
-        for (const nb of [...nbs, ...state.trashedNotebooks]) {
-            for (const sec of nb.sections) {
-              for (const el of sec.elements) {
-                if ((el.type === 'pdf-page' || el.type === 'image') && el.imageKey) {
-                  liveKeys.add(el.imageKey);
-                }
-              }
-            }
-        }
-        // AI-capture screenshots referenced by AI threads stay alive too.
-        for (const thread of useAiStore.getState().threads) {
-          if (thread.imageKey) liveKeys.add(thread.imageKey);
-        }
-        collectGarbage(liveKeys).catch(console.error);
-        setStorageStatus('ready');
-      })
-      .catch((err) => {
-        console.error('Error initializing Documents storage:', err);
-        setStorageStatus('error');
-      });
+    let cancelled = false;
+    initializeNotebookStorage().then((ready) => {
+      if (!cancelled) setStorageStatus(ready ? 'ready' : 'error');
+    });
+    return () => { cancelled = true; };
   }, []);
 
-  // Ensure any in-progress note editing and state is safely flushed to disk on quit/unload
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      const { editingId, setEditingId } = useUiStore.getState();
-      if (editingId) {
-        setEditingId(null);
+  const retryNotebookStorage = async () => {
+    setStorageRecoveryMessage(null);
+    setStorageStatus('loading');
+    const ready = await initializeNotebookStorage();
+    setStorageStatus(ready ? 'ready' : 'error');
+    return ready;
+  };
+
+  const chooseNotebookFolder = async () => {
+    setChoosingNotebookFolder(true);
+    setStorageRecoveryMessage(null);
+    try {
+      const { requestNotebookFolder } = await import('./services/requestNotebookFolder');
+      const result = await requestNotebookFolder();
+      if (result === 'wrong-folder') {
+        setStorageRecoveryMessage('Select the Notebook folder inside Documents.');
+      } else if (result === 'selected' && !(await retryNotebookStorage())) {
+        setStorageRecoveryMessage('Notebook still can’t read its storage. Check Documents access for the app that launched Notebook, then retry.');
       }
-      saveNotebooksToDisk(useNotesStore.getState().notebooks).catch(console.error);
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, []);
+    } catch (error) {
+      console.error('Could not request notebook folder access:', error);
+      setStorageRecoveryMessage('Could not open the folder picker. Check Documents access, then retry.');
+    } finally {
+      setChoosingNotebookFolder(false);
+    }
+  };
+
+  // Tauri waits for the close handler before destroying the window.
+  useEffect(() => {
+    if (!isTauriEnvironment() || storageStatus !== 'ready') return;
+    let closing = false;
+    const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+      if (closing) {
+        event.preventDefault();
+        return;
+      }
+      closing = true;
+      try {
+        if (!(await flushNotebookStorage())) event.preventDefault();
+      } catch (error) {
+        event.preventDefault();
+        console.error('Could not save before closing:', error);
+      } finally {
+        closing = false;
+      }
+    });
+    unlisten.catch(console.error);
+    return () => { void unlisten.then((stop) => stop()).catch(console.error); };
+  }, [storageStatus]);
 
   // Double click empty canvas creates new TextElement at canvas position (§8.1, §9.1)
   const handleDoubleClickCanvas = (canvasX: number, canvasY: number) => {
@@ -285,21 +330,20 @@ export default function App() {
   /** Stores an image in IndexedDB and builds a canvas element centred on (x, y). */
   const buildImageElement = async (
     file: File,
-    options: { x: number; y: number; index?: number; maxWidth?: number }
+    options: { x: number; y: number; notebookId: string; index?: number; maxWidth?: number }
   ): Promise<ImageElement> => {
     const { x, y, index = 0, maxWidth = 480 } = options;
 
     const imageKey = `img:${crypto.randomUUID()}`;
-    await putPageImage(imageKey, file);
 
     // Measure natural dimensions
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
-    img.src = objectUrl;
     try {
       await new Promise<void>((resolve, reject) => {
         img.onload = () => resolve();
         img.onerror = () => reject(new Error(`Could not decode ${file.name}`));
+        img.src = objectUrl;
       });
     } finally {
       URL.revokeObjectURL(objectUrl);
@@ -308,7 +352,8 @@ export default function App() {
     const naturalWidth = img.naturalWidth || 400;
     const naturalHeight = img.naturalHeight || 300;
     const baseWidth = Math.min(maxWidth, naturalWidth);
-    const baseHeight = Math.round(baseWidth * (naturalHeight / naturalWidth));
+    const baseHeight = Math.max(1, Math.round(baseWidth * (naturalHeight / naturalWidth)));
+    await putPageImage(imageKey, file, options.notebookId);
 
     // Stagger multiple files slightly
     const offset = index * 24;
@@ -322,21 +367,29 @@ export default function App() {
       width: baseWidth,
       height: baseHeight,
       imageKey,
-      isLocked: false,
+      isLocked: true,
       zIndex: 100 + index,
     };
   };
 
+  const discardAttachments = async (keys: string[], folder: string) => {
+    await Promise.allSettled(keys.flatMap((key) => [
+      deleteCachedPageImage(key),
+      deleteImageFromDisk(key, folder),
+    ]));
+  };
+
   // Places one or more image files at the centre of the visible canvas
   const addImagesToCanvas = async (files: File[]) => {
-    if (!activeSection || files.length === 0) return;
+    if (!activeNotebook || !activeSection || files.length === 0) return;
+    const target = { notebookId: activeNotebook.id, sectionId: activeSection.id };
 
     const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
     const elements: ImageElement[] = [];
     for (let i = 0; i < files.length; i++) {
       try {
-        elements.push(await buildImageElement(files[i], { x: canvasCenterX, y: canvasCenterY, index: i }));
+        elements.push(await buildImageElement(files[i], { x: canvasCenterX, y: canvasCenterY, index: i, notebookId: target.notebookId }));
       } catch (err) {
         console.error('Failed to load image attachment:', err);
         showToast(`Could not load image: ${files[i].name}`);
@@ -344,11 +397,15 @@ export default function App() {
     }
 
     // Batch add — single store update + single undo snapshot
-    if (elements.length > 0) addElements(elements);
+    if (elements.length > 0 && !addElements(elements, target)) {
+      await discardAttachments(elements.map(({ imageKey }) => imageKey), getNotebookFolderName(activeNotebook));
+    }
   };
 
   // Process one document file (PDF, DOCX or PPTX)
   const importDocumentFile = async (file: File) => {
+    if (!activeNotebook || !activeSection) return;
+    const target = { notebookId: activeNotebook.id, sectionId: activeSection.id };
     const extension = getDocumentExtension(file.name);
     if (extension === 'doc' || extension === 'ppt') {
       showToast(`Legacy .${extension} files aren't supported. Save as .${extension}x or PDF first.`);
@@ -359,12 +416,24 @@ export default function App() {
       return;
     }
 
-    setIsImporting(true);
+    if (file.size > 128 * 1024 * 1024) {
+      showToast('Documents are limited to 128 MB per file.');
+      return;
+    }
     setImportProgress({ done: 0, total: 1 });
 
+    const savedKeys: string[] = [];
+    const savePage = async (key: string, blob: Blob) => {
+      await putPageImage(key, blob, target.notebookId);
+      savedKeys.push(key);
+    };
+    const saveText = async (key: string, layer: PdfPageTextLayer) => {
+      await putPageText(key, layer, target.notebookId);
+      savedKeys.push(key);
+    };
     try {
       const { left, width, height } = getCanvasWorkArea();
-      const viewport = activeSection!.viewport;
+      const viewport = activeSection.viewport;
       const geometry = {
         viewport: { ...viewport, x: viewport.x - left },
         containerRect: { width, height },
@@ -375,22 +444,25 @@ export default function App() {
 
       let pages;
       if (extension === 'docx') {
-        pages = await processDocxFile(file, geometry.viewport, geometry.containerRect, onProgress);
+        pages = await processDocxFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress);
       } else if (extension === 'pptx') {
-        pages = await processPptxFile(file, geometry.viewport, geometry.containerRect, onProgress);
+        pages = await processPptxFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress);
       } else {
         const { processPdfFile } = await import('./utils/pdfProcessor');
-        pages = await processPdfFile(file, geometry.viewport, geometry.containerRect, onProgress);
+        pages = await processPdfFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress, saveText);
       }
 
       // Batch add — single store update + single undo snapshot
-      addElements(pages);
+      if (!addElements(pages, target)) {
+        await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
+        showToast('The original notebook section is no longer available.');
+      }
     } catch (err) {
+      await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
       console.error('Failed to import document:', err);
       const label = extension === 'pptx' ? 'PowerPoint' : extension === 'docx' ? 'Word' : 'PDF';
       showToast(`Could not import ${label} file. Please check the file format.`);
     } finally {
-      setIsImporting(false);
       setImportProgress(null);
     }
   };
@@ -399,13 +471,17 @@ export default function App() {
   const handleImportFiles = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (files.length === 0 || !activeSection) return;
+    if (files.length === 0 || !activeSection || useUiStore.getState().isImporting) return;
 
-    const images = files.filter((file) => file.type.startsWith('image/'));
-    const documents = files.filter((file) => !file.type.startsWith('image/'));
-
-    if (images.length > 0) await addImagesToCanvas(images);
-    for (const file of documents) await importDocumentFile(file);
+    setIsImporting(true);
+    try {
+      const images = files.filter((file) => file.type.startsWith('image/'));
+      const documents = files.filter((file) => !file.type.startsWith('image/'));
+      if (images.length > 0) await addImagesToCanvas(images);
+      for (const file of documents) await importDocumentFile(file);
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   // Global Clipboard Paste Handler (Priority 1: Screenshot/Image, Priority 2: Canvas Elements, Priority 3: Plain text)
@@ -425,7 +501,7 @@ export default function App() {
 
       // If user is actively typing inside an input or text editor, let standard paste proceed
       if (isInput) return;
-      if (!activeNotebookId || !activeSection) return;
+      if (!activeNotebook || !activeSection) return;
 
       const clipboardData = e.clipboardData;
       if (!clipboardData) return;
@@ -455,38 +531,20 @@ export default function App() {
         const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
         try {
-          const imageKey = `img:${crypto.randomUUID()}`;
-          await putPageImage(imageKey, imageFile);
-
-          const img = new Image();
-          const objectUrl = URL.createObjectURL(imageFile);
-          img.src = objectUrl;
-          await new Promise<void>((resolve, reject) => {
-            img.onload = () => resolve();
-            img.onerror = reject;
+          const newImageElement = await buildImageElement(imageFile, {
+            x: canvasCenterX,
+            y: canvasCenterY,
+            notebookId: activeNotebook.id,
+            maxWidth: 500,
           });
-          URL.revokeObjectURL(objectUrl);
-
-          const naturalWidth = img.naturalWidth || 400;
-          const naturalHeight = img.naturalHeight || 300;
-          const baseWidth = Math.min(500, naturalWidth);
-          const baseHeight = Math.round(baseWidth * (naturalHeight / naturalWidth));
-
-          const newImageElement: ImageElement = {
-            id: crypto.randomUUID(),
-            type: 'image',
-            name: `Pasted Image ${new Date().toLocaleTimeString()}`,
-            x: Math.round(canvasCenterX - baseWidth / 2),
-            y: Math.round(canvasCenterY - baseHeight / 2),
-            width: baseWidth,
-            height: baseHeight,
-            imageKey,
-            isLocked: false,
-            zIndex: 100,
-          };
-
-          addElement(newImageElement);
-          setSelectedId(newImageElement.id);
+          if (!addElements([newImageElement], { notebookId: activeNotebook.id, sectionId: activeSection.id })) {
+            await discardAttachments([newImageElement.imageKey], getNotebookFolderName(activeNotebook));
+            return;
+          }
+          const current = useNotesStore.getState();
+          if (current.activeNotebookId === activeNotebook.id && current.activeSectionId === activeSection.id) {
+            setSelectedId(newImageElement.id);
+          }
           showToast('Pasted image from clipboard');
         } catch (err) {
           console.error('Failed to paste image from clipboard:', err);
@@ -499,8 +557,8 @@ export default function App() {
       const rawElements = clipboardData.getData('application/x-notebook-elements');
       if (rawElements) {
         try {
-          const parsed = JSON.parse(rawElements) as CanvasElement[];
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          const parsed = parseClipboardElements(rawElements);
+          if (parsed) {
             e.preventDefault();
 
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -531,8 +589,9 @@ export default function App() {
             }
 
             const maxZ = activeSection.elements.reduce((m, el) => Math.max(m, el.zIndex), 100);
+            const groupPrepared = remapClonedGroupIds(parsed, { stripOrphanGroups: true });
 
-            const newElements: CanvasElement[] = parsed.map((el, idx) => {
+            const newElements: CanvasElement[] = groupPrepared.map((el, idx) => {
               const newId = crypto.randomUUID();
               const newZ = maxZ + 1 + idx;
               if (el.type === 'arrow') {
@@ -582,15 +641,16 @@ export default function App() {
         e.preventDefault();
         const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
 
-        const paragraphs = plainTextToHtml(pastedText);
+        const { html: paragraphs, isRich } = clipboardTextToNoteHtml(pastedText);
+        const initialWidth = isRich ? 460 : 340;
 
         const { textDefaults } = useUiStore.getState();
         const newTextElement: TextElement = {
           id: crypto.randomUUID(),
           type: 'text',
-          x: Math.round(canvasCenterX - 170),
+          x: Math.round(canvasCenterX - initialWidth / 2),
           y: Math.round(canvasCenterY - 30),
-          width: 340,
+          width: initialWidth,
           height: null,
           content: paragraphs || '<p></p>',
           fontFamily: textDefaults.fontFamily,
@@ -644,10 +704,26 @@ export default function App() {
             {storageStatus === 'loading' ? 'Opening notebooks…' : 'Unable to open notebook storage'}
           </h1>
           {storageStatus === 'error' && (
-            <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
-              Saving is disabled to protect your data. Check access to your Documents/Notebook folder
-              and keep a backup of its contents before restarting the app.
-            </p>
+            <>
+              <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
+                Saving is paused until Notebook can read your library in Documents/Notebook.
+              </p>
+              {storageRecoveryMessage && (
+                <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">{storageRecoveryMessage}</p>
+              )}
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {import.meta.env.DEV && isTauriEnvironment() && (
+                  <button type="button" className="app-action rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
+                    disabled={choosingNotebookFolder} onClick={() => void chooseNotebookFolder()}>
+                    Choose Notebook Folder
+                  </button>
+                )}
+                <button type="button" className="app-control rounded-lg border border-[var(--ui-line)] px-4 py-2 text-sm font-medium disabled:opacity-50"
+                  disabled={choosingNotebookFolder} onClick={() => void retryNotebookStorage()}>
+                  Retry
+                </button>
+              </div>
+            </>
           )}
         </div>
       </main>
@@ -703,8 +779,14 @@ export default function App() {
                 key="workspace"
                 className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`}
                 data-sidebar-open={isSidebarOpen}
+                data-resource-sidebar-open={isResourceSidebarOpen}
                 data-fade-canvas-controls={fadeCanvasControls}
-                style={{ ['--workspace-sidebar-width' as string]: `${sidebarWidth}px`, position: 'absolute', inset: 0 }}
+                style={{
+                  ['--workspace-sidebar-width' as string]: `${sidebarWidth}px`,
+                  ['--resource-sidebar-width' as string]: `${resourceSidebarWidth}px`,
+                  position: 'absolute',
+                  inset: 0,
+                }}
                 initial={{ opacity: 0 }}
                 animate={{
                   opacity: isLeavingWorkspace ? 0 : 1,
@@ -827,6 +909,9 @@ export default function App() {
                     }
                   />
                 )}
+
+                {/* Floating Resources & Embeds sidebar (right) */}
+                <ResourceSidebar />
 
                 {/* Floating AI sidebar (right) — panel or minimized circular icon */}
                 {aiEnabled && <AiSidebar />}

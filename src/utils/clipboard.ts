@@ -3,7 +3,11 @@ import { readImage, readText as readNativeText } from '@tauri-apps/plugin-clipbo
 import { CanvasElement, ImageElement, TextElement } from '../types';
 import { useNotesStore } from '../store/useNotesStore';
 import { useUiStore } from '../store/useUiStore';
-import { putPageImage } from '../store/imageStore';
+import { deleteCachedPageImage, putPageImage } from '../store/imageStore';
+import { deleteImageFromDisk, getNotebookFolderName } from '../services/storageService';
+import { parseClipboardElements } from './elementInput';
+import { plainTextToHtml } from './plainText';
+import { clipboardTextToNoteHtml } from './markdownNote';
 import {
   getElementBounds,
   insertElementsAt,
@@ -38,18 +42,6 @@ function showToast(message: string) {
   window.dispatchEvent(new CustomEvent('notebook-toast', { detail: message }));
 }
 
-function parseElements(raw: string): CanvasElement[] | null {
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as CanvasElement[];
-    }
-  } catch {
-    // Not JSON — ignore.
-  }
-  return null;
-}
-
 function isNotebookPlaceholder(text: string): boolean {
   return text.startsWith(RESPONSE_PLACEHOLDER);
 }
@@ -82,7 +74,7 @@ async function readNativeImage(): Promise<Blob | null> {
     const image = await readImage();
     try {
       const { width, height } = await image.size();
-      if (!width || !height) return null;
+      if (!width || !height || width * height > 32_000_000) return null;
 
       const rgba = await image.rgba();
       const canvas = document.createElement('canvas');
@@ -93,9 +85,12 @@ async function readNativeImage(): Promise<Blob | null> {
       if (!ctx) return null;
 
       ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
-      return await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob(resolve, 'image/png');
-      });
+      try {
+        return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     } finally {
       await image.close();
     }
@@ -149,7 +144,7 @@ async function readSystemClipboard(): Promise<ClipboardPayload> {
       for (const item of items) {
         if (item.types.includes('application/x-notebook-elements')) {
           const raw = await (await item.getType('application/x-notebook-elements')).text();
-          const elements = parseElements(raw);
+          const elements = parseClipboardElements(raw);
           if (elements) return { kind: 'elements', elements };
         }
       }
@@ -204,7 +199,7 @@ function measureImage(blob: Blob): Promise<{ width: number; height: number }> {
       const naturalHeight = img.naturalHeight || 300;
       URL.revokeObjectURL(url);
       const width = Math.min(500, naturalWidth);
-      resolve({ width, height: Math.round(width * (naturalHeight / naturalWidth)) });
+      resolve({ width, height: Math.max(1, Math.round(width * (naturalHeight / naturalWidth))) });
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -214,12 +209,15 @@ function measureImage(blob: Blob): Promise<{ width: number; height: number }> {
   });
 }
 
-async function pasteImage(blob: Blob, placement: PastePlacement) {
+async function pasteImage(blob: Blob, placement: PastePlacement, notebookId: string, sectionId: string) {
+  const notebook = useNotesStore.getState().notebooks.find((item) => item.id === notebookId);
+  if (!notebook) return;
   const point = getInsertionPoint(placement);
   const imageKey = `img:${crypto.randomUUID()}`;
-  await putPageImage(imageKey, blob);
-
   const { width, height } = await measureImage(blob);
+  await putPageImage(imageKey, blob, notebookId);
+  const section = useNotesStore.getState().notebooks.find((item) => item.id === notebookId)
+    ?.sections.find((item) => item.id === sectionId);
   const element: ImageElement = {
     id: crypto.randomUUID(),
     type: 'image',
@@ -229,21 +227,25 @@ async function pasteImage(blob: Blob, placement: PastePlacement) {
     width,
     height,
     imageKey,
-    isLocked: false,
-    zIndex: getNextZIndex(),
+    isLocked: true,
+    zIndex: (section?.elements.reduce((max, item) => Math.max(max, item.zIndex), 100) ?? 100) + 1,
   };
 
-  useNotesStore.getState().addElement(element);
-  useUiStore.getState().setSelectedId(element.id);
+  const state = useNotesStore.getState();
+  if (!state.addElements([element], { notebookId, sectionId })) {
+    await Promise.allSettled([deleteCachedPageImage(imageKey), deleteImageFromDisk(imageKey, getNotebookFolderName(notebook))]);
+    return;
+  }
+  if (state.activeNotebookId === notebookId && state.activeSectionId === sectionId) {
+    useUiStore.getState().setSelectedId(element.id);
+  }
   showToast('Pasted image from clipboard');
 }
 
 function pasteText(text: string, placement: PastePlacement) {
   const point = getInsertionPoint(placement);
-  const content = text
-    .split('\n')
-    .map((line) => `<p>${escapeHtml(line) || '<br>'}</p>`)
-    .join('');
+  const { html, isRich } = clipboardTextToNoteHtml(text);
+  const content = html || plainTextToHtml(text);
 
   const { textDefaults } = useUiStore.getState();
   const element: TextElement = {
@@ -251,7 +253,7 @@ function pasteText(text: string, placement: PastePlacement) {
     type: 'text',
     x: Math.round(point.x),
     y: Math.round(point.y),
-    width: 340,
+    width: isRich ? 460 : 340,
     height: null,
     content: content || '<p></p>',
     fontFamily: textDefaults.fontFamily,
@@ -264,13 +266,6 @@ function pasteText(text: string, placement: PastePlacement) {
   useNotesStore.getState().addElement(element);
   useUiStore.getState().setSelectedId(element.id);
   showToast('Pasted text note');
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 /**
@@ -296,17 +291,22 @@ export async function hasClipboardContent(): Promise<boolean> {
  * clipboard contents, then falls back to the in-app clipboard.
  */
 export async function pasteFromClipboard(placement: PastePlacement = {}): Promise<void> {
+  const { activeNotebookId, activeSectionId } = useNotesStore.getState();
+  if (!activeNotebookId || !activeSectionId) return;
   const payload = await readSystemClipboard();
 
   if (payload.kind === 'image') {
     try {
-      await pasteImage(payload.image, placement);
+      await pasteImage(payload.image, placement, activeNotebookId, activeSectionId);
     } catch (err) {
       console.error('Failed to paste image from clipboard:', err);
       showToast('Could not paste image');
     }
     return;
   }
+
+  const current = useNotesStore.getState();
+  if (current.activeNotebookId !== activeNotebookId || current.activeSectionId !== activeSectionId) return;
 
   if (payload.kind === 'elements') {
     if (placement.anchor) {

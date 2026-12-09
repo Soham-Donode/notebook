@@ -10,6 +10,8 @@ import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, File
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { buildWorkspaceIndex } from '../../utils/workspaceSearch';
+import { canGroupSelection, canUngroupSelection } from '../../utils/canvasGrouping';
+import { getSelectedElements, groupSelection, ungroupSelection } from '../../utils/elementActions';
 import {
   searchAndRankItems,
   type SearchItem,
@@ -56,6 +58,18 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
         ['Toggle sidebar', () => useUiStore.getState().toggleSidebar()],
         ['Reset canvas view', () => useNotesStore.getState().resetViewport()],
       );
+      const nb = notebooks.find((n) => n.id === activeNotebookId);
+      const sec = nb?.sections.find((s) => s.id === useNotesStore.getState().activeSectionId);
+      const ui = useUiStore.getState();
+      if (sec) {
+        const selectedIds = getSelectedElements().map((el) => el.id);
+        if (canGroupSelection(sec.elements, selectedIds, ui.activeGroupId)) {
+          commands.push(['Group selection', () => groupSelection()]);
+        }
+        if (canUngroupSelection(sec.elements, selectedIds, ui.activeGroupId)) {
+          commands.push(['Ungroup selection', () => ungroupSelection()]);
+        }
+      }
     }
     return searchAndRankItems(commands.map(([title, run]) => ({
       id: `command-${title}`, type: 'command', title, run,

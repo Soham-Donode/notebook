@@ -5,6 +5,12 @@ import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { resolveShapeColor, withAlpha } from '../../utils/color';
 import { ElementQuickActions } from './ElementQuickActions';
+import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import {
+  enterGroupFromElement,
+  prepareDragSelectionForElement,
+  toggleElementSelectionAtScope,
+} from '../../utils/elementActions';
 
 interface RectCardProps {
   element: RectElement;
@@ -36,7 +42,9 @@ const HANDLES: Array<{ handle: ResizeHandle; className: string; cursor: string }
 const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const selectedId = useUiStore((state) => state.selectedId);
   const selectedIds = useUiStore((state) => state.selectedIds);
+  const activeGroupId = useUiStore((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
+  const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const activeTool = useUiStore((state) => state.activeTool);
 
   const theme = useThemeStore((state) => state.theme);
@@ -49,7 +57,9 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const cardRef = useRef<HTMLDivElement>(null);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
-  const isDirectlySelected = selectedId === element.id && selectedIds.length <= 1;
+  const isMultiSelected = selectedIds.length > 1;
+  const isDirectlySelected = isSelected && !isMultiSelected;
+  const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef<{
@@ -90,13 +100,22 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
 
     e.stopPropagation();
 
-    const { selectedIds: currentIds, selectedId: currentId } = useUiStore.getState();
-    const isPartOfMultiSelect = currentIds.includes(element.id) && currentIds.length > 1;
-    if (!isPartOfMultiSelect && currentId !== element.id) {
-      setSelectedId(element.id);
+    if (e.shiftKey) {
+      toggleElementSelectionAtScope(element);
+      return;
     }
 
     if (e.button !== 0) return;
+
+    let draggedIds: string[];
+    if (e.metaKey || e.ctrlKey) {
+      const gids = getElementGroupIds(element);
+      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+      setSelectedId(element.id);
+      draggedIds = [element.id];
+    } else {
+      draggedIds = prepareDragSelectionForElement(element);
+    }
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isDraggingRef.current = true;
@@ -106,10 +125,10 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       .find((nb) => nb.id === state.activeNotebookId)
       ?.sections.find((sec) => sec.id === state.activeSectionId);
 
-    const draggedIds = isPartOfMultiSelect ? currentIds : [element.id];
     const offsets = draggedIds
       .map((id) => section?.elements.find((el) => el.id === id))
       .filter((el): el is NonNullable<typeof el> => Boolean(el))
+      .filter((el) => !('isLocked' in el && el.isLocked))
       .map((el) => ({ id: el.id, type: el.type, x: el.x, y: el.y }));
 
     dragStartRef.current = {
@@ -296,6 +315,11 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onDoubleClick={(e) => {
+        if (activeTool !== 'select' || !isGroupedAtScope) return;
+        e.stopPropagation();
+        enterGroupFromElement(element);
+      }}
       className={`group absolute top-0 left-0 select-none ${
         isSelected ? 'ring-1 ring-[var(--ui-accent)]' : 'hover:ring-1 hover:ring-gray-400/40'
       }`}
@@ -324,7 +348,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       )}
 
       {/* Resize handles — corners and edges, all live-scaling */}
-      {isSelected && (
+      {isSelected && !isMultiSelected && (
         <>
           {HANDLES.map(({ handle, className, cursor }) => (
             <div
@@ -358,6 +382,7 @@ export const RectCard = memo(RectCardInner, (prev, next) => {
     pe.radius === ne.radius &&
     pe.color === ne.color &&
     pe.strokeWidth === ne.strokeWidth &&
-    pe.zIndex === ne.zIndex
+    pe.zIndex === ne.zIndex &&
+    pe.groupIds === ne.groupIds
   );
 });

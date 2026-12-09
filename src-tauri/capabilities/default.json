@@ -4,17 +4,12 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default",
+    "core:window:allow-destroy",
+    { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }, { "url": "http://*" }] },
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-read-image",
-    "opener:allow-open-path",
-    "dialog:default",
     "dialog:allow-open",
     "dialog:allow-save",
-    "dialog:allow-message",
-    "dialog:allow-ask",
-    "dialog:allow-confirm",
-    "fs:default",
     "fs:allow-read-file",
     "fs:allow-write-file",
     "fs:allow-remove",
@@ -22,6 +17,8 @@
     "fs:allow-mkdir",
     "fs:allow-read-dir",
     "fs:allow-exists",
-    { "identifier": "fs:scope", "allow": [{ "path": "$HOME/**" }, { "path": "$DOWNLOAD/**" }, { "path": "$DOCUMENT/**" }, { "path": "**" }] }
+    "fs:allow-stat",
+    "fs:deny-default",
+    { "identifier": "fs:scope", "allow": [{ "path": "$DOCUMENT/Notebook" }, { "path": "$DOCUMENT/Notebook/**" }] }
   ]
 }

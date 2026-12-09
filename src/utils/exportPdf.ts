@@ -1,5 +1,8 @@
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
+import katex from 'katex';
+import { highlightCodeElementsInDom } from './codeHighlight';
+import { sanitizedNoteContent } from './noteHtml';
 import {
   ArrowElement,
   CanvasElement,
@@ -385,8 +388,23 @@ function createTextNote(el: TextElement, scale: number, darkPaper = false): HTML
 
   const body = document.createElement('div');
   body.className = 'notebook-note';
+  if (darkPaper) body.setAttribute('data-pdf-dark', 'true');
   body.style.lineHeight = '1.6';
-  body.innerHTML = el.content;
+  body.appendChild(sanitizedNoteContent(el.content));
+
+  for (const mathEl of body.querySelectorAll<HTMLElement>('[data-type="inline-math"], [data-type="block-math"]')) {
+    const latex = (mathEl.getAttribute('data-latex') ?? '').trim();
+    const isBlock = mathEl.getAttribute('data-type') === 'block-math';
+    mathEl.className = isBlock ? 'notebook-math-block' : 'notebook-math-inline';
+    if (!latex) continue;
+    try {
+      katex.render(latex, mathEl, { displayMode: isBlock, throwOnError: false, strict: false });
+    } catch {
+      mathEl.textContent = latex;
+    }
+  }
+  highlightCodeElementsInDom(body);
+
   card.appendChild(body);
 
   return card;
@@ -478,7 +496,7 @@ function unionBounds(boxes: PlacedBox[]): { top: number; bottom: number; left: n
  * Every page shows a vertical slice of the same rectangle, so content keeps its
  * position on the canvas instead of being re-flowed into columns.
  */
-function planSheet(boxes: PlacedBox[], paper: PdfPaperSize, landscape: boolean): PdfLayout {
+function planSheet(boxes: PlacedBox[], paper: PdfPaperSize, landscape: boolean): PdfLayout | null {
   const base = PAPER_MM[paper];
   const paperWidthMm = landscape ? base.height : base.width;
   const paperHeightMm = landscape ? base.width : base.height;
@@ -511,6 +529,7 @@ function planSheet(boxes: PlacedBox[], paper: PdfPaperSize, landscape: boolean):
   // top edge, so nothing above the first page is lost.
   const regionLeft = bounds.left - (windowW - boundsWidth) / 2;
   const pageCount = Math.max(1, Math.ceil(boundsHeight / windowH - 1e-6));
+  if (!Number.isFinite(pageCount) || pageCount > 1000) return null;
 
   const pages: PageLayout[] = [];
   for (let index = 0; index < pageCount; index++) {
@@ -520,24 +539,18 @@ function planSheet(boxes: PlacedBox[], paper: PdfPaperSize, landscape: boolean):
       width: windowW,
       height: windowH,
     };
-    const regionRight = region.left + region.width;
-    const regionBottom = region.top + region.height;
-
-    pages.push({
-      region,
-      scale,
-      // Keep only what is visible on this strip. Elements crossing a cut are
-      // clipped by the printable content box and continue on the next page.
-      elements: boxes
-        .filter(
-          (box) =>
-            box.x < regionRight &&
-            box.x + box.w > region.left &&
-            box.y < regionBottom &&
-            box.y + box.h > region.top
-        )
-        .map((box) => box.el),
-    });
+    pages.push({ region, scale, elements: [] });
+  }
+  // Visit only the vertical strips an element can intersect. Keep the existing
+  // paint order within each page and the strict edge checks at each cut.
+  for (const box of boxes) {
+    if (box.x >= regionLeft + windowW || box.x + box.w <= regionLeft) continue;
+    const first = Math.max(0, Math.floor((box.y - bounds.top) / windowH));
+    const last = Math.min(pageCount - 1, Math.floor((box.y + box.h - bounds.top) / windowH));
+    for (let index = first; index <= last; index++) {
+      const page = pages[index];
+      if (box.y < page.region.top + windowH && box.y + box.h > page.region.top) page.elements.push(box.el);
+    }
   }
 
   return {
@@ -560,12 +573,19 @@ function planLayout(
   const boxes = elements.map((el) => ({ ...elementBox(el, textHeights), el }));
 
   if (orientation !== 'auto') {
-    return planSheet(boxes, paper, orientation === 'landscape');
+    const layout = planSheet(boxes, paper, orientation === 'landscape');
+    if (!layout) throw new Error('This canvas spans too many pages. Bring its content closer together to export it.');
+    return layout;
   }
 
   // Auto: prefer fewer sheets, then the orientation that prints larger.
   const portrait = planSheet(boxes, paper, false);
   const landscape = planSheet(boxes, paper, true);
+  if (!portrait) {
+    if (landscape) return landscape;
+    throw new Error('This canvas spans too many pages. Bring its content closer together to export it.');
+  }
+  if (!landscape) return portrait;
 
   if (portrait.pages.length !== landscape.pages.length) {
     return portrait.pages.length < landscape.pages.length ? portrait : landscape;
@@ -830,7 +850,6 @@ export async function exportSectionToPdf(
       filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
     });
     if (!savePath) return { saved: false, pages: 0 };
-    if (!savePath.toLowerCase().endsWith('.pdf')) savePath = `${savePath}.pdf`;
   }
 
   assertLive(signal);

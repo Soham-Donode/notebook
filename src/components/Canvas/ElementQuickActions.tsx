@@ -29,7 +29,7 @@ export const ElementQuickActions: FC<ElementQuickActionsProps> = ({
   showLock = false,
   className = '',
 }) => {
-  const updateElement = useNotesStore((state) => state.updateElement);
+  const setElementsLocked = useNotesStore((state) => state.setElementsLocked);
 
   const stop = (e: MouseEvent) => {
     e.stopPropagation();
@@ -57,9 +57,35 @@ export const ElementQuickActions: FC<ElementQuickActionsProps> = ({
 
   const handleToggleLock = (e: MouseEvent) => {
     e.stopPropagation();
-    const isLocked = element.type === 'image' || element.type === 'pdf-page' ? element.isLocked : false;
-    updateElement(element.id, { isLocked: !isLocked } as Partial<CanvasElement>, true);
+    const lockable = getSelectedElements(element).filter(
+      (item): item is Extract<CanvasElement, { type: 'image' | 'pdf-page' }> =>
+        item.type === 'image' || item.type === 'pdf-page'
+    );
+    if (lockable.length === 0) return;
+    const hasUnlocked = lockable.some((item) => !item.isLocked);
+    setElementsLocked(
+      lockable.map((item) => item.id),
+      hasUnlocked
+    );
   };
+
+  const lockableSelection = showLock
+    ? getSelectedElements(element).filter(
+        (item): item is Extract<CanvasElement, { type: 'image' | 'pdf-page' }> =>
+          item.type === 'image' || item.type === 'pdf-page'
+      )
+    : [];
+  const lockCount = lockableSelection.length;
+  const lockTitle =
+    lockCount > 1
+      ? lockableSelection.some((item) => !item.isLocked)
+        ? `Lock ${lockCount} items`
+        : `Unlock ${lockCount} items`
+      : element.type === 'image' || element.type === 'pdf-page'
+      ? element.isLocked
+        ? 'Unlock'
+        : 'Lock'
+      : 'Lock';
 
   return (
     <div
@@ -90,7 +116,7 @@ export const ElementQuickActions: FC<ElementQuickActionsProps> = ({
         <button
           type="button"
           onClick={handleToggleLock}
-          title={element.isLocked ? 'Unlock' : 'Lock'}
+          title={lockTitle}
           className={
             element.isLocked
               ? 'w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer bg-[var(--ui-selection)] text-[var(--ui-ink)] hover:bg-[var(--ui-press)] ring-1 ring-[var(--ui-line)] shadow-xs'

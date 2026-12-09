@@ -8,10 +8,13 @@ import {
 } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import { TableKit } from '@tiptap/extension-table';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import type { Editor } from '@tiptap/core';
+import 'katex/dist/katex.min.css';
 import {
   Bold,
   Check,
@@ -25,13 +28,30 @@ import {
   ListChecks,
   ListOrdered,
   Quote,
+  Sigma,
+  SquareCode,
   Strikethrough,
   Underline,
 } from 'lucide-react';
 import { TextElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
+import { detectCodeLanguage, looksLikeRawCode, lowlight } from '../../utils/codeHighlight';
+import {
+  cleanRichPastedHtml,
+  clipboardTextToNoteHtml,
+  isCodeEditorClipboardHtml,
+  looksLikeMarkdownOrLatex,
+  markdownToNoteHtml,
+} from '../../utils/markdownNote';
+import { BlockMath, InlineMath } from './MathExtension';
 import { ElementQuickActions } from './ElementQuickActions';
+import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import {
+  enterGroupFromElement,
+  prepareDragSelectionForElement,
+  toggleElementSelectionAtScope,
+} from '../../utils/elementActions';
 
 interface TextCardProps {
   element: TextElement;
@@ -116,6 +136,27 @@ const NoteFormatBar: FC<{ editor: Editor | null; onDone: () => void; onAction: (
       >
         <Code size={13} />
       </button>
+      <button
+        type="button"
+        title="Code block (type ``` at the start of a line)"
+        onClick={run(() => editor.chain().toggleCodeBlock().run())}
+        className={btnClass(active('codeBlock'))}
+      >
+        <SquareCode size={13} />
+      </button>
+      <button
+        type="button"
+        title="Insert LaTeX math (or type $...$)"
+        onClick={() => {
+          const { from, to } = editor.state.selection;
+          const selected = from !== to ? editor.state.doc.textBetween(from, to, ' ').trim() : '';
+          editor.chain().focus().insertContent({ type: 'inlineMath', attrs: { latex: selected } }).run();
+          onAction();
+        }}
+        className={`${BAR_BUTTON} ${BAR_BUTTON_OFF}`}
+      >
+        <Sigma size={13} />
+      </button>
 
       <span className="w-px h-4 mx-0.5 bg-black/10 dark:bg-white/15 shrink-0" />
 
@@ -194,8 +235,10 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const selectedId = useUiStore((state) => state.selectedId);
   const selectedIds = useUiStore((state) => state.selectedIds);
+  const activeGroupId = useUiStore((state) => state.activeGroupId);
   const editingId = useUiStore((state) => state.editingId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
+  const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const setEditingId = useUiStore((state) => state.setEditingId);
   const activeTool = useUiStore((state) => state.activeTool);
 
@@ -204,7 +247,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const moveElements = useNotesStore((state) => state.moveElements);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
+  const isMultiSelected = selectedIds.length > 1;
   const isEditing = editingId === element.id;
+  const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
   // Track position using refs for 120fps hardware-accelerated drag without React re-render lag
   const isDraggingRef = useRef(false);
@@ -288,9 +333,17 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
+        codeBlock: false,
         heading: { levels: [1, 2, 3] },
         link: { openOnClick: false, autolink: true },
       }),
+      CodeBlockLowlight.configure({
+        lowlight,
+        defaultLanguage: null,
+      }),
+      TableKit,
+      InlineMath,
+      BlockMath,
       TextStyleKit,
       TaskList,
       TaskItem.configure({ nested: true }),
@@ -330,27 +383,63 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         return false;
       },
       transformPastedHTML(html) {
-        // Pasted web markup would otherwise smuggle inline styles and base64
-        // images into the note HTML (which is persisted as-is).
-        return html
-          .replace(/<img[^>]+src=["']data:[^"']*["'][^>]*>/gi, '')
-          .replace(/\sstyle=["'][^"']*["']/gi, '')
-          .replace(/\sclass=["'][^"']*["']/gi, '');
+        return cleanRichPastedHtml(html);
       },
       handlePaste(_view, event) {
         const items = event.clipboardData?.items;
-        if (!items) return false;
-        for (const item of items) {
-          if (item.type.startsWith('image/')) {
-            event.preventDefault();
-            window.dispatchEvent(
-              new CustomEvent('notebook-toast', {
-                detail: 'Images go on the canvas — a note can only hold text',
-              })
-            );
-            return true;
+        if (items) {
+          for (const item of items) {
+            if (item.type.startsWith('image/')) {
+              event.preventDefault();
+              window.dispatchEvent(
+                new CustomEvent('notebook-toast', {
+                  detail: 'Images go on the canvas — a note can only hold text',
+                })
+              );
+              return true;
+            }
           }
         }
+
+        const current = editorRef.current;
+        if (!current || current.isActive('codeBlock')) return false;
+
+        const plainText = event.clipboardData?.getData('text/plain') ?? '';
+        const htmlText = event.clipboardData?.getData('text/html') ?? '';
+        if (!plainText.trim()) return false;
+
+        // Preserve TipTap internal slices cleanly.
+        if (htmlText && htmlText.includes('data-pm-slice')) return false;
+
+        const hasMarkdown = looksLikeMarkdownOrLatex(plainText);
+        const rawCode = !hasMarkdown ? looksLikeRawCode(plainText) : { isCode: false, language: null };
+        const fromCodeEditor = isCodeEditorClipboardHtml(htmlText);
+
+        if (hasMarkdown) {
+          event.preventDefault();
+          current.chain().focus().insertContent(markdownToNoteHtml(plainText)).run();
+          return true;
+        }
+
+        if (rawCode.isCode || (fromCodeEditor && plainText.includes('\n'))) {
+          event.preventDefault();
+          const { html: codeHtml } = clipboardTextToNoteHtml(plainText);
+          if (codeHtml.startsWith('<pre>')) {
+            current.chain().focus().insertContent(codeHtml).run();
+          } else {
+            const lang = detectCodeLanguage(plainText);
+            const escaped = plainText
+              .replace(/\r\n/g, '\n')
+              .replace(/\n+$/, '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+            const cls = lang ? ` class="language-${lang}"` : '';
+            current.chain().focus().insertContent(`<pre><code${cls}>${escaped}</code></pre>`).run();
+          }
+          return true;
+        }
+
         return false;
       },
     },
@@ -511,18 +600,26 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   );
 
   // Smooth drag handling (supports dragging single or multiple selected elements)
-  const handlePointerDown = (e: React.PointerEvent) => {
+  const handlePointerDown = (e: React.PointerEvent, deepLeaf = false) => {
     if (activeTool !== 'select') return;
     e.stopPropagation();
 
-    const { selectedIds, selectedId } = useUiStore.getState();
-    const isPartOfMultiSelect = selectedIds.includes(element.id) && selectedIds.length > 1;
-
-    if (!isPartOfMultiSelect && selectedId !== element.id) {
-      setSelectedId(element.id);
+    if (e.shiftKey) {
+      toggleElementSelectionAtScope(element);
+      return;
     }
 
     if (e.button !== 0) return;
+
+    let draggedIds: string[];
+    if (deepLeaf) {
+      const gids = getElementGroupIds(element);
+      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+      setSelectedId(element.id);
+      draggedIds = [element.id];
+    } else {
+      draggedIds = prepareDragSelectionForElement(element);
+    }
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isDraggingRef.current = true;
@@ -531,12 +628,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
     const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
 
-    const draggedIds = isPartOfMultiSelect ? selectedIds : [element.id];
     const startPositions: Record<string, { type: string; x: number; y: number }> = {};
 
     for (const id of draggedIds) {
       const el = activeSec?.elements.find((item) => item.id === id);
-      if (el) {
+      if (el && !('isLocked' in el && el.isLocked)) {
         startPositions[id] = { type: el.type, x: el.x, y: el.y };
       }
     }
@@ -730,7 +826,24 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     if (e.button !== 0) return;
 
     const ui = useUiStore.getState();
+    if (e.shiftKey) {
+      toggleElementSelectionAtScope(element);
+      return;
+    }
+
     if (ui.editingId === element.id) return;
+
+    if (e.metaKey || e.ctrlKey) {
+      const gids = getElementGroupIds(element);
+      ui.setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+      beginEditingAt(e.clientX, e.clientY);
+      return;
+    }
+
+    if (isGroupedAtScope) {
+      handlePointerDown(e);
+      return;
+    }
 
     const isPartOfMultiSelect = ui.selectedIds.includes(element.id) && ui.selectedIds.length > 1;
     if (isPartOfMultiSelect) {
@@ -739,12 +852,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       return;
     }
 
-    if (ui.selectedId !== element.id) {
-      setSelectedId(element.id);
-      return;
-    }
-
-    // Already selected → click again to type right where you clicked.
+    // Clicking a note body starts editing immediately at the clicked point.
     beginEditingAt(e.clientX, e.clientY);
   };
 
@@ -752,6 +860,13 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     if (activeTool !== 'select') return;
     e.stopPropagation();
     if (useUiStore.getState().editingId === element.id) return;
+    if (isGroupedAtScope) {
+      const result = enterGroupFromElement(element);
+      if (result === 'leaf') {
+        beginEditingAt(e.clientX, e.clientY);
+      }
+      return;
+    }
     beginEditingAt(e.clientX, e.clientY);
   };
 
@@ -761,6 +876,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       id={`card-${element.id}`}
       data-element-id={element.id}
       onPointerDown={handleCardPointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onDoubleClick={handleCardDoubleClick}
       className="note-card group absolute select-none"
       data-selected={isSelected || isEditing}
@@ -771,7 +889,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         zIndex: element.zIndex,
       }}
     >
-      {isEditing && (
+      {isEditing && !isMultiSelected && (
         <NoteFormatBar
           editor={editor}
           onDone={exitEditing}
@@ -780,24 +898,26 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       )}
 
       {/* Drag grip and selection actions */}
-      <div
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        className={`absolute -top-9 left-0 right-0 h-7 flex items-center justify-between px-1.5 cursor-grab active:cursor-grabbing transition-opacity rounded-t-lg ${
-          isSelected || isEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-        }`}
-        style={{ pointerEvents: 'auto' }}
-      >
-        <GripHorizontal size={16} aria-hidden="true" className="shrink-0 text-[var(--ui-muted)]" />
+      {!isMultiSelected && (
+        <div
+          onPointerDown={(e) => handlePointerDown(e, isGroupedAtScope ? false : true)}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          className={`absolute -top-9 left-0 right-0 h-7 flex items-center justify-between px-1.5 cursor-grab active:cursor-grabbing transition-opacity rounded-t-lg ${
+            isSelected || isEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+          style={{ pointerEvents: 'auto' }}
+        >
+          <GripHorizontal size={16} aria-hidden="true" className="shrink-0 text-[var(--ui-muted)]" />
 
-        <ElementQuickActions element={element} />
-      </div>
+          <ElementQuickActions element={element} />
+        </div>
+      )}
 
       <div
         ref={textBodyRef}
-        className="p-2 cursor-text text-gray-900 dark:text-[#ECECEC] leading-relaxed outline-none"
+        className={`p-2 ${isGroupedAtScope ? 'cursor-grab active:cursor-grabbing' : 'cursor-text'} text-gray-900 dark:text-[#ECECEC] leading-relaxed outline-none`}
         onBlur={handleBlur}
         style={{
           fontFamily: element.fontFamily || 'Comic Sans MS, Comic Neue, cursive, sans-serif',
@@ -810,7 +930,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       </div>
 
       {/* Resize Handles (Right Edge + Bottom-Right Corner) */}
-      {(isSelected || isEditing) && (
+      {(isSelected || isEditing) && !isMultiSelected && (
         <>
           {/* Right edge resize bar (Width wrapping) */}
           <div
@@ -857,6 +977,7 @@ export const TextCard = memo(TextCardInner, (prev, next) => {
     pe.fontSize === ne.fontSize &&
     pe.color === ne.color &&
     pe.isBold === ne.isBold &&
-    pe.zIndex === ne.zIndex
+    pe.zIndex === ne.zIndex &&
+    pe.groupIds === ne.groupIds
   );
 });

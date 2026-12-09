@@ -11,6 +11,7 @@ function storageFixture() {
   const directories = new Set(['Notebook']);
   let activeWrites = 0;
   let maxActiveWrites = 0;
+  let writeCount = 0;
   let failNextRename = false;
   const fs = {
     BaseDirectory: { Document: 1 },
@@ -21,6 +22,7 @@ function storageFixture() {
       return files.get(path);
     },
     writeFile: async (path, bytes) => {
+      writeCount++;
       activeWrites++;
       maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
       await new Promise((resolve) => setTimeout(resolve, 1));
@@ -54,12 +56,44 @@ function storageFixture() {
   return {
     storage: module.exports, files, directories,
     getMaxWrites: () => maxActiveWrites,
+    getWriteCount: () => writeCount,
     failReplacement: () => { failNextRename = true; },
   };
 }
 
 const notebook = (id, name, folderName = 'folder') => ({
   id, name, folderName, createdAt: 1, updatedAt: 1, sections: [],
+});
+
+test('notebook folder names fit within file-system limits and preserve existing paths', () => {
+  const { storage } = storageFixture();
+  assert.equal(storage.sanitizeFolderName('..'), 'Untitled_Notebook');
+  assert.equal(storage.sanitizeFolderName('CON.txt'), '_CON.txt');
+  assert.ok(Buffer.byteLength(storage.sanitizeFolderName('📚'.repeat(100))) + 37 < 255);
+  assert.equal(storage.getNotebookFolderName({ folderName: 'existing'.repeat(10), name: 'New name' }), 'existing'.repeat(10));
+});
+
+test('autosave skips a previously written snapshot and persists a changed notebook', async () => {
+  const { storage, getWriteCount } = storageFixture();
+  storage.setMetadataWritesEnabled(true);
+  const initial = notebook('one', 'Original');
+  assert.equal(await storage.saveNotebookToDisk(initial), true);
+  assert.equal(await storage.saveNotebookToDisk(initial), true);
+  assert.equal(getWriteCount(), 1);
+  assert.equal(await storage.saveNotebookToDisk({ ...initial, name: 'Changed' }), true);
+  assert.equal(getWriteCount(), 2);
+});
+
+test('late attachment writes cannot recreate a deleted notebook folder', async () => {
+  const { storage, directories } = storageFixture();
+  storage.setMetadataWritesEnabled(true);
+  const current = notebook('one', 'Original');
+  assert.equal(await storage.saveNotebookToDisk(current), true);
+  const deletion = storage.deleteNotebookFromDisk(current);
+  const attachment = storage.saveImageToDisk('img:late', new Blob(['image']), 'folder', current.id);
+  assert.equal(await deletion, true);
+  assert.equal(await attachment, false);
+  assert.equal(directories.has('Notebook/folder/images'), false);
 });
 
 test('a failed atomic replacement preserves the previous notebook and allows a retry', async () => {

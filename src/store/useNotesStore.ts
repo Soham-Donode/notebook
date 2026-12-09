@@ -1,9 +1,10 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import {
   type CanvasElement,
   type FolderColor,
   type Notebook,
+  type NotebookResource,
   type PageSettings,
   DEFAULT_PAGE_SETTINGS,
   SCHEMA_VERSION,
@@ -31,6 +32,12 @@ import {
 import { useUiStore } from './useUiStore.ts';
 import { deleteCachedPageImage, getPageBlob } from './imageStore';
 import { moveSectionToGroup, type SectionDropTarget } from '../utils/sectionGroups.ts';
+import {
+  groupElementsInList,
+  isElementInGroup,
+  normalizeSectionGroups,
+  ungroupElementsInList,
+} from '../utils/canvasGrouping.ts';
 
 const MAX_UNDO_STEPS = 50;
 let trashOperationInProgress = false;
@@ -58,6 +65,9 @@ interface NotesState {
   renameNotebook: (id: string, name: string) => void;
   toggleFavorite: (id: string) => void;
   setNotebookFolder: (notebookId: string, folderId: string | null) => void;
+  addResource: (notebookId: string, resource: Omit<NotebookResource, 'id' | 'createdAt'>) => NotebookResource | null;
+  updateResource: (notebookId: string, resourceId: string, patch: Partial<Pick<NotebookResource, 'title' | 'url' | 'pinned'>>) => void;
+  removeResource: (notebookId: string, resourceId: string) => void;
   createFolder: (name: string, color?: FolderColor) => WorkspaceFolder;
   updateFolder: (folderId: string, patch: Partial<Pick<WorkspaceFolder, 'name' | 'color' | 'favorite'>>) => void;
   deleteFolder: (folderId: string) => void;
@@ -81,15 +91,19 @@ interface NotesState {
   setZoomLevel: (zoom: number) => void;
 
   addElement: (element: CanvasElement) => void;
-  addElements: (elements: CanvasElement[]) => void;
+  addElements: (elements: CanvasElement[], target?: { notebookId: string; sectionId: string }) => boolean;
   updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo?: boolean) => void;
+  updateElementsBatch: (updates: Array<{ id: string; patch: Partial<CanvasElement> }>, commitUndo?: boolean) => void;
+  groupElements: (ids: string[], activeGroupId?: string | null) => string | null;
+  ungroupElements: (ids: string[], activeGroupId?: string | null) => string[];
+  setElementsLocked: (ids: string[], isLocked: boolean) => void;
   moveElement: (id: string, x: number, y: number, commitUndo?: boolean) => void;
   moveElements: (ids: string[], dx: number, dy: number, commitUndo?: boolean) => void;
   deleteElement: (id: string) => Promise<void>;
   deleteElements: (ids: string[]) => Promise<void>;
   clearCanvas: () => Promise<void>;
 
-  commitUndoSnapshot: () => void;
+  commitUndoSnapshot: (elementsSnapshot?: CanvasElement[]) => void;
   undo: () => void;
   redo: () => void;
 
@@ -102,9 +116,51 @@ interface NotesState {
   hydrateFromDisk: () => Promise<boolean>;
 }
 
-function cloneElements(elements: CanvasElement[]): CanvasElement[] {
-  return JSON.parse(JSON.stringify(elements));
+type PersistedNotebookState = Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' | 'tags' |
+  'expandedGroups' | 'activeNotebookId' | 'activeSectionId'>;
+
+let pendingBackup: { key: string; value: StorageValue<PersistedNotebookState> } | undefined;
+let backupTimer: ReturnType<typeof setTimeout> | undefined;
+let backupErrorReported = false;
+
+function flushNotebookBackup(): void {
+  clearTimeout(backupTimer);
+  backupTimer = undefined;
+  if (!pendingBackup) return;
+  const { key, value } = pendingBackup;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    pendingBackup = undefined;
+    backupErrorReported = false;
+  } catch (error) {
+    if (!backupErrorReported) {
+      backupErrorReported = true;
+      console.error('[STORAGE] Could not write browser storage:', error);
+      if (!isTauriEnvironment()) {
+        window.dispatchEvent(new CustomEvent('notebook-toast', { detail: 'Browser storage is full or unavailable. Export your notebook to save a copy.' }));
+      }
+    }
+  }
 }
+
+const notebookBackup: PersistStorage<PersistedNotebookState> = {
+  getItem: (key) => {
+    const item = localStorage.getItem(key);
+    return item ? JSON.parse(item) : null;
+  },
+  setItem: (key, value) => {
+    pendingBackup = { key, value };
+    backupTimer ??= setTimeout(flushNotebookBackup, 350);
+  },
+  removeItem: (key) => {
+    clearTimeout(backupTimer);
+    backupTimer = undefined;
+    pendingBackup = undefined;
+    localStorage.removeItem(key);
+  },
+};
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flushNotebookBackup);
 
 function notebookImageKeys(notebook: Notebook, state: NotesState): Set<string> {
   const keys = new Set<string>();
@@ -159,7 +215,7 @@ export const useNotesStore = create<NotesState>()(
           activeSectionId: initialSection.id,
         });
 
-        saveNotebooksToDisk(nextNbs).catch(console.error);
+        saveNotebookToDisk(newNotebook).catch(console.error);
 
         return newNotebook;
       },
@@ -257,6 +313,9 @@ export const useNotesStore = create<NotesState>()(
       },
 
       setActiveNotebook: (id: string | null) => {
+        useUiStore.getState().setActiveGroupId(null);
+        useUiStore.getState().clearSelection();
+        useUiStore.getState().setEditingId(null);
         if (!id) {
           set({ activeNotebookId: null, activeSectionId: null });
           return;
@@ -305,6 +364,66 @@ export const useNotesStore = create<NotesState>()(
         if (updated) {
           saveNotebookToDisk(updated).catch(console.error);
         }
+      },
+
+      addResource: (notebookId, resource) => {
+        const title = resource.title.trim();
+        const url = resource.url.trim();
+        if (!url) return null;
+        const entry: NotebookResource = {
+          id: crypto.randomUUID(),
+          kind: resource.kind,
+          title: title || url,
+          url,
+          pinned: Boolean(resource.pinned),
+          createdAt: Date.now(),
+        };
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === notebookId
+              ? { ...nb, resources: [entry, ...(nb.resources ?? [])], updatedAt: Date.now() }
+              : nb
+          ),
+        }));
+        const updated = get().notebooks.find((nb) => nb.id === notebookId);
+        if (updated) saveNotebookToDisk(updated).catch(console.error);
+        return entry;
+      },
+
+      updateResource: (notebookId, resourceId, patch) => {
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== notebookId
+              ? nb
+              : {
+                  ...nb,
+                  resources: (nb.resources ?? []).map((item) =>
+                    item.id !== resourceId
+                      ? item
+                      : {
+                          ...item,
+                          ...patch,
+                          title: patch.title !== undefined ? patch.title.trim() || item.title : item.title,
+                          url: patch.url !== undefined ? patch.url.trim() || item.url : item.url,
+                        }
+                  ),
+                }
+          ),
+        }));
+        const updated = get().notebooks.find((nb) => nb.id === notebookId);
+        if (updated) saveNotebookToDisk(updated).catch(console.error);
+      },
+
+      removeResource: (notebookId, resourceId) => {
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== notebookId
+              ? nb
+              : { ...nb, resources: (nb.resources ?? []).filter((item) => item.id !== resourceId) }
+          ),
+        }));
+        const updated = get().notebooks.find((nb) => nb.id === notebookId);
+        if (updated) saveNotebookToDisk(updated).catch(console.error);
       },
 
       createFolder: (name: string, color?: FolderColor) => {
@@ -499,6 +618,9 @@ export const useNotesStore = create<NotesState>()(
       },
 
       setActiveSection: (sectionId: string | null) => {
+        useUiStore.getState().setActiveGroupId(null);
+        useUiStore.getState().clearSelection();
+        useUiStore.getState().setEditingId(null);
         set({ activeSectionId: sectionId });
       },
 
@@ -513,6 +635,7 @@ export const useNotesStore = create<NotesState>()(
       })),
 
       navigateToSection: (notebookId: string, sectionId: string) => {
+        useUiStore.getState().setActiveGroupId(null);
         try {
           localStorage.setItem('notebook_last_opened_notebook', notebookId);
         } catch (_) {}
@@ -666,7 +789,7 @@ export const useNotesStore = create<NotesState>()(
 
         const currentElements = currentSection.elements;
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, cloneElements(currentElements)].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, currentElements].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -687,19 +810,21 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      addElements: (elements: CanvasElement[]) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
-        if (!activeNotebookId || !activeSectionId || elements.length === 0) return;
+      addElements: (elements, target) => {
+        const { notebooks, undoStacks } = get();
+        const activeNotebookId = target?.notebookId ?? get().activeNotebookId;
+        const activeSectionId = target?.sectionId ?? get().activeSectionId;
+        if (!activeNotebookId || !activeSectionId || elements.length === 0) return false;
 
         const currentSection = notebooks
           .find((nb) => nb.id === activeNotebookId)
           ?.sections.find((sec) => sec.id === activeSectionId);
 
-        if (!currentSection) return;
+        if (!currentSection) return false;
 
         const currentElements = currentSection.elements;
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, cloneElements(currentElements)].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, currentElements].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -718,6 +843,7 @@ export const useNotesStore = create<NotesState>()(
               : nb
           ),
         }));
+        return true;
       },
 
       updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo = true) => {
@@ -737,7 +863,7 @@ export const useNotesStore = create<NotesState>()(
           const currentStack = undoStacks[activeSectionId] || [];
           nextUndoStacks = {
             ...undoStacks,
-            [activeSectionId]: [...currentStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS),
+            [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
           };
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
@@ -756,6 +882,181 @@ export const useNotesStore = create<NotesState>()(
                           ...sec,
                           elements: sec.elements.map((el) =>
                             el.id === id ? ({ ...el, ...patch } as CanvasElement) : el
+                          ),
+                        }
+                      : sec
+                  ),
+                }
+              : nb
+          ),
+        }));
+      },
+
+      updateElementsBatch: (updates, commitUndo = false) => {
+        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+        if (!activeNotebookId || !activeSectionId || updates.length === 0) return;
+
+        const currentSection = notebooks
+          .find((nb) => nb.id === activeNotebookId)
+          ?.sections.find((sec) => sec.id === activeSectionId);
+        if (!currentSection) return;
+
+        const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
+        let nextUndoStacks = undoStacks;
+        let nextRedoStacks = get().redoStacks;
+
+        if (commitUndo) {
+          const currentStack = undoStacks[activeSectionId] || [];
+          nextUndoStacks = {
+            ...undoStacks,
+            [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+          };
+          nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
+        }
+
+        set((state) => ({
+          undoStacks: nextUndoStacks,
+          redoStacks: nextRedoStacks,
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === activeNotebookId
+              ? {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id === activeSectionId
+                      ? {
+                          ...sec,
+                          elements: sec.elements.map((el) => {
+                            const patch = patchMap.get(el.id);
+                            return patch ? ({ ...el, ...patch } as CanvasElement) : el;
+                          }),
+                        }
+                      : sec
+                  ),
+                }
+              : nb
+          ),
+        }));
+      },
+
+      groupElements: (ids, activeGroupId = null) => {
+        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+        if (!activeNotebookId || !activeSectionId || ids.length < 2) return null;
+
+        const currentSection = notebooks
+          .find((nb) => nb.id === activeNotebookId)
+          ?.sections.find((sec) => sec.id === activeSectionId);
+        if (!currentSection) return null;
+
+        const { elements: nextElements, groupId } = groupElementsInList(
+          currentSection.elements,
+          ids,
+          activeGroupId
+        );
+        if (!groupId) return null;
+
+        const currentStack = undoStacks[activeSectionId] || [];
+        const nextUndoStacks = {
+          ...undoStacks,
+          [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+        };
+
+        set((state) => ({
+          undoStacks: nextUndoStacks,
+          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === activeNotebookId
+              ? {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id === activeSectionId ? { ...sec, elements: nextElements } : sec
+                  ),
+                }
+              : nb
+          ),
+        }));
+        return groupId;
+      },
+
+      ungroupElements: (ids, activeGroupId = null) => {
+        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+        if (!activeNotebookId || !activeSectionId || ids.length === 0) return [];
+
+        const currentSection = notebooks
+          .find((nb) => nb.id === activeNotebookId)
+          ?.sections.find((sec) => sec.id === activeSectionId);
+        if (!currentSection) return [];
+
+        const { elements: nextElements, ungroupedGroupIds } = ungroupElementsInList(
+          currentSection.elements,
+          ids,
+          activeGroupId
+        );
+        if (ungroupedGroupIds.length === 0) return [];
+
+        const currentStack = undoStacks[activeSectionId] || [];
+        const nextUndoStacks = {
+          ...undoStacks,
+          [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+        };
+
+        set((state) => ({
+          undoStacks: nextUndoStacks,
+          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === activeNotebookId
+              ? {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id === activeSectionId ? { ...sec, elements: nextElements } : sec
+                  ),
+                }
+              : nb
+          ),
+        }));
+        return ungroupedGroupIds;
+      },
+
+      setElementsLocked: (ids: string[], isLocked: boolean) => {
+        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+        if (!activeNotebookId || !activeSectionId || ids.length === 0) return;
+
+        const currentSection = notebooks
+          .find((nb) => nb.id === activeNotebookId)
+          ?.sections.find((sec) => sec.id === activeSectionId);
+
+        if (!currentSection) return;
+
+        const idSet = new Set(ids);
+        const hasChange = currentSection.elements.some(
+          (el) => idSet.has(el.id) && (el.type === 'image' || el.type === 'pdf-page') && el.isLocked !== isLocked
+        );
+        if (!hasChange) return;
+
+        const currentStack = undoStacks[activeSectionId] || [];
+        const nextUndoStacks = {
+          ...undoStacks,
+          [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+        };
+
+        set((state) => ({
+          undoStacks: nextUndoStacks,
+          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === activeNotebookId
+              ? {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id === activeSectionId
+                      ? {
+                          ...sec,
+                          elements: sec.elements.map((el) =>
+                            idSet.has(el.id) && (el.type === 'image' || el.type === 'pdf-page')
+                              ? { ...el, isLocked }
+                              : el
                           ),
                         }
                       : sec
@@ -799,7 +1100,7 @@ export const useNotesStore = create<NotesState>()(
           const currentStack = undoStacks[activeSectionId] || [];
           nextUndoStacks = {
             ...undoStacks,
-            [activeSectionId]: [...currentStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS),
+            [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
           };
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
@@ -817,7 +1118,7 @@ export const useNotesStore = create<NotesState>()(
                       ? {
                           ...sec,
                           elements: sec.elements.map((el) => {
-                            if (!idSet.has(el.id)) return el;
+                            if (!idSet.has(el.id) || ('isLocked' in el && el.isLocked)) return el;
                             if (el.type === 'arrow') {
                               const nextStartX = el.startX + dx;
                               const nextStartY = el.startY + dy;
@@ -864,7 +1165,10 @@ export const useNotesStore = create<NotesState>()(
         // Orphaned blobs are cleaned up by collectGarbage() on next app start.
 
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
+        const remaining = normalizeSectionGroups(
+          currentSection.elements.filter((el) => !idSet.has(el.id))
+        );
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -878,7 +1182,7 @@ export const useNotesStore = create<NotesState>()(
                     sec.id === activeSectionId
                       ? {
                           ...sec,
-                          elements: sec.elements.filter((el) => !idSet.has(el.id)),
+                          elements: remaining,
                         }
                       : sec
                   ),
@@ -886,6 +1190,11 @@ export const useNotesStore = create<NotesState>()(
               : nb
           ),
         }));
+
+        const { activeGroupId, setActiveGroupId } = useUiStore.getState();
+        if (activeGroupId && !remaining.some((el) => isElementInGroup(el, activeGroupId))) {
+          setActiveGroupId(null);
+        }
       },
 
       deleteElement: async (id: string) => {
@@ -907,7 +1216,7 @@ export const useNotesStore = create<NotesState>()(
         // Orphaned blobs are cleaned up by collectGarbage() on next app start.
 
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -924,9 +1233,11 @@ export const useNotesStore = create<NotesState>()(
               : nb
           ),
         }));
+        useUiStore.getState().setActiveGroupId(null);
+        useUiStore.getState().clearSelection();
       },
 
-      commitUndoSnapshot: () => {
+      commitUndoSnapshot: (elementsSnapshot?: CanvasElement[]) => {
         const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
         if (!activeNotebookId || !activeSectionId) return;
 
@@ -937,7 +1248,7 @@ export const useNotesStore = create<NotesState>()(
         if (!currentSection) return;
 
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, elementsSnapshot ?? currentSection.elements].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -962,7 +1273,7 @@ export const useNotesStore = create<NotesState>()(
         const nextUndoStack = stack.slice(0, -1);
 
         const currentRedoStack = redoStacks[activeSectionId] || [];
-        const nextRedoStack = [...currentRedoStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS);
+        const nextRedoStack = [...currentRedoStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextUndoStack },
@@ -974,13 +1285,17 @@ export const useNotesStore = create<NotesState>()(
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
                     sec.id === activeSectionId
-                      ? { ...sec, elements: cloneElements(previousElements) }
+                      ? { ...sec, elements: previousElements }
                       : sec
                   ),
                 }
               : nb
           ),
         }));
+        const { activeGroupId, setActiveGroupId } = useUiStore.getState();
+        if (activeGroupId && !previousElements.some((el) => isElementInGroup(el, activeGroupId))) {
+          setActiveGroupId(null);
+        }
       },
 
       redo: () => {
@@ -1000,7 +1315,7 @@ export const useNotesStore = create<NotesState>()(
         const nextRedoStack = stack.slice(0, -1);
 
         const currentUndoStack = undoStacks[activeSectionId] || [];
-        const nextUndoStack = [...currentUndoStack, cloneElements(currentSection.elements)].slice(-MAX_UNDO_STEPS);
+        const nextUndoStack = [...currentUndoStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextUndoStack },
@@ -1012,13 +1327,17 @@ export const useNotesStore = create<NotesState>()(
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
                     sec.id === activeSectionId
-                      ? { ...sec, elements: cloneElements(nextElements) }
+                      ? { ...sec, elements: nextElements }
                       : sec
                   ),
                 }
               : nb
           ),
         }));
+        const { activeGroupId, setActiveGroupId } = useUiStore.getState();
+        if (activeGroupId && !nextElements.some((el) => isElementInGroup(el, activeGroupId))) {
+          setActiveGroupId(null);
+        }
       },
 
       setNotebooks: (notebooks: Notebook[]) => {
@@ -1103,6 +1422,7 @@ export const useNotesStore = create<NotesState>()(
     }),
     {
       name: 'notebook-v1',
+      storage: notebookBackup,
       version: SCHEMA_VERSION,
       partialize: (s) => ({
         notebooks: s.notebooks,
@@ -1160,34 +1480,29 @@ export const useNotesStore = create<NotesState>()(
   )
 );
 
-// Auto-save debounced subscriber to persist all changes to ~/Documents/Notebook/notebooks.json
+// Debounce writes while editing or moving the canvas.
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let lastSavedOrganization: {
-  folders: WorkspaceFolder[];
-  tags: WorkspaceTag[];
-  expandedGroups: Record<string, boolean>;
-  notebooks: Notebook[];
-} | null = null;
-useNotesStore.subscribe((state) => {
-  const organization = { folders: state.folders, tags: state.tags, expandedGroups: state.expandedGroups };
-  if (
-    lastSavedOrganization &&
-    lastSavedOrganization.folders === state.folders &&
-    lastSavedOrganization.tags === state.tags &&
-    lastSavedOrganization.expandedGroups === state.expandedGroups &&
-    lastSavedOrganization.notebooks === state.notebooks
-  ) return;
-  lastSavedOrganization = { ...organization, notebooks: state.notebooks };
+
+export async function flushNotebookStorage(): Promise<boolean> {
+  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  autoSaveTimer = null;
+  flushNotebookBackup();
+  if (!isTauriEnvironment()) return true;
+  const { notebooks, folders, tags, expandedGroups } = useNotesStore.getState();
+  const results = await Promise.all([
+    saveNotebooksToDisk(notebooks),
+    saveWorkspaceOrganization({ folders, tags, expandedGroups }),
+  ]);
+  return results.every(Boolean);
+}
+
+useNotesStore.subscribe((state, previous) => {
+  if (!isTauriEnvironment()) return;
+  if (state.folders === previous.folders && state.tags === previous.tags &&
+      state.expandedGroups === previous.expandedGroups && state.notebooks === previous.notebooks) return;
   if (autoSaveTimer) clearTimeout(autoSaveTimer);
   autoSaveTimer = setTimeout(() => {
-    saveNotebooksToDisk(state.notebooks).catch((err) => {
-      console.warn('[STORAGE] Failed to auto-save to Documents:', err);
-    });
-    saveWorkspaceOrganization({
-      folders: state.folders,
-      tags: state.tags,
-      expandedGroups: state.expandedGroups,
-    }).catch((err) => console.warn('[STORAGE] Failed to save organization:', err));
+    void flushNotebookStorage().catch((error) => console.warn('[STORAGE] Autosave failed:', error));
   }, 350);
 });
 
