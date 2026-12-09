@@ -9,11 +9,20 @@ import {
 import { GripHorizontal } from 'lucide-react';
 import { PdfPageElement, PdfPageTextLayer } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { getPageImageUrl, getPageText } from '../../store/imageStore';
 import { ElementQuickActions } from './ElementQuickActions';
-import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
+  type DragSnapSession,
+  collectNeighborBoxes,
+  computeResizeSnap,
+  createDragSnapSession,
+} from '../../utils/canvasAlignment';
+import {
+  applyLiveDragTransforms,
+  clearLiveDragTransforms,
   enterGroupFromElement,
   prepareDragSelectionForElement,
   selectElementAtScope,
@@ -42,6 +51,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     startY: number;
     draggedIds: string[];
     startPositions: Record<string, { type: string; x: number; y: number }>;
+    snapSession: DragSnapSession | null;
   } | null>(null);
 
   // Resize interaction refs
@@ -54,6 +64,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     startX: number;
     startY: number;
     handle: 'se' | 'sw';
+    neighbors: CanvasBox[];
   } | null>(null);
   const currentDimensionsRef = useRef({ width: element.width, height: element.height });
 
@@ -196,6 +207,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         startY: posRef.current.y,
         draggedIds,
         startPositions,
+        snapSession: activeSec ? createDragSnapSession(activeSec.elements, draggedIds) : null,
       };
     },
     [element, activeTool, setSelectedId, setActiveGroupId]
@@ -209,34 +221,36 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
     const zoom = activeSec?.viewport.zoom ?? 1;
 
-    const dxCanvas = (e.clientX - dragStartRef.current.clientX) / zoom;
-    const dyCanvas = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+    const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
     if (Math.abs(e.clientX - dragStartRef.current.clientX) > 3 || Math.abs(e.clientY - dragStartRef.current.clientY) > 3) {
       didDragRef.current = true;
     }
+    const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+      zoom,
+      disableSnap: e.altKey,
+      snapToGrid: useSettingsStore.getState().snapToGrid,
+    });
+    const dxCanvas = snap ? snap.dx : rawDx;
+    const dyCanvas = snap ? snap.dy : rawDy;
+    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
 
     const draggedIds = dragStartRef.current.draggedIds;
-    for (const id of draggedIds) {
-      const orig = dragStartRef.current.startPositions[id];
-      if (orig) {
-        const nextX = orig.x + dxCanvas;
-        const nextY = orig.y + dyCanvas;
-        const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-        if (node) {
-          if (orig.type === 'arrow') {
-            node.style.transform = `translate(${dxCanvas}px, ${dyCanvas}px)`;
-          } else {
-            node.style.transform = `translate(${nextX}px, ${nextY}px)`;
-          }
-        }
-        if (id === element.id) {
-          posRef.current = { x: nextX, y: nextY };
-        }
-      }
+    const offsets = draggedIds
+      .map((id) => {
+        const orig = dragStartRef.current?.startPositions[id];
+        return orig ? { id, type: orig.type as any, x: orig.x, y: orig.y } : null;
+      })
+      .filter((item): item is { id: string; type: any; x: number; y: number } => item !== null);
+    applyLiveDragTransforms(offsets, activeSec?.elements ?? [], dxCanvas, dyCanvas);
+    const selfOrig = dragStartRef.current.startPositions[element.id];
+    if (selfOrig) {
+      posRef.current = { x: selfOrig.x + dxCanvas, y: selfOrig.y + dyCanvas };
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (isDraggingRef.current && dragStartRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -250,27 +264,33 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
       const zoom = activeSec?.viewport.zoom ?? 1;
 
-      const dxCanvas = (e.clientX - dragStartRef.current.clientX) / zoom;
-      const dyCanvas = (e.clientY - dragStartRef.current.clientY) / zoom;
+      const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+      const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
+      const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+        zoom,
+        disableSnap: e.altKey,
+        snapToGrid: useSettingsStore.getState().snapToGrid,
+      });
+      const dxCanvas = snap ? snap.dx : rawDx;
+      const dyCanvas = snap ? snap.dy : rawDy;
       const draggedIds = dragStartRef.current.draggedIds;
       const startPositions = dragStartRef.current.startPositions;
       dragStartRef.current = null;
 
-      // Clear temporary CSS transform on all dragged arrows so SVG paths take over at new coords
-      for (const id of draggedIds) {
-        const orig = startPositions[id];
-        if (orig?.type === 'arrow') {
-          const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-          if (node) {
-            node.style.transform = '';
-          }
-        }
-      }
+      clearLiveDragTransforms(
+        draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' }))
+      );
 
       if (draggedIds.length > 1) {
         moveElements(draggedIds, dxCanvas, dyCanvas, true);
       } else {
-        moveElement(element.id, posRef.current.x, posRef.current.y, true);
+        const startSelf = startPositions[element.id];
+        moveElement(
+          element.id,
+          (startSelf ? startSelf.x : element.x) + dxCanvas,
+          (startSelf ? startSelf.y : element.y) + dyCanvas,
+          true
+        );
       }
     }
   };
@@ -282,6 +302,11 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     e.preventDefault();
     if (e.button !== 0) return;
 
+    const state = useNotesStore.getState();
+    const activeSec = state.notebooks
+      .find((n) => n.id === state.activeNotebookId)
+      ?.sections.find((s) => s.id === state.activeSectionId);
+
     e.currentTarget.setPointerCapture(e.pointerId);
     isResizingRef.current = true;
     resizeStartRef.current = {
@@ -292,6 +317,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       startX: posRef.current.x,
       startY: posRef.current.y,
       handle,
+      neighbors: activeSec ? collectNeighborBoxes(activeSec.elements, new Set([element.id])) : [],
     };
   };
 
@@ -310,6 +336,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
 
     let nextWidth = start.startWidth;
     let nextHeight = start.startHeight;
+    let nextX = start.startX;
 
     if (start.handle === 'se') {
       nextWidth = Math.max(160, Math.round(start.startWidth + dx));
@@ -317,22 +344,45 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     } else if (start.handle === 'sw') {
       nextWidth = Math.max(160, Math.round(start.startWidth - dx));
       nextHeight = Math.max(120, Math.round(nextWidth / aspectRatio));
-      const nextX = start.startX - (nextWidth - start.startWidth);
-      posRef.current = { ...posRef.current, x: nextX };
+      nextX = start.startX - (nextWidth - start.startWidth);
+    }
+
+    const snapped = computeResizeSnap(
+      { x: nextX, y: start.startY, width: nextWidth, height: nextHeight },
+      start.handle,
+      start.neighbors,
+      {
+        zoom,
+        disableSnap: e.altKey,
+        snapToGrid: useSettingsStore.getState().snapToGrid,
+        aspectRatio,
+        minWidth: 160,
+        minHeight: 120,
+      }
+    );
+    useUiStore.getState().setAlignmentGuides(snapped.guides);
+
+    const finalX = Math.round(snapped.box.x);
+    const finalW = Math.max(160, Math.round(snapped.box.width));
+    const finalH = Math.max(120, Math.round(snapped.box.height));
+
+    if (start.handle === 'sw') {
+      posRef.current = { ...posRef.current, x: finalX };
       if (cardRef.current) {
-        cardRef.current.style.transform = `translate(${nextX}px, ${posRef.current.y}px)`;
+        cardRef.current.style.transform = `translate(${finalX}px, ${posRef.current.y}px)`;
       }
     }
 
-    currentDimensionsRef.current = { width: nextWidth, height: nextHeight };
+    currentDimensionsRef.current = { width: finalW, height: finalH };
 
     if (cardRef.current) {
-      cardRef.current.style.width = `${nextWidth}px`;
-      cardRef.current.style.height = `${nextHeight}px`;
+      cardRef.current.style.width = `${finalW}px`;
+      cardRef.current.style.height = `${finalH}px`;
     }
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (isResizingRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);

@@ -15,27 +15,13 @@ import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import type { Editor } from '@tiptap/core';
 import 'katex/dist/katex.min.css';
-import {
-  Bold,
-  Check,
-  Code,
-  Eraser,
-  GripHorizontal,
-  Heading1,
-  Heading2,
-  Italic,
-  List,
-  ListChecks,
-  ListOrdered,
-  Quote,
-  Sigma,
-  SquareCode,
-  Strikethrough,
-  Underline,
-} from 'lucide-react';
+import { GripHorizontal } from 'lucide-react';
 import { TextElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
+import { useThemeStore } from '../../store/useThemeStore';
+import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
 import { detectCodeLanguage, looksLikeRawCode, lowlight } from '../../utils/codeHighlight';
 import {
   cleanRichPastedHtml,
@@ -46,8 +32,21 @@ import {
 } from '../../utils/markdownNote';
 import { BlockMath, InlineMath } from './MathExtension';
 import { ElementQuickActions } from './ElementQuickActions';
-import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
+  SlashCommandMenu,
+  filterSlashCommands,
+  type SlashCommandItem,
+} from './SlashCommandMenu';
+import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import {
+  type DragSnapSession,
+  collectNeighborBoxes,
+  computeResizeSnap,
+  createDragSnapSession,
+} from '../../utils/canvasAlignment';
+import {
+  applyLiveDragTransforms,
+  clearLiveDragTransforms,
   enterGroupFromElement,
   prepareDragSelectionForElement,
   toggleElementSelectionAtScope,
@@ -60,176 +59,12 @@ interface TextCardProps {
 /** How long typing stays local before it is written to the (persisted) store. */
 const CONTENT_COMMIT_DELAY = 140;
 
-const BAR_BUTTON =
-  'w-6 h-6 rounded-md flex items-center justify-center transition cursor-pointer active:scale-90';
-const BAR_BUTTON_ON = 'note-format-active';
-const BAR_BUTTON_OFF =
-  'text-gray-600 dark:text-gray-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.12]';
-
-/** Compact formatting row shown above a note while it is being edited. */
-const NoteFormatBar: FC<{ editor: Editor | null; onDone: () => void; onAction: () => void }> = ({
-  editor,
-  onDone,
-  onAction,
-}) => {
-  if (!editor) return null;
-
-  const active = (name: string, attrs?: Record<string, unknown>) => editor.isActive(name, attrs);
-  const run = (fn: () => void) => () => {
-    fn();
-    editor.commands.focus();
-    // Marks and node types can change without changing the doc (e.g. toggling
-    // bold on an empty selection), so refresh the bar's active states ourselves.
-    onAction();
-  };
-  const btnClass = (isOn: boolean) => `${BAR_BUTTON} ${isOn ? BAR_BUTTON_ON : BAR_BUTTON_OFF}`;
-
-  return (
-    <div
-      data-note-format-bar
-      // Keep focus in the editor so pressing a button never blurs (and possibly
-      // deletes) the note we are editing.
-      onMouseDown={(e) => e.preventDefault()}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-      role="group" aria-label="Note formatting"
-      className="app-material note-format-bar animate-fade-in"
-    >
-      <button
-        type="button"
-        title="Bold (⌘B)"
-        onClick={run(() => editor.chain().toggleBold().run())}
-        className={btnClass(active('bold'))}
-      >
-        <Bold size={13} />
-      </button>
-      <button
-        type="button"
-        title="Italic (⌘I)"
-        onClick={run(() => editor.chain().toggleItalic().run())}
-        className={btnClass(active('italic'))}
-      >
-        <Italic size={13} />
-      </button>
-      <button
-        type="button"
-        title="Underline (⌘U)"
-        onClick={run(() => editor.chain().toggleUnderline().run())}
-        className={btnClass(active('underline'))}
-      >
-        <Underline size={13} />
-      </button>
-      <button
-        type="button"
-        title="Strikethrough"
-        onClick={run(() => editor.chain().toggleStrike().run())}
-        className={btnClass(active('strike'))}
-      >
-        <Strikethrough size={13} />
-      </button>
-      <button
-        type="button"
-        title="Inline code"
-        onClick={run(() => editor.chain().toggleCode().run())}
-        className={btnClass(active('code'))}
-      >
-        <Code size={13} />
-      </button>
-      <button
-        type="button"
-        title="Code block (type ``` at the start of a line)"
-        onClick={run(() => editor.chain().toggleCodeBlock().run())}
-        className={btnClass(active('codeBlock'))}
-      >
-        <SquareCode size={13} />
-      </button>
-      <button
-        type="button"
-        title="Insert LaTeX math (or type $...$)"
-        onClick={() => {
-          const { from, to } = editor.state.selection;
-          const selected = from !== to ? editor.state.doc.textBetween(from, to, ' ').trim() : '';
-          editor.chain().focus().insertContent({ type: 'inlineMath', attrs: { latex: selected } }).run();
-          onAction();
-        }}
-        className={`${BAR_BUTTON} ${BAR_BUTTON_OFF}`}
-      >
-        <Sigma size={13} />
-      </button>
-
-      <span className="w-px h-4 mx-0.5 bg-black/10 dark:bg-white/15 shrink-0" />
-
-      <button
-        type="button"
-        title="Heading 1 (type # at the start of a line)"
-        onClick={run(() => editor.chain().toggleHeading({ level: 1 }).run())}
-        className={btnClass(active('heading', { level: 1 }))}
-      >
-        <Heading1 size={13} />
-      </button>
-      <button
-        type="button"
-        title="Heading 2 (type ## at the start of a line)"
-        onClick={run(() => editor.chain().toggleHeading({ level: 2 }).run())}
-        className={btnClass(active('heading', { level: 2 }))}
-      >
-        <Heading2 size={13} />
-      </button>
-      <button
-        type="button"
-        title="Bullet list (type - or * at the start of a line)"
-        onClick={run(() => editor.chain().toggleBulletList().run())}
-        className={btnClass(active('bulletList'))}
-      >
-        <List size={13} />
-      </button>
-      <button
-        type="button"
-        title="Numbered list (type 1. at the start of a line)"
-        onClick={run(() => editor.chain().toggleOrderedList().run())}
-        className={btnClass(active('orderedList'))}
-      >
-        <ListOrdered size={13} />
-      </button>
-      <button
-        type="button"
-        title="Checklist (type [] at the start of a line)"
-        onClick={run(() => editor.chain().toggleTaskList().run())}
-        className={btnClass(active('taskList'))}
-      >
-        <ListChecks size={13} />
-      </button>
-      <button
-        type="button"
-        title="Quote (type > at the start of a line)"
-        onClick={run(() => editor.chain().toggleBlockquote().run())}
-        className={btnClass(active('blockquote'))}
-      >
-        <Quote size={13} />
-      </button>
-
-      <span className="w-px h-4 mx-0.5 bg-black/10 dark:bg-white/15 shrink-0" />
-
-      <button
-        type="button"
-        title="Clear formatting"
-        onClick={run(() => editor.chain().unsetAllMarks().clearNodes().run())}
-        className={`${BAR_BUTTON} ${BAR_BUTTON_OFF}`}
-      >
-        <Eraser size={13} />
-      </button>
-      <button
-        type="button"
-        title="Done (Esc)"
-        onClick={onDone}
-        className={`${BAR_BUTTON} ${BAR_BUTTON_ON}`}
-      >
-        <Check size={13} />
-      </button>
-    </div>
-  );
-};
+interface SlashMenuState {
+  from: number;
+  to: number;
+  query: string;
+  coords: { left: number; top: number; bottom: number };
+}
 
 const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -261,6 +96,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     startY: number;
     draggedIds: string[];
     startPositions: Record<string, { type: string; x: number; y: number }>;
+    snapSession: DragSnapSession | null;
   } | null>(null);
 
   // Resize handling
@@ -270,9 +106,12 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const resizeStartRef = useRef<{
     clientX: number;
     clientY: number;
+    startX: number;
+    startY: number;
     startWidth: number;
     startHeight: number;
     startFontSize: number;
+    neighbors: CanvasBox[];
   } | null>(null);
   const currentWidthRef = useRef(element.width || 340);
   const currentFontSizeRef = useRef(element.fontSize || 18);
@@ -287,8 +126,68 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const wasEditingRef = useRef(false);
   // One undo entry per editing session, taken lazily on the first real change.
   const snapshotTakenRef = useRef(false);
-  // Bumped after a toolbar command so the format bar re-reads editor.isActive().
-  const [, refreshFormatBar] = useState(0);
+  const [slashState, setSlashState] = useState<SlashMenuState | null>(null);
+  const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+  const slashStateRef = useRef<SlashMenuState | null>(null);
+  slashStateRef.current = slashState;
+  const slashItemsRef = useRef<SlashCommandItem[]>([]);
+  const slashIndexRef = useRef(0);
+  slashIndexRef.current = slashSelectedIndex;
+
+  const filteredSlashItems = slashState ? filterSlashCommands(slashState.query) : [];
+  slashItemsRef.current = filteredSlashItems;
+
+  const executeSlashItem = useCallback((item: SlashCommandItem) => {
+    const ed = editorRef.current;
+    const currentSlash = slashStateRef.current;
+    if (!ed || !currentSlash) return;
+    slashStateRef.current = null;
+    setSlashState(null);
+    item.run(ed, { from: currentSlash.from, to: currentSlash.to });
+  }, []);
+  const executeSlashItemRef = useRef(executeSlashItem);
+  executeSlashItemRef.current = executeSlashItem;
+
+  const syncSlashTrigger = useCallback((ed: Editor) => {
+    if (!ed.isEditable || !ed.state.selection.empty || ed.isActive('codeBlock')) {
+      if (slashStateRef.current) {
+        slashStateRef.current = null;
+        setSlashState(null);
+      }
+      return;
+    }
+
+    const { $from } = ed.state.selection;
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\uFFFC');
+    const match = /(?:^|\s)(\/([^\s/]*))$/.exec(textBefore);
+    if (!match) {
+      if (slashStateRef.current) {
+        slashStateRef.current = null;
+        setSlashState(null);
+      }
+      return;
+    }
+
+    const token = match[1];
+    const query = match[2] ?? '';
+    const from = $from.pos - token.length;
+    const to = $from.pos;
+    const prevQuery = slashStateRef.current?.query;
+    const coords = ed.view.coordsAtPos($from.pos);
+
+    const nextState: SlashMenuState = {
+      from,
+      to,
+      query,
+      coords: { left: coords.left, top: coords.top, bottom: coords.bottom },
+    };
+    slashStateRef.current = nextState;
+    setSlashState(nextState);
+    if (prevQuery !== query) {
+      slashIndexRef.current = 0;
+      setSlashSelectedIndex(0);
+    }
+  }, []);
 
   /**
    * Writes the editor HTML to the store. Content changes never push an undo
@@ -307,8 +206,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
       lastCommittedHtmlRef.current = html;
       store.updateElement(element.id, { content: html }, false);
+      if (element.height === null) {
+        requestAnimationFrame(() => useNotesStore.getState().reconcileConnectors());
+      }
     },
-    [element.id]
+    [element.id, element.height]
   );
 
   const flushPending = useCallback(() => {
@@ -362,6 +264,35 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         autocapitalize: 'sentences',
       },
       handleKeyDown(_view, event) {
+        if (slashStateRef.current && slashItemsRef.current.length > 0) {
+          const len = slashItemsRef.current.length;
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            const next = (slashIndexRef.current + 1) % len;
+            slashIndexRef.current = next;
+            setSlashSelectedIndex(next);
+            return true;
+          }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            const prev = (slashIndexRef.current - 1 + len) % len;
+            slashIndexRef.current = prev;
+            setSlashSelectedIndex(prev);
+            return true;
+          }
+          if (event.key === 'Enter' || event.key === 'Tab') {
+            event.preventDefault();
+            const chosen = slashItemsRef.current[slashIndexRef.current] ?? slashItemsRef.current[0];
+            if (chosen) executeSlashItemRef.current(chosen);
+            return true;
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            slashStateRef.current = null;
+            setSlashState(null);
+            return true;
+          }
+        }
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           exitEditingRef.current();
@@ -443,7 +374,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         return false;
       },
     },
+    onSelectionUpdate: ({ editor: ed }) => {
+      syncSlashTrigger(ed);
+    },
     onUpdate: ({ editor: ed, transaction }) => {
+      syncSlashTrigger(ed);
       if (!transaction.docChanged) return;
       hasTypedRef.current = true;
 
@@ -490,6 +425,8 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       });
     } else if (!isEditing && wasEditingRef.current) {
       wasEditingRef.current = false;
+      slashStateRef.current = null;
+      setSlashState(null);
       flushPending();
     }
   }, [editor, isEditing, flushPending]);
@@ -579,7 +516,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
         const movedToControl = Boolean(
           active?.closest(
-            'button, select, input, textarea, [contenteditable="true"], [role="menu"], [data-quick-actions], [data-ai-panel], [data-note-format-bar]'
+            'button, select, input, textarea, [contenteditable="true"], [role="menu"], [data-quick-actions], [data-ai-panel], [data-slash-menu]'
           )
         );
 
@@ -644,6 +581,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       startY: posRef.current.y,
       draggedIds,
       startPositions,
+      snapSession: activeSec ? createDragSnapSession(activeSec.elements, draggedIds) : null,
     };
   };
 
@@ -655,31 +593,33 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
     const zoom = activeSec?.viewport.zoom ?? 1;
 
-    const dxCanvas = (e.clientX - dragStartRef.current.clientX) / zoom;
-    const dyCanvas = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+    const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+      zoom,
+      disableSnap: e.altKey,
+      snapToGrid: useSettingsStore.getState().snapToGrid,
+    });
+    const dxCanvas = snap ? snap.dx : rawDx;
+    const dyCanvas = snap ? snap.dy : rawDy;
+    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
 
     const draggedIds = dragStartRef.current.draggedIds;
-    for (const id of draggedIds) {
-      const orig = dragStartRef.current.startPositions[id];
-      if (orig) {
-        const nextX = orig.x + dxCanvas;
-        const nextY = orig.y + dyCanvas;
-        const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-        if (node) {
-          if (orig.type === 'arrow') {
-            node.style.transform = `translate(${dxCanvas}px, ${dyCanvas}px)`;
-          } else {
-            node.style.transform = `translate(${nextX}px, ${nextY}px)`;
-          }
-        }
-        if (id === element.id) {
-          posRef.current = { x: nextX, y: nextY };
-        }
-      }
+    const offsets = draggedIds
+      .map((id) => {
+        const orig = dragStartRef.current?.startPositions[id];
+        return orig ? { id, type: orig.type as any, x: orig.x, y: orig.y } : null;
+      })
+      .filter((item): item is { id: string; type: any; x: number; y: number } => item !== null);
+    applyLiveDragTransforms(offsets, activeSec?.elements ?? [], dxCanvas, dyCanvas);
+    const selfOrig = dragStartRef.current.startPositions[element.id];
+    if (selfOrig) {
+      posRef.current = { x: selfOrig.x + dxCanvas, y: selfOrig.y + dyCanvas };
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (isDraggingRef.current && dragStartRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -693,27 +633,33 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
       const zoom = activeSec?.viewport.zoom ?? 1;
 
-      const dxCanvas = (e.clientX - dragStartRef.current.clientX) / zoom;
-      const dyCanvas = (e.clientY - dragStartRef.current.clientY) / zoom;
+      const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+      const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
+      const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+        zoom,
+        disableSnap: e.altKey,
+        snapToGrid: useSettingsStore.getState().snapToGrid,
+      });
+      const dxCanvas = snap ? snap.dx : rawDx;
+      const dyCanvas = snap ? snap.dy : rawDy;
       const draggedIds = dragStartRef.current.draggedIds;
       const startPositions = dragStartRef.current.startPositions;
       dragStartRef.current = null;
 
-      // Clear temporary CSS transform on all dragged arrows so SVG paths take over at new coords
-      for (const id of draggedIds) {
-        const orig = startPositions[id];
-        if (orig?.type === 'arrow') {
-          const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-          if (node) {
-            node.style.transform = '';
-          }
-        }
-      }
+      clearLiveDragTransforms(
+        draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' }))
+      );
 
       if (draggedIds.length > 1) {
         moveElements(draggedIds, dxCanvas, dyCanvas, true);
       } else {
-        moveElement(element.id, posRef.current.x, posRef.current.y, true);
+        const startSelf = startPositions[element.id];
+        moveElement(
+          element.id,
+          (startSelf ? startSelf.x : element.x) + dxCanvas,
+          (startSelf ? startSelf.y : element.y) + dyCanvas,
+          true
+        );
       }
     }
   };
@@ -732,16 +678,18 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     const state = useNotesStore.getState();
     const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
     const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-    const zoom = activeSec?.viewport.zoom ?? 1;
 
-    const currentHeight = cardRef.current?.getBoundingClientRect().height ?? 60;
+    const currentHeight = cardRef.current?.offsetHeight ?? 60;
 
     resizeStartRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
+      startX: element.x,
+      startY: element.y,
       startWidth: currentWidthRef.current,
-      startHeight: currentHeight / zoom,
+      startHeight: currentHeight,
       startFontSize: currentFontSizeRef.current,
+      neighbors: activeSec ? collectNeighborBoxes(activeSec.elements, new Set([element.id])) : [],
     };
   };
 
@@ -754,19 +702,31 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
     const zoom = activeSec?.viewport.zoom ?? 1;
 
-    const dxCanvas = (e.clientX - resizeStartRef.current.clientX) / zoom;
-    const dyCanvas = (e.clientY - resizeStartRef.current.clientY) / zoom;
+    const start = resizeStartRef.current;
+    const dxCanvas = (e.clientX - start.clientX) / zoom;
+    const dyCanvas = (e.clientY - start.clientY) / zoom;
+    const snapToGrid = useSettingsStore.getState().snapToGrid;
 
     if (resizeModeRef.current === 'scale') {
-      const startW = resizeStartRef.current.startWidth;
-      const startH = Math.max(resizeStartRef.current.startHeight, 40);
-      const startSize = resizeStartRef.current.startFontSize;
+      const startW = start.startWidth;
+      const startH = Math.max(start.startHeight, 40);
+      const startSize = start.startFontSize;
 
       // Diagonal drag progress smoothly scales text font size and card width together
       const progress = (dxCanvas / startW + dyCanvas / startH) / 1.4;
       const scaleFactor = Math.max(0.25, 1 + progress);
-      const nextWidth = Math.max(100, Math.round(startW * scaleFactor));
-      const nextFontSize = Math.max(10, Math.min(160, Math.round(startSize * scaleFactor)));
+      const rawWidth = Math.max(100, Math.round(startW * scaleFactor));
+      const aspect = startW / startH;
+      const snapped = computeResizeSnap(
+        { x: start.startX, y: start.startY, width: rawWidth, height: rawWidth / aspect },
+        'se',
+        start.neighbors,
+        { zoom, disableSnap: e.altKey, snapToGrid, aspectRatio: aspect, minWidth: 100, minHeight: 24 }
+      );
+      useUiStore.getState().setAlignmentGuides(snapped.guides);
+
+      const nextWidth = Math.max(100, Math.round(snapped.box.width));
+      const nextFontSize = Math.max(10, Math.min(160, Math.round(startSize * (nextWidth / startW))));
 
       currentWidthRef.current = nextWidth;
       currentFontSizeRef.current = nextFontSize;
@@ -779,7 +739,15 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       }
     } else {
       // Width-only adjustment (word wrapping)
-      const nextWidth = Math.max(140, Math.round(resizeStartRef.current.startWidth + dxCanvas));
+      const rawWidth = Math.max(140, Math.round(start.startWidth + dxCanvas));
+      const snapped = computeResizeSnap(
+        { x: start.startX, y: start.startY, width: rawWidth, height: start.startHeight },
+        'e',
+        start.neighbors,
+        { zoom, disableSnap: e.altKey, snapToGrid, minWidth: 140, minHeight: 24 }
+      );
+      useUiStore.getState().setAlignmentGuides(snapped.guides);
+      const nextWidth = Math.max(140, Math.round(snapped.box.width));
       currentWidthRef.current = nextWidth;
       if (cardRef.current) {
         cardRef.current.style.width = `${nextWidth}px`;
@@ -788,6 +756,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (isResizingRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -870,11 +839,21 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     beginEditingAt(e.clientX, e.clientY);
   };
 
+  const activeSection = useNotesStore((state) => {
+    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+    return nb?.sections.find((s) => s.id === state.activeSectionId);
+  });
+  const appIsDark = useThemeStore((state) => state.theme === 'dark');
+  const isA4LightPaper =
+    activeSection?.kind === 'a4-pages' &&
+    !isDarkCanvasSurfaceForElement(element, activeSection, appIsDark);
+
   return (
     <div
       ref={cardRef}
       id={`card-${element.id}`}
       data-element-id={element.id}
+      data-a4-paper={isA4LightPaper ? 'light' : undefined}
       onPointerDown={handleCardPointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -889,11 +868,13 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         zIndex: element.zIndex,
       }}
     >
-      {isEditing && !isMultiSelected && (
-        <NoteFormatBar
-          editor={editor}
-          onDone={exitEditing}
-          onAction={() => refreshFormatBar((v) => v + 1)}
+      {isEditing && !isMultiSelected && slashState && filteredSlashItems.length > 0 && (
+        <SlashCommandMenu
+          items={filteredSlashItems}
+          selectedIndex={slashSelectedIndex}
+          coords={slashState.coords}
+          onSelectIndex={setSlashSelectedIndex}
+          onExecute={executeSlashItem}
         />
       )}
 
@@ -917,7 +898,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
       <div
         ref={textBodyRef}
-        className={`p-2 ${isGroupedAtScope ? 'cursor-grab active:cursor-grabbing' : 'cursor-text'} text-gray-900 dark:text-[#ECECEC] leading-relaxed outline-none`}
+        className={`p-2 ${isGroupedAtScope ? 'cursor-grab active:cursor-grabbing' : 'cursor-text'} ${
+          isA4LightPaper ? 'text-gray-900' : 'text-gray-900 dark:text-[#ECECEC]'
+        } leading-relaxed outline-none`}
         onBlur={handleBlur}
         style={{
           fontFamily: element.fontFamily || 'Comic Sans MS, Comic Neue, cursive, sans-serif',

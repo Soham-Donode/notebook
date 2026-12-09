@@ -1,6 +1,7 @@
 import { useMemo, useRef, useCallback } from 'react';
 import { useNotesStore } from '../store/useNotesStore';
 import { CanvasElement, Viewport } from '../types';
+import { computeConnectorGeometry } from '../utils/connectorGeometry';
 
 /**
  * Viewport culling margin in canvas-space pixels.
@@ -14,12 +15,12 @@ const CULL_MARGIN = 600;
  */
 function getElementBounds(el: CanvasElement): { minX: number; minY: number; maxX: number; maxY: number } {
   if (el.type === 'arrow') {
-    const offset = Math.abs(el.controlOffset ?? 30);
+    const { bounds } = computeConnectorGeometry(el);
     return {
-      minX: Math.min(el.startX, el.endX) - offset,
-      minY: Math.min(el.startY, el.endY) - offset,
-      maxX: Math.max(el.startX, el.endX) + offset,
-      maxY: Math.max(el.startY, el.endY) + offset,
+      minX: bounds.x,
+      minY: bounds.y,
+      maxX: bounds.x + bounds.width,
+      maxY: bounds.y + bounds.height,
     };
   }
 

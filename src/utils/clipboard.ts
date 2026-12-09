@@ -227,7 +227,7 @@ async function pasteImage(blob: Blob, placement: PastePlacement, notebookId: str
     width,
     height,
     imageKey,
-    isLocked: true,
+    isLocked: false,
     zIndex: (section?.elements.reduce((max, item) => Math.max(max, item.zIndex), 100) ?? 100) + 1,
   };
 

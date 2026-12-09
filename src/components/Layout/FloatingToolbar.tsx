@@ -43,8 +43,8 @@ interface FloatingToolbarProps {
 const toolbarButton = 'app-control board-button flex shrink-0 items-center justify-center rounded-full';
 
 const FONT_FAMILIES = [
-  { label: 'System', value: 'var(--font-ui)' },
   { label: 'Comic Sans MS', value: 'Comic Sans MS, Comic Neue, cursive, sans-serif' },
+  { label: 'System', value: 'var(--font-ui)' },
   { label: 'Inter', value: 'Inter, sans-serif' },
   { label: 'Times New Roman', value: 'Times New Roman, serif' },
   { label: 'Fira Code', value: 'Fira Code, monospace' },
@@ -92,10 +92,15 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   });
 
   const updateElement = useNotesStore((state) => state.updateElement);
+  const setSectionFitMode = useNotesStore((state) => state.setSectionFitMode);
   const resetViewport = useNotesStore((state) => state.resetViewport);
   const setZoomLevel = useNotesStore((state) => state.setZoomLevel);
   const clearCanvas = useNotesStore((state) => state.clearCanvas);
   const zoomPercent = Math.round((activeSection?.viewport.zoom ?? 1) * 100);
+  const isA4Section = activeSection?.kind === 'a4-pages';
+  const a4FitMode = activeSection?.a4Config?.fitMode ?? 'manual';
+  const zoomSelectValue =
+    isA4Section && a4FitMode !== 'manual' ? a4FitMode : String(zoomPercent);
 
   const selectedTextElement = activeSection?.elements.find(
     (el) => el.id === selectedId && el.type === 'text'
@@ -234,14 +239,42 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       <div className="board-capsule board-actions flex items-center">
       {activeSection && !isSidebarOpen && (
         <>
-          <select aria-label="Zoom percentage" title="Zoom percentage"
-            className="app-control board-zoom-select"
-            value={zoomPercent} onChange={(event) => setZoomLevel(Number(event.target.value) / 100)}>
-            {(ZOOM_PERCENTAGES.includes(zoomPercent)
-              ? ZOOM_PERCENTAGES
-              : [...ZOOM_PERCENTAGES, zoomPercent].sort((a, b) => a - b)
-            ).map((percent) => <option key={percent} value={percent}>{percent}%</option>)}
-          </select>
+          <div className="relative flex-none" title="Zoom percentage">
+            <span
+              aria-hidden="true"
+              className="app-control board-zoom-select inline-flex items-center justify-center pointer-events-none"
+            >
+              {zoomPercent}%
+            </span>
+            <select
+              aria-label="Zoom percentage"
+              title="Zoom percentage"
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              value={zoomSelectValue}
+              onChange={(event) => {
+                const val = event.target.value;
+                if (val === 'fit-width' || val === 'fit-page') {
+                  window.dispatchEvent(new CustomEvent('notebook-a4-fit', { detail: val }));
+                  return;
+                }
+                if (activeSection && isA4Section) {
+                  setSectionFitMode(activeSection.id, 'manual');
+                }
+                setZoomLevel(Number(val) / 100);
+              }}
+            >
+              {isA4Section && (
+                <>
+                  <option value="fit-width">Fit Width ({zoomPercent}%)</option>
+                  <option value="fit-page">Fit Page</option>
+                </>
+              )}
+              {(ZOOM_PERCENTAGES.includes(zoomPercent)
+                ? ZOOM_PERCENTAGES
+                : [...ZOOM_PERCENTAGES, zoomPercent].sort((a, b) => a - b)
+              ).map((percent) => <option key={percent} value={String(percent)}>{percent}%</option>)}
+            </select>
+          </div>
           <span aria-hidden="true" className="board-separator shrink-0" />
         </>
       )}
@@ -463,7 +496,11 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
             <button
               type="button"
               onClick={() => {
-                resetViewport();
+                if (isA4Section) {
+                  window.dispatchEvent(new CustomEvent('notebook-a4-fit', { detail: 'fit-width' }));
+                } else {
+                  resetViewport();
+                }
                 setIsMenuOpen(false);
               }}
               className="w-full px-3 py-2 rounded-lg text-left text-xs text-gray-800 dark:text-gray-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition flex items-center justify-between cursor-pointer font-medium no-drag"
@@ -541,7 +578,7 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
         </button>
       </div>
     </div>
-    {activeSection?.elements.length === 0 && activeTool === 'select' && (
+    {activeSection?.elements.length === 0 && activeSection.kind !== 'a4-pages' && activeTool === 'select' && (
       <div className="board-empty">
         <NotebookPen aria-hidden="true" size={30} strokeWidth={1.45} />
         <p className="board-empty-mouse">Double-click anywhere to start a note.</p>

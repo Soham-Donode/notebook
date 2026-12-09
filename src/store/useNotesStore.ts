@@ -1,15 +1,21 @@
 import { create } from 'zustand';
 import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import {
+  type A4DocumentConfig,
+  type A4Orientation,
+  type A4PageMeta,
+  type A4PageStyle,
   type CanvasElement,
   type FolderColor,
   type Notebook,
   type NotebookResource,
   type PageSettings,
+  DEFAULT_A4_CONFIG,
   DEFAULT_PAGE_SETTINGS,
   SCHEMA_VERSION,
   type Section,
   type SectionGroup,
+  type SectionKind,
   type Viewport,
   type WorkspaceFolder,
   type WorkspaceTag,
@@ -38,9 +44,55 @@ import {
   normalizeSectionGroups,
   ungroupElementsInList,
 } from '../utils/canvasGrouping.ts';
+import { reconcileSectionConnectors } from '../utils/connectorGeometry.ts';
+import {
+  deleteA4PageOp,
+  duplicateA4PageOp,
+  getResolvedA4Config,
+  getResolvedA4Pages,
+  insertA4PageOp,
+  reorderA4PageOp,
+  updateA4OrientationOp,
+} from '../utils/a4Pages.ts';
 
 const MAX_UNDO_STEPS = 50;
 let trashOperationInProgress = false;
+
+type SectionUndoSnapshot =
+  | CanvasElement[]
+  | {
+      elements: CanvasElement[];
+      a4Pages?: A4PageMeta[];
+      a4Config?: A4DocumentConfig;
+    };
+
+function createUndoSnapshot(section: Section, elementsOverride?: CanvasElement[]): SectionUndoSnapshot {
+  const els = elementsOverride ?? section.elements;
+  if (section.kind === 'a4-pages') {
+    return {
+      elements: els,
+      a4Pages: section.a4Pages,
+      a4Config: section.a4Config,
+    };
+  }
+  return els;
+}
+
+function snapshotElements(entry: SectionUndoSnapshot): CanvasElement[] {
+  return Array.isArray(entry) ? entry : entry.elements;
+}
+
+function applyUndoSnapshot(section: Section, entry: SectionUndoSnapshot): Section {
+  if (Array.isArray(entry)) {
+    return { ...section, elements: entry };
+  }
+  return {
+    ...section,
+    elements: entry.elements,
+    ...(entry.a4Pages !== undefined ? { a4Pages: entry.a4Pages } : {}),
+    ...(entry.a4Config !== undefined ? { a4Config: entry.a4Config } : {}),
+  };
+}
 
 interface NotesState {
   notebooks: Notebook[];
@@ -53,8 +105,8 @@ interface NotesState {
   activeSectionId: string | null;
 
   // In-memory undo/redo stacks (not persisted)
-  undoStacks: Record<string, CanvasElement[][]>;
-  redoStacks: Record<string, CanvasElement[][]>;
+  undoStacks: Record<string, SectionUndoSnapshot[]>;
+  redoStacks: Record<string, SectionUndoSnapshot[]>;
 
   // Actions
   createNotebook: (name: string, folderId?: string | null) => Notebook;
@@ -72,7 +124,24 @@ interface NotesState {
   updateFolder: (folderId: string, patch: Partial<Pick<WorkspaceFolder, 'name' | 'color' | 'favorite'>>) => void;
   deleteFolder: (folderId: string) => void;
 
-  addSection: (notebookId: string, name?: string) => Section;
+  addSection: (
+    notebookId: string,
+    name?: string,
+    options?: { kind?: SectionKind; orientation?: A4Orientation; pageStyle?: A4PageStyle }
+  ) => Section;
+  setSectionScrollState: (sectionId: string, scrollTop: number, activePageId?: string) => void;
+  setSectionFitMode: (sectionId: string, fitMode: NonNullable<A4DocumentConfig['fitMode']>) => void;
+  updateA4Config: (notebookId: string, sectionId: string, patch: Partial<A4DocumentConfig>) => void;
+  updateA4PageMeta: (notebookId: string, sectionId: string, pageIndex: number, patch: Partial<A4PageMeta>) => void;
+  insertA4Page: (sectionId: string, afterIndex: number, meta?: Partial<A4PageMeta>) => string | null;
+  duplicateA4Page: (sectionId: string, pageIndex: number) => string | null;
+  deleteA4Page: (sectionId: string, pageIndex: number) => void;
+  reorderA4Page: (sectionId: string, fromIndex: number, toIndex: number) => void;
+  importA4PagesWithElements: (
+    target: { notebookId: string; sectionId: string },
+    nextPages: A4PageMeta[],
+    addedElements: CanvasElement[]
+  ) => boolean;
   renameSection: (notebookId: string, sectionId: string, name: string) => void;
   moveSection: (notebookId: string, sectionId: string, target: SectionDropTarget) => void;
   createSectionGroup: (notebookId: string, name: string, sectionId?: string) => void;
@@ -99,6 +168,7 @@ interface NotesState {
   setElementsLocked: (ids: string[], isLocked: boolean) => void;
   moveElement: (id: string, x: number, y: number, commitUndo?: boolean) => void;
   moveElements: (ids: string[], dx: number, dy: number, commitUndo?: boolean) => void;
+  reconcileConnectors: () => void;
   deleteElement: (id: string) => Promise<void>;
   deleteElements: (ids: string[]) => Promise<void>;
   clearCanvas: () => Promise<void>;
@@ -165,7 +235,11 @@ if (typeof window !== 'undefined') window.addEventListener('pagehide', flushNote
 function notebookImageKeys(notebook: Notebook, state: NotesState): Set<string> {
   const keys = new Set<string>();
   for (const section of notebook.sections) {
-    const snapshots = [section.elements, ...(state.undoStacks[section.id] ?? []), ...(state.redoStacks[section.id] ?? [])];
+    const snapshots = [
+      section.elements,
+      ...(state.undoStacks[section.id] ?? []).map(snapshotElements),
+      ...(state.redoStacks[section.id] ?? []).map(snapshotElements),
+    ];
     for (const elements of snapshots) {
       for (const element of elements) {
         if ((element.type === 'image' || element.type === 'pdf-page') && element.imageKey) keys.add(element.imageKey);
@@ -481,10 +555,30 @@ export const useNotesStore = create<NotesState>()(
             ? { ...element, [flag]: !element[flag] } : element) }
           : section) }
         : notebook) })),
-      addSection: (notebookId: string, name?: string) => {
+      addSection: (
+        notebookId: string,
+        name?: string,
+        options?: { kind?: SectionKind; orientation?: A4Orientation; pageStyle?: A4PageStyle }
+      ) => {
+        const kind: SectionKind = options?.kind === 'a4-pages' ? 'a4-pages' : 'canvas';
+        const firstPageId = kind === 'a4-pages' ? crypto.randomUUID() : undefined;
         const newSection: Section = {
           id: crypto.randomUUID(),
-          name: name ?? 'New section',
+          ...(kind === 'a4-pages'
+            ? {
+                kind: 'a4-pages' as const,
+                a4Pages: [{ id: firstPageId! }],
+                a4Config: {
+                  ...DEFAULT_A4_CONFIG,
+                  orientation: options?.orientation ?? DEFAULT_A4_CONFIG.orientation,
+                  pageStyle: options?.pageStyle ?? DEFAULT_A4_CONFIG.pageStyle,
+                  marginMm: { ...DEFAULT_A4_CONFIG.marginMm },
+                },
+                scrollTop: 0,
+                activePageId: firstPageId,
+              }
+            : {}),
+          name: name?.trim() || 'New section',
           viewport: { x: 0, y: 0, zoom: 1 },
           elements: [],
         };
@@ -503,6 +597,322 @@ export const useNotesStore = create<NotesState>()(
         }));
 
         return newSection;
+      },
+
+      setSectionScrollState: (sectionId, scrollTop, activePageId) => {
+        const { activeNotebookId } = get();
+        if (!activeNotebookId) return;
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== activeNotebookId
+              ? nb
+              : {
+                  ...nb,
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : {
+                          ...sec,
+                          scrollTop,
+                          ...(activePageId !== undefined ? { activePageId } : {}),
+                        }
+                  ),
+                }
+          ),
+        }));
+      },
+
+      setSectionFitMode: (sectionId, fitMode) => {
+        const { activeNotebookId } = get();
+        if (!activeNotebookId) return;
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== activeNotebookId
+              ? nb
+              : {
+                  ...nb,
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : {
+                          ...sec,
+                          a4Config: {
+                            ...getResolvedA4Config(sec),
+                            fitMode,
+                          },
+                        }
+                  ),
+                }
+          ),
+        }));
+      },
+
+      updateA4Config: (notebookId, sectionId, patch) => {
+        const { notebooks, undoStacks } = get();
+        const section = notebooks.find((n) => n.id === notebookId)?.sections.find((s) => s.id === sectionId);
+        if (!section || section.kind !== 'a4-pages') return;
+
+        const prevConfig = getResolvedA4Config(section);
+        const nextConfig: A4DocumentConfig = {
+          ...prevConfig,
+          ...patch,
+          marginMm: patch.marginMm ? { ...patch.marginMm } : prevConfig.marginMm,
+        };
+        const pages = getResolvedA4Pages(section);
+        const nextElements =
+          patch.orientation && patch.orientation !== prevConfig.orientation
+            ? updateA4OrientationOp(pages, section.elements, prevConfig, nextConfig, pages)
+            : section.elements;
+
+        const currentStack = undoStacks[sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== notebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : { ...sec, a4Config: nextConfig, elements: nextElements }
+                  ),
+                }
+          ),
+        }));
+      },
+
+      updateA4PageMeta: (notebookId, sectionId, pageIndex, patch) => {
+        const { notebooks, undoStacks } = get();
+        const section = notebooks.find((n) => n.id === notebookId)?.sections.find((s) => s.id === sectionId);
+        if (!section || section.kind !== 'a4-pages') return;
+
+        const config = getResolvedA4Config(section);
+        const pages = getResolvedA4Pages(section);
+        if (pageIndex < 0 || pageIndex >= pages.length) return;
+
+        const nextPages = pages.map((p, i) => (i === pageIndex ? { ...p, ...patch } : p));
+        const nextElements =
+          patch.orientation !== undefined
+            ? updateA4OrientationOp(pages, section.elements, config, config, nextPages)
+            : section.elements;
+
+        const currentStack = undoStacks[sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== notebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : { ...sec, a4Pages: nextPages, elements: nextElements }
+                  ),
+                }
+          ),
+        }));
+      },
+
+      insertA4Page: (sectionId, afterIndex, meta) => {
+        const { activeNotebookId, notebooks, undoStacks } = get();
+        if (!activeNotebookId) return null;
+        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+        if (!section || section.kind !== 'a4-pages') return null;
+
+        const config = getResolvedA4Config(section);
+        const pages = getResolvedA4Pages(section);
+        const { pages: nextPages, elements: nextElements, insertedPage } = insertA4PageOp(
+          pages,
+          section.elements,
+          config,
+          afterIndex,
+          meta
+        );
+
+        const currentStack = undoStacks[sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== activeNotebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : { ...sec, a4Pages: nextPages, elements: nextElements, activePageId: insertedPage.id }
+                  ),
+                }
+          ),
+        }));
+        return insertedPage.id;
+      },
+
+      duplicateA4Page: (sectionId, pageIndex) => {
+        const { activeNotebookId, notebooks, undoStacks } = get();
+        if (!activeNotebookId) return null;
+        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+        if (!section || section.kind !== 'a4-pages') return null;
+
+        const config = getResolvedA4Config(section);
+        const pages = getResolvedA4Pages(section);
+        const { pages: nextPages, elements: nextElements, duplicatedPage } = duplicateA4PageOp(
+          pages,
+          section.elements,
+          config,
+          pageIndex
+        );
+
+        const currentStack = undoStacks[sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== activeNotebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : { ...sec, a4Pages: nextPages, elements: nextElements, activePageId: duplicatedPage.id }
+                  ),
+                }
+          ),
+        }));
+        return duplicatedPage.id;
+      },
+
+      deleteA4Page: (sectionId, pageIndex) => {
+        const { activeNotebookId, notebooks, undoStacks } = get();
+        if (!activeNotebookId) return;
+        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+        if (!section || section.kind !== 'a4-pages') return;
+
+        const config = getResolvedA4Config(section);
+        const pages = getResolvedA4Pages(section);
+        const { pages: nextPages, elements: nextElements } = deleteA4PageOp(
+          pages,
+          section.elements,
+          config,
+          pageIndex
+        );
+
+        const nextActivePage = nextPages[Math.max(0, Math.min(pageIndex, nextPages.length - 1))]?.id;
+        const currentStack = undoStacks[sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== activeNotebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId
+                      ? sec
+                      : {
+                          ...sec,
+                          a4Pages: nextPages,
+                          elements: nextElements,
+                          activePageId: nextActivePage,
+                        }
+                  ),
+                }
+          ),
+        }));
+        useUiStore.getState().clearSelection();
+      },
+
+      reorderA4Page: (sectionId, fromIndex, toIndex) => {
+        const { activeNotebookId, notebooks, undoStacks } = get();
+        if (!activeNotebookId) return;
+        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+        if (!section || section.kind !== 'a4-pages') return;
+
+        const config = getResolvedA4Config(section);
+        const pages = getResolvedA4Pages(section);
+        const { pages: nextPages, elements: nextElements } = reorderA4PageOp(
+          pages,
+          section.elements,
+          config,
+          fromIndex,
+          toIndex
+        );
+
+        if (nextPages === pages) return;
+        const currentStack = undoStacks[sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== activeNotebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== sectionId ? sec : { ...sec, a4Pages: nextPages, elements: nextElements }
+                  ),
+                }
+          ),
+        }));
+      },
+
+      importA4PagesWithElements: (target, nextPages, addedElements) => {
+        const { notebooks, undoStacks } = get();
+        const section = notebooks
+          .find((n) => n.id === target.notebookId)
+          ?.sections.find((s) => s.id === target.sectionId);
+        if (!section) return false;
+
+        const currentStack = undoStacks[target.sectionId] || [];
+        const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
+
+        set((state) => ({
+          undoStacks: { ...state.undoStacks, [target.sectionId]: nextStack },
+          redoStacks: { ...state.redoStacks, [target.sectionId]: [] },
+          notebooks: state.notebooks.map((nb) =>
+            nb.id !== target.notebookId
+              ? nb
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) =>
+                    sec.id !== target.sectionId
+                      ? sec
+                      : {
+                          ...sec,
+                          a4Pages: nextPages,
+                          elements: [...sec.elements, ...addedElements],
+                        }
+                  ),
+                }
+          ),
+        }));
+        return true;
       },
 
       renameSection: (notebookId: string, sectionId: string, name: string) => {
@@ -787,9 +1197,8 @@ export const useNotesStore = create<NotesState>()(
 
         if (!currentSection) return;
 
-        const currentElements = currentSection.elements;
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, currentElements].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -800,9 +1209,7 @@ export const useNotesStore = create<NotesState>()(
                   ...nb,
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
-                    sec.id === activeSectionId
-                      ? { ...sec, elements: [...sec.elements, element] }
-                      : sec
+                    sec.id === activeSectionId ? { ...sec, elements: [...sec.elements, element] } : sec
                   ),
                 }
               : nb
@@ -822,9 +1229,8 @@ export const useNotesStore = create<NotesState>()(
 
         if (!currentSection) return false;
 
-        const currentElements = currentSection.elements;
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, currentElements].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -863,7 +1269,7 @@ export const useNotesStore = create<NotesState>()(
           const currentStack = undoStacks[activeSectionId] || [];
           nextUndoStacks = {
             ...undoStacks,
-            [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+            [activeSectionId]: [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS),
           };
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
@@ -880,8 +1286,10 @@ export const useNotesStore = create<NotesState>()(
                     sec.id === activeSectionId
                       ? {
                           ...sec,
-                          elements: sec.elements.map((el) =>
-                            el.id === id ? ({ ...el, ...patch } as CanvasElement) : el
+                          elements: reconcileSectionConnectors(
+                            sec.elements.map((el) =>
+                              el.id === id ? ({ ...el, ...patch } as CanvasElement) : el
+                            )
                           ),
                         }
                       : sec
@@ -909,7 +1317,7 @@ export const useNotesStore = create<NotesState>()(
           const currentStack = undoStacks[activeSectionId] || [];
           nextUndoStacks = {
             ...undoStacks,
-            [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+            [activeSectionId]: [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS),
           };
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
@@ -926,10 +1334,12 @@ export const useNotesStore = create<NotesState>()(
                     sec.id === activeSectionId
                       ? {
                           ...sec,
-                          elements: sec.elements.map((el) => {
-                            const patch = patchMap.get(el.id);
-                            return patch ? ({ ...el, ...patch } as CanvasElement) : el;
-                          }),
+                          elements: reconcileSectionConnectors(
+                            sec.elements.map((el) => {
+                              const patch = patchMap.get(el.id);
+                              return patch ? ({ ...el, ...patch } as CanvasElement) : el;
+                            })
+                          ),
                         }
                       : sec
                   ),
@@ -1100,7 +1510,7 @@ export const useNotesStore = create<NotesState>()(
           const currentStack = undoStacks[activeSectionId] || [];
           nextUndoStacks = {
             ...undoStacks,
-            [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
+            [activeSectionId]: [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS),
           };
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
@@ -1117,31 +1527,70 @@ export const useNotesStore = create<NotesState>()(
                     sec.id === activeSectionId
                       ? {
                           ...sec,
-                          elements: sec.elements.map((el) => {
-                            if (!idSet.has(el.id) || ('isLocked' in el && el.isLocked)) return el;
-                            if (el.type === 'arrow') {
-                              const nextStartX = el.startX + dx;
-                              const nextStartY = el.startY + dy;
-                              const nextEndX = el.endX + dx;
-                              const nextEndY = el.endY + dy;
+                          elements: reconcileSectionConnectors(
+                            sec.elements.map((el) => {
+                              if (!idSet.has(el.id) || ('isLocked' in el && el.isLocked)) return el;
+                              if (el.type === 'arrow') {
+                                const nextStartX = el.startX + dx;
+                                const nextStartY = el.startY + dy;
+                                const nextEndX = el.endX + dx;
+                                const nextEndY = el.endY + dy;
+                                const startTargetInMove = Boolean(
+                                  el.startBinding && idSet.has(el.startBinding.elementId)
+                                );
+                                const endTargetInMove = Boolean(
+                                  el.endBinding && idSet.has(el.endBinding.elementId)
+                                );
+                                // If the user dragged the arrow itself without moving any connected object,
+                                // detach bindings so the arrow relocates freely to its dragged position.
+                                const detachBoth =
+                                  (el.startBinding || el.endBinding) &&
+                                  !startTargetInMove &&
+                                  !endTargetInMove;
+                                return {
+                                  ...el,
+                                  startX: nextStartX,
+                                  startY: nextStartY,
+                                  endX: nextEndX,
+                                  endY: nextEndY,
+                                  x: Math.min(nextStartX, nextEndX),
+                                  y: Math.min(nextStartY, nextEndY),
+                                  ...(detachBoth ? { startBinding: null, endBinding: null } : {}),
+                                };
+                              }
                               return {
                                 ...el,
-                                startX: nextStartX,
-                                startY: nextStartY,
-                                endX: nextEndX,
-                                endY: nextEndY,
-                                x: Math.min(nextStartX, nextEndX),
-                                y: Math.min(nextStartY, nextEndY),
+                                x: el.x + dx,
+                                y: el.y + dy,
                               };
-                            }
-                            return {
-                              ...el,
-                              x: el.x + dx,
-                              y: el.y + dy,
-                            };
-                          }),
+                            })
+                          ),
                         }
                       : sec
+                  ),
+                }
+              : nb
+          ),
+        }));
+      },
+
+      reconcileConnectors: () => {
+        const { activeNotebookId, activeSectionId, notebooks } = get();
+        if (!activeNotebookId || !activeSectionId) return;
+        const currentSection = notebooks
+          .find((nb) => nb.id === activeNotebookId)
+          ?.sections.find((sec) => sec.id === activeSectionId);
+        if (!currentSection) return;
+        const reconciled = reconcileSectionConnectors(currentSection.elements);
+        if (reconciled === currentSection.elements) return;
+
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === activeNotebookId
+              ? {
+                  ...nb,
+                  sections: nb.sections.map((sec) =>
+                    sec.id === activeSectionId ? { ...sec, elements: reconciled } : sec
                   ),
                 }
               : nb
@@ -1165,9 +1614,11 @@ export const useNotesStore = create<NotesState>()(
         // Orphaned blobs are cleaned up by collectGarbage() on next app start.
 
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
-        const remaining = normalizeSectionGroups(
-          currentSection.elements.filter((el) => !idSet.has(el.id))
+        const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
+        const remaining = reconcileSectionConnectors(
+          normalizeSectionGroups(
+            currentSection.elements.filter((el) => !idSet.has(el.id))
+          )
         );
 
         set((state) => ({
@@ -1216,7 +1667,7 @@ export const useNotesStore = create<NotesState>()(
         // Orphaned blobs are cleaned up by collectGarbage() on next app start.
 
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
+        const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -1227,7 +1678,15 @@ export const useNotesStore = create<NotesState>()(
                   ...nb,
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
-                    sec.id === activeSectionId ? { ...sec, elements: [] } : sec
+                    sec.id === activeSectionId
+                      ? {
+                          ...sec,
+                          elements: [],
+                          ...(sec.kind === 'a4-pages'
+                            ? { a4Pages: [getResolvedA4Pages(sec)[0]] }
+                            : {}),
+                        }
+                      : sec
                   ),
                 }
               : nb
@@ -1248,7 +1707,10 @@ export const useNotesStore = create<NotesState>()(
         if (!currentSection) return;
 
         const currentStack = undoStacks[activeSectionId] || [];
-        const nextStack = [...currentStack, elementsSnapshot ?? currentSection.elements].slice(-MAX_UNDO_STEPS);
+        const nextStack = [
+          ...currentStack,
+          createUndoSnapshot(currentSection, elementsSnapshot),
+        ].slice(-MAX_UNDO_STEPS);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
@@ -1269,11 +1731,12 @@ export const useNotesStore = create<NotesState>()(
 
         if (!currentSection) return;
 
-        const previousElements = stack[stack.length - 1];
+        const previousEntry = stack[stack.length - 1];
         const nextUndoStack = stack.slice(0, -1);
 
         const currentRedoStack = redoStacks[activeSectionId] || [];
-        const nextRedoStack = [...currentRedoStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
+        const nextRedoStack = [...currentRedoStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
+        const restoredElements = snapshotElements(previousEntry);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextUndoStack },
@@ -1284,16 +1747,14 @@ export const useNotesStore = create<NotesState>()(
                   ...nb,
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
-                    sec.id === activeSectionId
-                      ? { ...sec, elements: previousElements }
-                      : sec
+                    sec.id === activeSectionId ? applyUndoSnapshot(sec, previousEntry) : sec
                   ),
                 }
               : nb
           ),
         }));
         const { activeGroupId, setActiveGroupId } = useUiStore.getState();
-        if (activeGroupId && !previousElements.some((el) => isElementInGroup(el, activeGroupId))) {
+        if (activeGroupId && !restoredElements.some((el) => isElementInGroup(el, activeGroupId))) {
           setActiveGroupId(null);
         }
       },
@@ -1311,11 +1772,12 @@ export const useNotesStore = create<NotesState>()(
 
         if (!currentSection) return;
 
-        const nextElements = stack[stack.length - 1];
+        const nextEntry = stack[stack.length - 1];
         const nextRedoStack = stack.slice(0, -1);
 
         const currentUndoStack = undoStacks[activeSectionId] || [];
-        const nextUndoStack = [...currentUndoStack, currentSection.elements].slice(-MAX_UNDO_STEPS);
+        const nextUndoStack = [...currentUndoStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
+        const restoredElements = snapshotElements(nextEntry);
 
         set((state) => ({
           undoStacks: { ...state.undoStacks, [activeSectionId]: nextUndoStack },
@@ -1326,16 +1788,14 @@ export const useNotesStore = create<NotesState>()(
                   ...nb,
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
-                    sec.id === activeSectionId
-                      ? { ...sec, elements: nextElements }
-                      : sec
+                    sec.id === activeSectionId ? applyUndoSnapshot(sec, nextEntry) : sec
                   ),
                 }
               : nb
           ),
         }));
         const { activeGroupId, setActiveGroupId } = useUiStore.getState();
-        if (activeGroupId && !nextElements.some((el) => isElementInGroup(el, activeGroupId))) {
+        if (activeGroupId && !restoredElements.some((el) => isElementInGroup(el, activeGroupId))) {
           setActiveGroupId(null);
         }
       },

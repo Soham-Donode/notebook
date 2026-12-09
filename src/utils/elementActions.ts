@@ -10,6 +10,16 @@ import {
   remapClonedGroupIds,
   resolveClickSelection,
 } from './canvasGrouping';
+import {
+  type AlignmentKind,
+  type DistributeAxis,
+  computeAlignUpdates,
+  computeDistributeUpdates,
+} from './canvasAlignment';
+import {
+  computeConnectorGeometry,
+  shouldArrowRigidTranslate,
+} from './connectorGeometry';
 
 const DUPLICATE_OFFSET = 32;
 const PASTE_GAP = 24;
@@ -49,11 +59,12 @@ export function getSelectedElements(fallback?: CanvasElement): CanvasElement[] {
 
 export function getElementBounds(element: CanvasElement): Bounds {
   if (element.type === 'arrow') {
+    const { bounds } = computeConnectorGeometry(element);
     return {
-      minX: Math.min(element.startX, element.endX),
-      minY: Math.min(element.startY, element.endY),
-      maxX: Math.max(element.startX, element.endX),
-      maxY: Math.max(element.startY, element.endY),
+      minX: bounds.x,
+      minY: bounds.y,
+      maxX: bounds.x + bounds.width,
+      maxY: bounds.y + bounds.height,
     };
   }
 
@@ -94,31 +105,100 @@ function cloneWithOffset(
   cloneOptions?: { preserveAncestorPrefix?: string[]; stripOrphanGroups?: boolean }
 ): CanvasElement[] {
   const remapped = remapClonedGroupIds(elements, cloneOptions);
+  const idMap = new Map<string, string>();
+  for (const el of remapped) {
+    idMap.set(el.id, crypto.randomUUID());
+  }
+
   return remapped.map((el, index) => {
     const zIndex = startZ + index;
+    const newId = idMap.get(el.id) ?? crypto.randomUUID();
 
     if (el.type === 'arrow') {
+      const startTarget = el.startBinding?.elementId
+        ? idMap.get(el.startBinding.elementId)
+        : undefined;
+      const endTarget = el.endBinding?.elementId
+        ? idMap.get(el.endBinding.elementId)
+        : undefined;
+
       return {
         ...el,
-        id: crypto.randomUUID(),
+        id: newId,
         startX: el.startX + dx,
         startY: el.startY + dy,
         endX: el.endX + dx,
         endY: el.endY + dy,
         x: el.x + dx,
         y: el.y + dy,
+        startBinding: startTarget && el.startBinding
+          ? { ...el.startBinding, elementId: startTarget }
+          : null,
+        endBinding: endTarget && el.endBinding
+          ? { ...el.endBinding, elementId: endTarget }
+          : null,
         zIndex,
       };
     }
 
     return {
       ...el,
-      id: crypto.randomUUID(),
+      id: newId,
       x: el.x + dx,
       y: el.y + dy,
       zIndex,
     };
   });
+}
+
+export interface LiveDragTransformItem {
+  id: string;
+  type: CanvasElement['type'];
+  x: number;
+  y: number;
+}
+
+/**
+ * Applies smooth 120fps CSS drag transforms to dragged cards while keeping attached arrows
+ * synchronized cleanly via `useUiStore.liveDragOffset`.
+ */
+export function applyLiveDragTransforms(
+  offsets: ReadonlyArray<LiveDragTransformItem>,
+  elements: ReadonlyArray<CanvasElement>,
+  dx: number,
+  dy: number
+): void {
+  const draggedIds = new Set(offsets.map((o) => o.id));
+  useUiStore.getState().setLiveDragOffset({ draggedIds, dx, dy });
+
+  const byId = new Map<string, CanvasElement>();
+  for (const el of elements) byId.set(el.id, el);
+
+  for (const offset of offsets) {
+    const node = document.querySelector<HTMLElement>(`[data-element-id="${offset.id}"]`);
+    if (!node) continue;
+    if (offset.type === 'arrow') {
+      const arrow = byId.get(offset.id);
+      if (arrow?.type === 'arrow' && !shouldArrowRigidTranslate(arrow, draggedIds)) {
+        node.style.transform = '';
+      } else {
+        node.style.transform = `translate(${dx}px, ${dy}px)`;
+      }
+    } else {
+      node.style.transform = `translate(${offset.x + dx}px, ${offset.y + dy}px)`;
+    }
+  }
+}
+
+/** Clears live drag offset state and resets temporary CSS transform on dragged arrow DOM nodes. */
+export function clearLiveDragTransforms(offsets?: ReadonlyArray<{ id: string; type: string }>): void {
+  useUiStore.getState().clearLiveDragOffset();
+  if (!offsets) return;
+  for (const offset of offsets) {
+    if (offset.type !== 'arrow') continue;
+    const node = document.querySelector<HTMLElement>(`[data-element-id="${offset.id}"]`);
+    if (node) node.style.transform = '';
+  }
 }
 
 function getMaxZIndex(section: Section): number {
@@ -481,6 +561,30 @@ export function enterGroupFromElement(element: CanvasElement): 'entered' | 'leaf
   }
   ui.setSelectedId(element.id);
   return 'leaf';
+}
+
+/** Aligns 2+ selected units (treating groups as single units) with one undo step. */
+export function alignSelection(alignment: AlignmentKind, elements?: CanvasElement[]): boolean {
+  const section = getActiveSection();
+  if (!section) return false;
+  const ui = useUiStore.getState();
+  const ids = (elements ?? getSelectedElements()).map((el) => el.id);
+  const updates = computeAlignUpdates(section.elements, ids, alignment, ui.activeGroupId);
+  if (updates.length === 0) return false;
+  useNotesStore.getState().updateElementsBatch(updates, true);
+  return true;
+}
+
+/** Equally distributes 3+ selected units along an axis with one undo step. */
+export function distributeSelection(axis: DistributeAxis, elements?: CanvasElement[]): boolean {
+  const section = getActiveSection();
+  if (!section) return false;
+  const ui = useUiStore.getState();
+  const ids = (elements ?? getSelectedElements()).map((el) => el.id);
+  const updates = computeDistributeUpdates(section.elements, ids, axis, ui.activeGroupId);
+  if (updates.length === 0) return false;
+  useNotesStore.getState().updateElementsBatch(updates, true);
+  return true;
 }
 
 /** Delete elements and clear the selection. */

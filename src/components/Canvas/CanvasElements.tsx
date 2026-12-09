@@ -8,6 +8,8 @@ import { ImageCard } from './ImageCard';
 import { ArrowCard } from './ArrowCard';
 import { RectCard } from './RectCard';
 import { GroupSelectionOverlay } from './GroupSelectionOverlay';
+import { AlignmentGuidesOverlay } from './AlignmentGuidesOverlay';
+import { ConnectorHandlesOverlay } from './ConnectorHandlesOverlay';
 
 interface CanvasElementsProps {
   onDoubleClickCanvas?: (canvasX: number, canvasY: number) => void;
@@ -74,6 +76,8 @@ const CanvasElementsInner = ({ onDoubleClickCanvas }: CanvasElementsProps) => {
         return null;
       })}
       <GroupSelectionOverlay />
+      <ConnectorHandlesOverlay />
+      <AlignmentGuidesOverlay />
     </>
   );
 };

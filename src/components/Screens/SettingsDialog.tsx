@@ -96,13 +96,18 @@ function SettingsSwitch({ checked, onChange, label, descriptionId }: {
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const {
-    showCanvasGrid, setShowCanvasGrid, fadeCanvasControls, setFadeCanvasControls,
+    showCanvasGrid, setShowCanvasGrid, snapToGrid, setSnapToGrid,
+    fadeCanvasControls, setFadeCanvasControls,
     aiEnabled, setAiEnabled, shortcuts, setShortcut, resetShortcuts,
   } = useSettingsStore();
   const textDefaults = useUiStore((state) => state.textDefaults);
   const setTextDefaults = useUiStore((state) => state.setTextDefaults);
+  const snapDescriptionId = useId();
   const fadeDescriptionId = useId();
   const aiDescriptionId = useId();
+  const snapBypassHint = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+    ? 'Hold ⌥ while dragging to bypass'
+    : 'Hold Alt while dragging to bypass';
   const hasCustomShortcuts = shortcutOptions.some(({ action }) => shortcuts[action] !== defaultShortcuts[action]);
 
   return (
@@ -116,6 +121,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               <label className="settings-row">
                 Canvas grid by default
                 <SettingsSwitch checked={showCanvasGrid} onChange={setShowCanvasGrid} />
+              </label>
+              <label className="settings-row">
+                <span>
+                  Snap to grid
+                  <span className="settings-description" id={snapDescriptionId}>{snapBypassHint}</span>
+                </span>
+                <SettingsSwitch checked={snapToGrid} onChange={setSnapToGrid}
+                  label="Snap to grid" descriptionId={snapDescriptionId} />
               </label>
               <label className="settings-row">
                 <span>

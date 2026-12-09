@@ -838,17 +838,19 @@
   .board-zoom-select {
     appearance: none;
     flex: none;
-    min-width: 46px;
+    min-width: 44px;
     height: var(--board-button-height);
-    padding-inline: 5px;
+    padding-inline: 8px;
     border-radius: 999px;
     text-align: center;
     font-size: 12px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     cursor: pointer;
+    transition: background-color 110ms ease;
   }
-  .board-zoom-select:hover { background: var(--ui-fill); }
+  .board-zoom-select:hover,
+  div:has(> select:hover) > .board-zoom-select { background: var(--ui-fill); }
 
   .board-empty {
     position: absolute;
@@ -1527,24 +1529,40 @@
 
   .note-card:hover { outline-color: var(--ui-line); }
   .note-card[data-selected="true"] { outline-color: var(--ui-accent); }
-  .note-card[data-editing="true"] { background: var(--note-editing); }
+  .note-card[data-editing="true"] { background: transparent; }
 
-  .note-format-bar {
-    position: absolute;
-    bottom: calc(100% + 36px);
-    left: 0;
-    z-index: 30;
-    display: flex;
-    flex-wrap: wrap;
-    width: max-content;
-    max-width: 360px;
-    max-width: min(360px, calc(100cqw - 24px));
-    gap: 2px;
-    padding: 4px;
-    border-radius: 11px;
+  /* Crisp light print paper styling on white A4 sheets regardless of app Dark Mode */
+  html .note-card[data-a4-paper="light"] {
+    --ui-line: rgba(0, 0, 0, 0.14);
+    --ui-accent: #18181b;
+    --ui-muted: #52525b;
+    --ui-ink: #111827;
+    --ui-selection: rgba(0, 0, 0, 0.08);
+    color: #111827;
   }
-
-  .note-format-active { background: var(--ui-selection); color: var(--ui-ink); }
+  html .note-card[data-a4-paper="light"][data-editing="true"] {
+    background: transparent;
+    outline-color: rgba(24, 24, 27, 0.28);
+  }
+  html.dark .note-card[data-a4-paper="light"] .notebook-note :not(pre) > code {
+    background: rgba(0, 0, 0, 0.06);
+  }
+  html.dark .note-card[data-a4-paper="light"] .notebook-note pre {
+    background: #f6f8fa;
+    border-color: rgba(15, 23, 42, 0.1);
+    color: #24292f;
+  }
+  html.dark .note-card[data-a4-paper="light"] .notebook-note blockquote {
+    border-left-color: rgba(0, 0, 0, 0.22);
+    color: rgba(17, 24, 39, 0.72);
+  }
+  html.dark .note-card[data-a4-paper="light"] .notebook-note th,
+  html.dark .note-card[data-a4-paper="light"] .notebook-note td {
+    border-color: rgba(0, 0, 0, 0.16);
+  }
+  html.dark .note-card[data-a4-paper="light"] .notebook-note th {
+    background: rgba(0, 0, 0, 0.04);
+  }
 
   .pdf-text-layer {
     position: absolute;
@@ -1701,37 +1719,43 @@
   .notebook-note u { text-decoration: underline; text-underline-offset: 2px; }
   .notebook-note s { text-decoration: line-through; }
 
-  .notebook-note code {
+  .notebook-note :not(pre) > code {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.9em;
     padding: 0.08em 0.3em;
     border-radius: 4px;
     background: rgba(0, 0, 0, 0.06);
   }
-  html.dark .notebook-note code { background: rgba(255, 255, 255, 0.1); }
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note :not(pre) > code {
+    background: rgba(255, 255, 255, 0.1);
+  }
 
   .notebook-note pre {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.86em;
     line-height: 1.5;
-    padding: 0.65em 0.8em;
+    padding: 0.7em 0.9em;
     margin: 0.35em 0 0.55em;
-    border-radius: 9px;
-    border: 1px solid rgba(0, 0, 0, 0.06);
-    background: rgba(0, 0, 0, 0.045);
+    border-radius: 8px;
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    background: #f6f8fa;
+    color: #24292f;
     white-space: pre;
     overflow-x: auto;
   }
-  html.dark .notebook-note pre,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre,
   .notebook-note[data-pdf-dark="true"] pre {
-    border-color: rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.1);
+    background: #1b1f27;
+    color: #e6edf3;
   }
   .notebook-note pre code {
+    display: block;
     background: transparent;
     padding: 0;
     font-size: inherit;
     border-radius: 0;
+    color: inherit;
   }
 
   /* Offline syntax highlighting (Light mode) */
@@ -1767,59 +1791,59 @@
   .notebook-note pre code .hljs-deletion { color: #82071e; background: rgba(248, 81, 73, 0.14); }
 
   /* Offline syntax highlighting (Dark mode & Dark PDF export) */
-  html.dark .notebook-note pre code .hljs-comment,
-  html.dark .notebook-note pre code .hljs-quote,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-comment,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-quote,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-comment,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-quote { color: #8b949e; font-style: italic; }
-  html.dark .notebook-note pre code .hljs-keyword,
-  html.dark .notebook-note pre code .hljs-selector-tag,
-  html.dark .notebook-note pre code .hljs-subst,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-keyword,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-selector-tag,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-subst,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-keyword,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-selector-tag,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-subst { color: #ff7b72; }
-  html.dark .notebook-note pre code .hljs-number,
-  html.dark .notebook-note pre code .hljs-literal,
-  html.dark .notebook-note pre code .hljs-variable,
-  html.dark .notebook-note pre code .hljs-template-variable,
-  html.dark .notebook-note pre code .hljs-attr,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-number,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-literal,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-variable,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-template-variable,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-attr,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-number,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-literal,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-variable,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-template-variable,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-attr { color: #79c0ff; }
-  html.dark .notebook-note pre code .hljs-string,
-  html.dark .notebook-note pre code .hljs-doctag,
-  html.dark .notebook-note pre code .hljs-regexp,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-string,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-doctag,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-regexp,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-string,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-doctag,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-regexp { color: #a5d6ff; }
-  html.dark .notebook-note pre code .hljs-title,
-  html.dark .notebook-note pre code .hljs-title\.function_,
-  html.dark .notebook-note pre code .hljs-title\.class_,
-  html.dark .notebook-note pre code .hljs-section,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-title,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-title\.function_,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-title\.class_,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-section,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-title,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-title\.function_,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-title\.class_,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-section { color: #d2a8ff; }
-  html.dark .notebook-note pre code .hljs-type,
-  html.dark .notebook-note pre code .hljs-built_in,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-type,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-built_in,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-type,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-built_in { color: #ffa657; }
-  html.dark .notebook-note pre code .hljs-name,
-  html.dark .notebook-note pre code .hljs-tag,
-  html.dark .notebook-note pre code .hljs-attribute,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-name,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-tag,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-attribute,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-name,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-tag,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-attribute { color: #7ee787; }
-  html.dark .notebook-note pre code .hljs-meta,
-  html.dark .notebook-note pre code .hljs-symbol,
-  html.dark .notebook-note pre code .hljs-bullet,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-meta,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-symbol,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-bullet,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-meta,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-symbol,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-bullet { color: #79c0ff; }
-  html.dark .notebook-note pre code .hljs-addition,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-addition,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-addition { color: #aff5b4; background: rgba(46, 160, 67, 0.22); }
-  html.dark .notebook-note pre code .hljs-deletion,
+  html.dark .note-card:not([data-a4-paper="light"]) .notebook-note pre code .hljs-deletion,
   .notebook-note[data-pdf-dark="true"] pre code .hljs-deletion { color: #ffdcd7; background: rgba(248, 81, 73, 0.22); }
 
   /* Markdown tables inside notes */

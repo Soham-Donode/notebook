@@ -13,6 +13,7 @@ import {
   Trash2,
   Notebook,
   Layers,
+  FileText,
   Check,
   ArrowLeft,
   MoreHorizontal,
@@ -39,11 +40,17 @@ const iconButton = 'flex h-8 w-7 shrink-0 items-center justify-center rounded-md
 
 interface SidebarProps {
   onNewNotebookClick?: () => void;
+  onNewSectionClick?: () => void;
   onGoToStartScreen?: () => void;
   isExiting?: boolean;
 }
 
-export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScreen, isExiting = false }) => {
+export const Sidebar: FC<SidebarProps> = ({
+  onNewNotebookClick,
+  onNewSectionClick,
+  onGoToStartScreen,
+  isExiting = false,
+}) => {
   const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const reduceMotion = useReducedMotion();
@@ -281,7 +288,11 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
 
   const handleAddSection = () => {
     if (!activeNotebookId) return;
-    addSection(activeNotebookId);
+    if (onNewSectionClick) {
+      onNewSectionClick();
+    } else {
+      addSection(activeNotebookId);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -320,7 +331,7 @@ export const Sidebar: FC<SidebarProps> = ({ onNewNotebookClick, onGoToStartScree
         className={`sidebar-section group ${isActive ? 'sidebar-selection' : ''}`}
       >
         <span data-section-grip className="sidebar-section-icon" aria-hidden="true">
-          <Layers size={15} />
+          {sec.kind === 'a4-pages' ? <FileText size={15} /> : <Layers size={15} />}
         </span>
         {isRenaming ? (
           <input

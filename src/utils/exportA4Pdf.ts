@@ -1,0 +1,976 @@
+import { save } from '@tauri-apps/plugin-dialog';
+import { writeFile } from '@tauri-apps/plugin-fs';
+import katex from 'katex';
+import type { jsPDF as JsPdfType } from 'jspdf';
+import { getPageImageUrl, getPageText } from '../store/imageStore';
+import {
+  ArrowElement,
+  CanvasElement,
+  ImageElement,
+  PdfPageElement,
+  PdfPageTextLayer,
+  RectElement,
+  Section,
+  TextElement,
+} from '../types';
+import {
+  type A4PageRect,
+  computeA4PageRects,
+  getElementPageIndex,
+  getResolvedA4Config,
+  getResolvedA4Pages,
+  MM_PER_PX,
+  PT_PER_PX,
+} from './a4Pages';
+import { measureElementBounds } from './canvasGrouping';
+import { isDarkColor, resolveShapeColor } from './color';
+import { computeConnectorGeometry } from './connectorGeometry';
+import { PdfExportCancelled, type PdfExportProgress, type PdfExportResult } from './exportPdf';
+import { sanitizedNoteContent } from './noteHtml';
+
+export interface A4PdfExportOptions {
+  /** 1-based page numbers to export in order. Defaults to all pages. */
+  pageNumbers?: number[];
+  /** Override page-number footer visibility (defaults to section a4Config.showPageNumbers). */
+  includePageNumbers?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (progress: PdfExportProgress) => void;
+}
+
+interface HexRgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function parseColorRgb(color: string | undefined, fallback: HexRgb): HexRgb {
+  if (!color) return fallback;
+  const trimmed = color.trim();
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
+  if (hexMatch) {
+    const raw = hexMatch[1];
+    const full =
+      raw.length === 3 ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}` : raw;
+    return {
+      r: parseInt(full.slice(0, 2), 16),
+      g: parseInt(full.slice(2, 4), 16),
+      b: parseInt(full.slice(4, 6), 16),
+    };
+  }
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (rgbMatch) {
+    return {
+      r: Math.min(255, Number(rgbMatch[1])),
+      g: Math.min(255, Number(rgbMatch[2])),
+      b: Math.min(255, Number(rgbMatch[3])),
+    };
+  }
+  return fallback;
+}
+
+function assertLive(signal?: AbortSignal) {
+  if (signal?.aborted) throw new PdfExportCancelled();
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function sanitiseFilename(name: string): string {
+  const cleaned = name
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 100);
+  return `${cleaned || 'Notebook export'}.pdf`;
+}
+
+function resolvePdfFontFamily(fontFamily?: string): 'helvetica' | 'times' | 'courier' {
+  const lower = (fontFamily ?? '').toLowerCase();
+  if (lower.includes('mono') || lower.includes('courier') || lower.includes('code')) {
+    return 'courier';
+  }
+  if (lower.includes('serif') && !lower.includes('sans')) {
+    return 'times';
+  }
+  return 'helvetica';
+}
+
+function blobUrlToImageData(url: string): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG' } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 1;
+        const h = img.naturalHeight || 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        // Preserve PNG transparency cleanly; JPEG for opaque images keeps PDFs compact.
+        const isPng = url.startsWith('data:image/png');
+        resolve({
+          dataUrl: canvas.toDataURL(isPng ? 'image/png' : 'image/jpeg', 0.94),
+          format: isPng ? 'PNG' : 'JPEG',
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+async function preloadPageAssets(elements: CanvasElement[], signal?: AbortSignal) {
+  const imageData = new Map<string, { dataUrl: string; format: 'JPEG' | 'PNG' }>();
+  const textLayers = new Map<string, PdfPageTextLayer>();
+
+  for (const el of elements) {
+    assertLive(signal);
+    if ((el.type === 'image' || el.type === 'pdf-page') && el.imageKey && !imageData.has(el.imageKey)) {
+      const url = await getPageImageUrl(el.imageKey);
+      if (url) {
+        const encoded = await blobUrlToImageData(url);
+        if (encoded) imageData.set(el.imageKey, encoded);
+      }
+    }
+    if (el.type === 'pdf-page' && el.textKey && !textLayers.has(el.textKey)) {
+      const layer = await getPageText(el.textKey);
+      if (layer) textLayers.set(el.textKey, layer);
+    }
+  }
+
+  return { imageData, textLayers };
+}
+
+function drawInvisiblePdfTextLayer(
+  doc: JsPdfType,
+  el: PdfPageElement,
+  layer: PdfPageTextLayer,
+  rect: A4PageRect
+) {
+  const scaleX = el.width / Math.max(1, layer.width);
+  const scaleY = el.height / Math.max(1, layer.height);
+  const elXMm = (el.x - rect.x) * MM_PER_PX;
+  const elYMm = (el.y - rect.y) * MM_PER_PX;
+
+  doc.setFont('helvetica', 'normal');
+  for (const span of layer.spans) {
+    if (!span.t) continue;
+    const leftPx = parseFloat(span.l) || 0;
+    const topPx = parseFloat(span.top) || 0;
+    const fontHPx = parseFloat(span.h) || 12;
+    const fontSizePt = Math.max(4, fontHPx * scaleY * PT_PER_PX);
+    const xMm = elXMm + leftPx * scaleX * MM_PER_PX;
+    const yMm = elYMm + (topPx + fontHPx * 0.85) * scaleY * MM_PER_PX;
+
+    doc.setFontSize(fontSizePt);
+    doc.text(span.t, xMm, yMm, { renderingMode: 'invisible' });
+  }
+}
+
+function drawVectorRect(
+  doc: JsPdfType,
+  el: RectElement,
+  rect: A4PageRect,
+  pageIsDark: boolean,
+  GStateCtor: new (opts: { opacity: number }) => unknown
+) {
+  const strokeCss = resolveShapeColor(el.color, pageIsDark);
+  const rgb = parseColorRgb(strokeCss, { r: 17, g: 24, b: 39 });
+  const xMm = (el.x - rect.x) * MM_PER_PX;
+  const yMm = (el.y - rect.y) * MM_PER_PX;
+  const wMm = Math.max(0.5, el.width * MM_PER_PX);
+  const hMm = Math.max(0.5, el.height * MM_PER_PX);
+  const rMm = Math.max(
+    0,
+    Math.min(el.radius, el.width / 2, el.height / 2) * MM_PER_PX
+  );
+
+  doc.saveGraphicsState();
+  try {
+    doc.setGState(new GStateCtor({ opacity: pageIsDark ? 0.14 : 0.08 }) as never);
+    doc.setFillColor(rgb.r, rgb.g, rgb.b);
+    doc.roundedRect(xMm, yMm, wMm, hMm, rMm, rMm, 'F');
+  } finally {
+    doc.restoreGraphicsState();
+  }
+
+  doc.setDrawColor(rgb.r, rgb.g, rgb.b);
+  doc.setLineWidth(Math.max(0.2, el.strokeWidth * MM_PER_PX));
+  doc.roundedRect(xMm, yMm, wMm, hMm, rMm, rMm, 'S');
+}
+
+function drawVectorArrow(
+  doc: JsPdfType,
+  el: ArrowElement,
+  rect: A4PageRect,
+  pageIsDark: boolean
+) {
+  const geo = computeConnectorGeometry(el);
+  const colorCss = resolveShapeColor(el.color, pageIsDark);
+  const rgb = parseColorRgb(colorCss, { r: 17, g: 24, b: 39 });
+
+  const toX = (px: number) => (px - rect.x) * MM_PER_PX;
+  const toY = (px: number) => (px - rect.y) * MM_PER_PX;
+
+  doc.saveGraphicsState();
+  doc.setDrawColor(rgb.r, rgb.g, rgb.b);
+  doc.setFillColor(rgb.r, rgb.g, rgb.b);
+  doc.setLineWidth(Math.max(0.25, geo.strokeWidth * MM_PER_PX));
+  doc.setLineCap('round');
+  doc.setLineJoin('round');
+
+  if (geo.dashPattern && geo.dashPattern.length >= 2) {
+    doc.setLineDashPattern(
+      geo.dashPattern.map((d) => Math.max(0.15, d * MM_PER_PX)),
+      0
+    );
+  }
+
+  let curX = 0;
+  let curY = 0;
+  for (const seg of geo.strokeSegments) {
+    if (seg.kind === 'move') {
+      curX = toX(seg.x);
+      curY = toY(seg.y);
+      doc.moveTo(curX, curY);
+    } else if (seg.kind === 'line') {
+      curX = toX(seg.x);
+      curY = toY(seg.y);
+      doc.lineTo(curX, curY);
+    } else {
+      // Exact quadratic Bézier -> cubic Bézier elevation for crisp PDF paths
+      const cpx = toX(seg.cpx);
+      const cpy = toY(seg.cpy);
+      const nx = toX(seg.x);
+      const ny = toY(seg.y);
+      const c1x = curX + (2 / 3) * (cpx - curX);
+      const c1y = curY + (2 / 3) * (cpy - curY);
+      const c2x = nx + (2 / 3) * (cpx - nx);
+      const c2y = ny + (2 / 3) * (cpy - ny);
+      doc.curveTo(c1x, c1y, c2x, c2y, nx, ny);
+      curX = nx;
+      curY = ny;
+    }
+  }
+  doc.stroke();
+  doc.setLineDashPattern([], 0);
+
+  const drawHead = (head: typeof geo.startHead) => {
+    doc.triangle(
+      toX(head.tipX),
+      toY(head.tipY),
+      toX(head.leftX),
+      toY(head.leftY),
+      toX(head.rightX),
+      toY(head.rightY),
+      'F'
+    );
+  };
+
+  if (geo.arrowHeadPosition === 'start' || geo.arrowHeadPosition === 'both') drawHead(geo.startHead);
+  if (geo.arrowHeadPosition === 'end' || geo.arrowHeadPosition === 'both') drawHead(geo.endHead);
+
+  if (el.label) {
+    const labelPt = 9;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(labelPt);
+    const textW = doc.getTextWidth(el.label);
+    const pillW = textW + 3.6;
+    const pillH = 5.2;
+    const lx = toX(geo.labelPos.x);
+    const ly = toY(geo.labelPos.y);
+    const bgRgb = parseColorRgb(rect.backgroundColor, { r: 255, g: 255, b: 255 });
+    doc.setFillColor(bgRgb.r, bgRgb.g, bgRgb.b);
+    doc.setDrawColor(
+      pageIsDark ? 255 : 0,
+      pageIsDark ? 255 : 0,
+      pageIsDark ? 255 : 0
+    );
+    doc.setLineWidth(0.2);
+    doc.roundedRect(lx - pillW / 2, ly - pillH / 2, pillW, pillH, 1.2, 1.2, 'FD');
+    doc.setTextColor(rgb.r, rgb.g, rgb.b);
+    doc.text(el.label, lx, ly + 1.0, { align: 'center' });
+  }
+
+  doc.restoreGraphicsState();
+}
+
+interface TextStyleCtx {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  code: boolean;
+  fontSizePt: number;
+  fontFamily: 'helvetica' | 'times' | 'courier';
+  color: HexRgb;
+}
+
+interface InlineRun {
+  text: string;
+  style: TextStyleCtx;
+  isMath?: boolean;
+  mathLatex?: string;
+  displayMath?: boolean;
+}
+
+function collectInlineRuns(node: Node, baseStyle: TextStyleCtx, out: InlineRun[]) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const val = node.textContent ?? '';
+    if (val) out.push({ text: val, style: baseStyle });
+    return;
+  }
+  if (!(node instanceof HTMLElement)) return;
+
+  const dataType = node.getAttribute('data-type');
+  if (dataType === 'inline-math' || dataType === 'block-math') {
+    const latex = (node.getAttribute('data-latex') ?? '').trim();
+    if (latex) {
+      out.push({
+        text: latex,
+        style: baseStyle,
+        isMath: true,
+        mathLatex: latex,
+        displayMath: dataType === 'block-math',
+      });
+    }
+    return;
+  }
+
+  if (node.tagName === 'BR') {
+    out.push({ text: '\n', style: baseStyle });
+    return;
+  }
+
+  const nextStyle: TextStyleCtx = { ...baseStyle };
+  const tag = node.tagName;
+  if (tag === 'STRONG' || tag === 'B') nextStyle.bold = true;
+  if (tag === 'EM' || tag === 'I') nextStyle.italic = true;
+  if (tag === 'U') nextStyle.underline = true;
+  if (tag === 'S' || tag === 'DEL') nextStyle.strike = true;
+  if (tag === 'CODE') {
+    nextStyle.code = true;
+    nextStyle.fontFamily = 'courier';
+  }
+  if (node.style.color) {
+    nextStyle.color = parseColorRgb(node.style.color, nextStyle.color);
+  }
+  if (node.style.fontWeight === '700' || node.style.fontWeight === 'bold') {
+    nextStyle.bold = true;
+  }
+
+  for (const child of Array.from(node.childNodes)) {
+    collectInlineRuns(child, nextStyle, out);
+  }
+}
+
+function pdfFontVariant(bold: boolean, italic: boolean): string {
+  if (bold && italic) return 'bolditalic';
+  if (bold) return 'bold';
+  if (italic) return 'italic';
+  return 'normal';
+}
+
+function renderInlineRunsBlock(
+  doc: JsPdfType,
+  runs: InlineRun[],
+  startX: number,
+  startY: number,
+  maxWidthMm: number,
+  lineHeightFactor: number
+): number {
+  let cursorX = startX;
+  let cursorY = startY;
+  let currentLineHeight = 0;
+
+  const advanceLine = (fontPt: number) => {
+    const lhMm = (Math.max(currentLineHeight, fontPt) * 25.4) / 72 * lineHeightFactor;
+    cursorX = startX;
+    cursorY += lhMm;
+    currentLineHeight = fontPt;
+  };
+
+  for (const run of runs) {
+    const fontPt = run.style.code ? run.style.fontSizePt * 0.9 : run.style.fontSizePt;
+    currentLineHeight = Math.max(currentLineHeight, fontPt);
+
+    if (run.text === '\n') {
+      advanceLine(fontPt);
+      continue;
+    }
+
+    const displayText = run.isMath && run.mathLatex ? renderMathPlain(run.mathLatex) : run.text;
+
+    doc.setFont(
+      run.style.fontFamily,
+      pdfFontVariant(run.style.bold, run.style.italic)
+    );
+    doc.setFontSize(fontPt);
+
+    // Split text into word+space tokens so mixed inline styles wrap cleanly at boundaries
+    const tokens = displayText.split(/(\s+)/).filter((t) => t.length > 0);
+    for (const token of tokens) {
+      if (token.includes('\n')) {
+        advanceLine(fontPt);
+        continue;
+      }
+
+      const tokenW = doc.getTextWidth(token);
+      if (cursorX > startX && cursorX + tokenW > startX + maxWidthMm + 0.1 && token.trim()) {
+        advanceLine(fontPt);
+      }
+
+      // Skip leading whitespace immediately after an automatic wrap
+      if (cursorX === startX && !token.trim()) continue;
+
+      // Hard-break single long unbreakable token if wider than column
+      if (tokenW > maxWidthMm) {
+        const chunks = doc.splitTextToSize(token, maxWidthMm) as string[];
+        for (let ci = 0; ci < chunks.length; ci++) {
+          if (ci > 0) advanceLine(fontPt);
+          const ch = chunks[ci];
+          const cw = doc.getTextWidth(ch);
+          drawStyledTextToken(doc, ch, cursorX, cursorY, cw, fontPt, run.style);
+          cursorX += cw;
+        }
+        continue;
+      }
+
+      drawStyledTextToken(doc, token, cursorX, cursorY, tokenW, fontPt, run.style);
+      cursorX += tokenW;
+    }
+  }
+
+  const finalLineH = (Math.max(currentLineHeight, 10) * 25.4) / 72 * lineHeightFactor;
+  return cursorY + finalLineH;
+}
+
+function drawStyledTextToken(
+  doc: JsPdfType,
+  text: string,
+  xMm: number,
+  yMm: number,
+  wMm: number,
+  fontPt: number,
+  style: TextStyleCtx
+) {
+  const fontMm = (fontPt * 25.4) / 72;
+  if (style.code && text.trim()) {
+    doc.setFillColor(235, 237, 240);
+    doc.roundedRect(xMm - 0.3, yMm - fontMm * 0.78, wMm + 0.6, fontMm * 1.05, 0.5, 0.5, 'F');
+  }
+  doc.setTextColor(style.color.r, style.color.g, style.color.b);
+  doc.text(text, xMm, yMm);
+
+  if (style.underline && text.trim()) {
+    doc.setDrawColor(style.color.r, style.color.g, style.color.b);
+    doc.setLineWidth(Math.max(0.15, fontMm * 0.07));
+    doc.line(xMm, yMm + fontMm * 0.12, xMm + wMm, yMm + fontMm * 0.12);
+  }
+  if (style.strike && text.trim()) {
+    doc.setDrawColor(style.color.r, style.color.g, style.color.b);
+    doc.setLineWidth(Math.max(0.15, fontMm * 0.07));
+    doc.line(xMm, yMm - fontMm * 0.28, xMm + wMm, yMm - fontMm * 0.28);
+  }
+}
+
+/** Converts simple LaTeX math into readable vector text when rendering inside pure vector text flow. */
+function renderMathPlain(latex: string): string {
+  try {
+    const html = katex.renderToString(latex, { throwOnError: false, strict: false });
+    const tmp = document.createElement('template');
+    tmp.innerHTML = html;
+    const mathml = tmp.content.querySelector('.katex-mathml');
+    const txt = mathml?.textContent?.trim();
+    if (txt) {
+      // KaTeX appends raw latex annotation at the end; strip duplicate tail if present
+      const idx = txt.lastIndexOf(latex);
+      const clean = idx > 0 ? txt.slice(0, idx).trim() : txt;
+      if (clean) return clean;
+    }
+  } catch {}
+  return latex;
+}
+
+function drawVectorTextElement(
+  doc: JsPdfType,
+  el: TextElement,
+  rect: A4PageRect,
+  pageIsDark: boolean
+) {
+  const padMm = 8 * MM_PER_PX;
+  const boxX = (el.x - rect.x) * MM_PER_PX + padMm;
+  let cursorY = (el.y - rect.y) * MM_PER_PX + padMm;
+  const maxW = Math.max(8, (el.width || 320) * MM_PER_PX - padMm * 2);
+
+  const baseColorCss = resolveShapeColor(el.color, pageIsDark);
+  const baseColor = parseColorRgb(baseColorCss, pageIsDark ? { r: 236, g: 236, b: 236 } : { r: 17, g: 24, b: 39 });
+  const baseFontPt = Math.max(6, (el.fontSize || 18) * PT_PER_PX);
+  const baseFontFamily = resolvePdfFontFamily(el.fontFamily);
+  const lineHeightFactor = 1.48;
+
+  const baseStyle: TextStyleCtx = {
+    bold: el.isBold === true,
+    italic: false,
+    underline: false,
+    strike: false,
+    code: false,
+    fontSizePt: baseFontPt,
+    fontFamily: baseFontFamily,
+    color: baseColor,
+  };
+
+  const frag = sanitizedNoteContent(el.content);
+  const firstAscentMm = ((baseFontPt * 25.4) / 72) * 0.85;
+  cursorY += firstAscentMm;
+
+  const renderBlock = (node: Element, indentMm = 0, prefixLabel?: { text: string; checkbox?: boolean; checked?: boolean }) => {
+    const tag = node.tagName;
+    const blockX = boxX + indentMm;
+    const blockW = Math.max(8, maxW - indentMm);
+
+    if (tag === 'HR') {
+      doc.setDrawColor(pageIsDark ? 90 : 210, pageIsDark ? 96 : 214, pageIsDark ? 104 : 220);
+      doc.setLineWidth(0.25);
+      doc.line(blockX, cursorY - 1, blockX + blockW, cursorY - 1);
+      cursorY += 3.5;
+      return;
+    }
+
+    if (tag === 'PRE') {
+      const text = node.textContent ?? '';
+      const codePt = Math.max(6.5, baseFontPt * 0.86);
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(codePt);
+      const lines = doc.splitTextToSize(text, blockW - 4) as string[];
+      const lineH = ((codePt * 25.4) / 72) * 1.35;
+      const boxH = Math.max(lineH + 3, lines.length * lineH + 3);
+      doc.setFillColor(pageIsDark ? 42 : 244, pageIsDark ? 46 : 245, pageIsDark ? 52 : 247);
+      doc.setDrawColor(pageIsDark ? 65 : 224, pageIsDark ? 70 : 228, pageIsDark ? 78 : 232);
+      doc.setLineWidth(0.2);
+      doc.roundedRect(blockX, cursorY - lineH * 0.85, blockW, boxH, 1.5, 1.5, 'FD');
+      doc.setTextColor(baseColor.r, baseColor.g, baseColor.b);
+      lines.forEach((line, li) => {
+        doc.text(line, blockX + 2, cursorY + 1 + li * lineH);
+      });
+      cursorY += boxH + 2;
+      return;
+    }
+
+    if (tag === 'BLOCKQUOTE') {
+      const startQ = cursorY;
+      for (const child of Array.from(node.children)) {
+        renderBlock(child, indentMm + 4);
+      }
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.7);
+      doc.line(blockX + 1, startQ - 3, blockX + 1, Math.max(startQ, cursorY - 2.5));
+      return;
+    }
+
+    if (tag === 'UL' || tag === 'OL') {
+      const isTask = node.getAttribute('data-type') === 'taskList';
+      let itemNum = 1;
+      for (const li of Array.from(node.children)) {
+        if (li.tagName !== 'LI') continue;
+        const checked = li.getAttribute('data-checked') === 'true';
+        const marker = isTask
+          ? { text: '', checkbox: true, checked }
+          : tag === 'OL'
+          ? { text: `${itemNum++}.` }
+          : { text: '•' };
+
+        const childBlocks = Array.from(li.children);
+        if (childBlocks.length === 0) {
+          const runs: InlineRun[] = [];
+          collectInlineRuns(li, baseStyle, runs);
+          if (runs.length > 0) {
+            drawListMarker(doc, blockX, cursorY, baseFontPt, baseColor, marker);
+            cursorY = renderInlineRunsBlock(doc, runs, blockX + 4.5, cursorY, blockW - 4.5, lineHeightFactor);
+          }
+        } else {
+          childBlocks.forEach((cb, ci) => {
+            if (ci === 0) {
+              drawListMarker(doc, blockX, cursorY, baseFontPt, baseColor, marker);
+            }
+            renderBlock(cb, indentMm + 4.5);
+          });
+        }
+      }
+      cursorY += 1;
+      return;
+    }
+
+    if (tag === 'TABLE') {
+      const rows = Array.from(node.querySelectorAll('tr'));
+      if (rows.length === 0) return;
+      const colCount = Math.max(1, ...rows.map((r) => r.children.length));
+      const colW = blockW / colCount;
+      for (const row of rows) {
+        const cells = Array.from(row.children);
+        const startRowY = cursorY - firstAscentMm * 0.5;
+        let maxRowBottom = cursorY;
+        const cellLineH = ((baseFontPt * 0.85 * 25.4) / 72) * 1.35;
+        cells.forEach((cell, ci) => {
+          const isHeader = cell.tagName === 'TH';
+          const cx = blockX + ci * colW;
+          const cellRuns: InlineRun[] = [];
+          collectInlineRuns(
+            cell,
+            { ...baseStyle, fontSizePt: baseFontPt * 0.88, bold: isHeader || baseStyle.bold },
+            cellRuns
+          );
+          const endY = renderInlineRunsBlock(
+            doc,
+            cellRuns,
+            cx + 1.5,
+            cursorY,
+            Math.max(4, colW - 3),
+            1.32
+          );
+          maxRowBottom = Math.max(maxRowBottom, endY);
+        });
+        const rowH = Math.max(cellLineH + 2, maxRowBottom - startRowY);
+        doc.setDrawColor(195, 200, 208);
+        doc.setLineWidth(0.2);
+        for (let ci = 0; ci < colCount; ci++) {
+          doc.rect(blockX + ci * colW, startRowY, colW, rowH, 'S');
+        }
+        cursorY = startRowY + rowH + firstAscentMm * 0.6;
+      }
+      cursorY += 1.5;
+      return;
+    }
+
+    // Standard text blocks: H1, H2, H3, P, DIV
+    const scaleMult =
+      tag === 'H1' ? 1.55 : tag === 'H2' ? 1.3 : tag === 'H3' ? 1.12 : 1;
+    const headingBold = tag === 'H1' || tag === 'H2' || tag === 'H3';
+    const blockStyle: TextStyleCtx = {
+      ...baseStyle,
+      fontSizePt: baseFontPt * scaleMult,
+      bold: baseStyle.bold || headingBold,
+    };
+
+    if (prefixLabel) {
+      drawListMarker(doc, blockX, cursorY, blockStyle.fontSizePt, blockStyle.color, prefixLabel);
+    }
+
+    const runs: InlineRun[] = [];
+    collectInlineRuns(node, blockStyle, runs);
+    if (runs.length === 0) {
+      cursorY += ((blockStyle.fontSizePt * 25.4) / 72) * 0.9;
+      return;
+    }
+    cursorY = renderInlineRunsBlock(doc, runs, blockX, cursorY, blockW, lineHeightFactor);
+    if (headingBold) cursorY += 1.2;
+  };
+
+  for (const child of Array.from(frag.childNodes)) {
+    if (child instanceof HTMLElement) {
+      renderBlock(child);
+    } else if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) {
+      cursorY = renderInlineRunsBlock(
+        doc,
+        [{ text: child.textContent, style: baseStyle }],
+        boxX,
+        cursorY,
+        maxW,
+        lineHeightFactor
+      );
+    }
+  }
+}
+
+function drawListMarker(
+  doc: JsPdfType,
+  xMm: number,
+  yMm: number,
+  fontPt: number,
+  color: HexRgb,
+  marker: { text: string; checkbox?: boolean; checked?: boolean }
+) {
+  const fontMm = (fontPt * 25.4) / 72;
+  if (marker.checkbox) {
+    const s = Math.max(2.6, fontMm * 0.72);
+    const bx = xMm;
+    const by = yMm - s * 0.85;
+    doc.setDrawColor(color.r, color.g, color.b);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(bx, by, s, s, 0.5, 0.5, 'S');
+    if (marker.checked) {
+      doc.line(bx + s * 0.22, by + s * 0.52, bx + s * 0.44, by + s * 0.74);
+      doc.line(bx + s * 0.44, by + s * 0.74, bx + s * 0.8, by + s * 0.26);
+    }
+    return;
+  }
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(fontPt);
+  doc.setTextColor(color.r, color.g, color.b);
+  doc.text(marker.text, xMm + 0.5, yMm);
+}
+
+function mixHexRgb(bg: HexRgb, fg: HexRgb, alpha: number): HexRgb {
+  return {
+    r: Math.round(bg.r + (fg.r - bg.r) * alpha),
+    g: Math.round(bg.g + (fg.g - bg.g) * alpha),
+    b: Math.round(bg.b + (fg.b - bg.b) * alpha),
+  };
+}
+
+function drawA4PagePatternVector(
+  doc: JsPdfType,
+  rect: A4PageRect,
+  bgRgb: HexRgb,
+  pageIsDark: boolean
+): void {
+  const style = rect.pageStyle;
+  if (style === 'blank') return;
+
+  if (style === 'ruled' || style === 'realistic') {
+    const isRealistic = style === 'realistic';
+    const ruleFg = isRealistic
+      ? pageIsDark
+        ? { r: 255, g: 255, b: 255 }
+        : { r: 116, g: 94, b: 66 }
+      : pageIsDark
+      ? { r: 148, g: 163, b: 184 }
+      : { r: 100, g: 116, b: 139 };
+    const ruleRgb = mixHexRgb(bgRgb, ruleFg, isRealistic ? (pageIsDark ? 0.09 : 0.15) : pageIsDark ? 0.16 : 0.2);
+
+    const marginFg = isRealistic
+      ? pageIsDark
+        ? { r: 248, g: 113, b: 113 }
+        : { r: 180, g: 88, b: 76 }
+      : pageIsDark
+      ? { r: 248, g: 113, b: 113 }
+      : { r: 220, g: 68, b: 68 };
+    const marginRgb = mixHexRgb(bgRgb, marginFg, isRealistic ? (pageIsDark ? 0.2 : 0.22) : 0.24);
+
+    if (isRealistic && !pageIsDark) {
+      // Subtle warm spine shade on realistic paper edges
+      const spineRgb = mixHexRgb(bgRgb, { r: 98, g: 70, b: 38 }, 0.055);
+      doc.setFillColor(spineRgb.r, spineRgb.g, spineRgb.b);
+      doc.rect(0, 0, 1.4, rect.heightMm, 'F');
+    }
+
+    const topStartMm = Math.max(58, Math.round(rect.marginPx.top + 18)) * MM_PER_PX;
+    const bottomStopMm = rect.heightMm - Math.max(24, Math.round(rect.marginPx.bottom)) * MM_PER_PX;
+    const marginRuleXMm = Math.max(52, Math.round(rect.marginPx.left + 22)) * MM_PER_PX;
+
+    doc.setDrawColor(ruleRgb.r, ruleRgb.g, ruleRgb.b);
+    doc.setLineWidth(0.24);
+    for (let y = topStartMm; y <= bottomStopMm; y += 7) {
+      doc.line(0, y, rect.widthMm, y);
+    }
+
+    doc.setDrawColor(marginRgb.r, marginRgb.g, marginRgb.b);
+    doc.setLineWidth(0.26);
+    doc.line(marginRuleXMm, 0, marginRuleXMm, rect.heightMm);
+    return;
+  }
+
+  if (style === 'dotted') {
+    const dotFg = pageIsDark ? { r: 255, g: 255, b: 255 } : { r: 15, g: 23, b: 42 };
+    const dotRgb = mixHexRgb(bgRgb, dotFg, 0.22);
+    const startX = (rect.marginPx.left * MM_PER_PX) % 5;
+    const startY = (rect.marginPx.top * MM_PER_PX) % 5;
+    doc.setFillColor(dotRgb.r, dotRgb.g, dotRgb.b);
+    for (let x = startX; x <= rect.widthMm; x += 5) {
+      for (let y = startY; y <= rect.heightMm; y += 5) {
+        doc.circle(x, y, 0.22, 'F');
+      }
+    }
+    return;
+  }
+
+  if (style === 'grid') {
+    const fg = pageIsDark ? { r: 255, g: 255, b: 255 } : { r: 15, g: 23, b: 42 };
+    const minorRgb = mixHexRgb(bgRgb, fg, 0.065);
+    const majorRgb = mixHexRgb(bgRgb, fg, 0.13);
+    const startX = (rect.marginPx.left * MM_PER_PX) % 5;
+    const startY = (rect.marginPx.top * MM_PER_PX) % 5;
+    const majorBaseX = (rect.marginPx.left * MM_PER_PX) % 25;
+    const majorBaseY = (rect.marginPx.top * MM_PER_PX) % 25;
+
+    doc.setDrawColor(minorRgb.r, minorRgb.g, minorRgb.b);
+    doc.setLineWidth(0.2);
+    for (let x = startX; x <= rect.widthMm; x += 5) {
+      doc.line(x, 0, x, rect.heightMm);
+    }
+    for (let y = startY; y <= rect.heightMm; y += 5) {
+      doc.line(0, y, rect.widthMm, y);
+    }
+
+    doc.setDrawColor(majorRgb.r, majorRgb.g, majorRgb.b);
+    doc.setLineWidth(0.26);
+    for (let x = majorBaseX; x <= rect.widthMm; x += 25) {
+      doc.line(x, 0, x, rect.heightMm);
+    }
+    for (let y = majorBaseY; y <= rect.heightMm; y += 25) {
+      doc.line(0, y, rect.widthMm, y);
+    }
+  }
+}
+
+/**
+ * Exports a structured A4 Pages section as an exact physical-dimension,
+ * vector-graphic and selectable-text PDF matching the editor 1:1.
+ */
+export async function exportA4SectionToPdf(
+  section: Section,
+  notebookName: string,
+  options: A4PdfExportOptions = {}
+): Promise<PdfExportResult> {
+  const config = getResolvedA4Config(section);
+  const pages = getResolvedA4Pages(section);
+  const allRects = computeA4PageRects(pages, config);
+
+  const requestedNums =
+    options.pageNumbers && options.pageNumbers.length > 0
+      ? options.pageNumbers.filter((n) => n >= 1 && n <= allRects.length)
+      : allRects.map((_, i) => i + 1);
+
+  if (requestedNums.length === 0) {
+    throw new Error('No valid pages selected for export.');
+  }
+
+  const includePageNumbers =
+    options.includePageNumbers !== undefined
+      ? options.includePageNumbers
+      : config.showPageNumbers;
+
+  const filename = sanitiseFilename(`${notebookName || 'Notebook'} - ${section.name || 'Section'}`);
+  let savePath: string | null = null;
+  const isTauri =
+    typeof window !== 'undefined' && Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+  if (isTauri) {
+    savePath = await save({
+      defaultPath: filename,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    if (!savePath) return { saved: false, pages: 0 };
+  }
+
+  assertLive(options.signal);
+  options.onProgress?.({
+    phase: 'preparing',
+    done: 0,
+    total: requestedNums.length,
+    message: 'Preparing A4 document export…',
+  });
+  await nextFrame();
+
+  const { GState, jsPDF } = await import('jspdf');
+  assertLive(options.signal);
+
+  const selectedRects = requestedNums.map((n) => allRects[n - 1]);
+  const selectedIndices = new Set(selectedRects.map((r) => r.index));
+
+  // Bucket elements by page index once
+  const elementsByPage = new Map<number, CanvasElement[]>();
+  for (const el of section.elements) {
+    const idx = getElementPageIndex(measureElementBounds(el), allRects);
+    if (!selectedIndices.has(idx)) continue;
+    const list = elementsByPage.get(idx) ?? [];
+    list.push(el);
+    elementsByPage.set(idx, list);
+  }
+
+  const neededElements = Array.from(elementsByPage.values()).flat();
+  const { imageData, textLayers } = await preloadPageAssets(neededElements, options.signal);
+
+  const first = selectedRects[0];
+  const doc = new jsPDF({
+    unit: 'mm',
+    format: 'a4',
+    orientation: first.orientation,
+    compress: true,
+  });
+
+  for (let i = 0; i < selectedRects.length; i++) {
+    assertLive(options.signal);
+    const rect = selectedRects[i];
+    if (i > 0) doc.addPage('a4', rect.orientation);
+
+    options.onProgress?.({
+      phase: 'rendering',
+      done: i + 1,
+      total: selectedRects.length,
+      message: `Generating page ${i + 1} of ${selectedRects.length}…`,
+    });
+    await nextFrame();
+
+    const pageIsDark = isDarkColor(rect.backgroundColor);
+    const bgRgb = parseColorRgb(rect.backgroundColor, { r: 255, g: 255, b: 255 });
+    doc.setFillColor(bgRgb.r, bgRgb.g, bgRgb.b);
+    doc.rect(0, 0, rect.widthMm, rect.heightMm, 'F');
+    drawA4PagePatternVector(doc, rect, bgRgb, pageIsDark);
+
+    const pageElements = [...(elementsByPage.get(rect.index) ?? [])].sort(
+      (a, b) => a.zIndex - b.zIndex
+    );
+
+    for (const el of pageElements) {
+      if (el.type === 'rect') {
+        drawVectorRect(doc, el, rect, pageIsDark, GState);
+      } else if (el.type === 'arrow') {
+        drawVectorArrow(doc, el, rect, pageIsDark);
+      } else if (el.type === 'text') {
+        drawVectorTextElement(doc, el, rect, pageIsDark);
+      } else if (el.type === 'image' || el.type === 'pdf-page') {
+        const asset = el.imageKey ? imageData.get(el.imageKey) : undefined;
+        const xMm = (el.x - rect.x) * MM_PER_PX;
+        const yMm = (el.y - rect.y) * MM_PER_PX;
+        const wMm = Math.max(1, (el as ImageElement | PdfPageElement).width * MM_PER_PX);
+        const hMm = Math.max(1, (el as ImageElement | PdfPageElement).height * MM_PER_PX);
+        if (asset) {
+          doc.addImage(asset.dataUrl, asset.format, xMm, yMm, wMm, hMm, undefined, 'FAST');
+        }
+        if (el.type === 'pdf-page' && el.textKey) {
+          const layer = textLayers.get(el.textKey);
+          if (layer) drawInvisiblePdfTextLayer(doc, el, layer, rect);
+        }
+      }
+    }
+
+    if (includePageNumbers) {
+      const inkRgb = pageIsDark ? { r: 200, g: 205, b: 215 } : { r: 107, g: 114, b: 128 };
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.25);
+      doc.setTextColor(inkRgb.r, inkRgb.g, inkRgb.b);
+      const rightX = rect.widthMm - Math.max(8, rect.marginPx.right * MM_PER_PX);
+      const footerY = rect.heightMm - Math.max(5, rect.marginPx.bottom * MM_PER_PX * 0.42);
+      doc.text(`${rect.index + 1} / ${allRects.length}`, rightX, footerY, { align: 'right' });
+    }
+  }
+
+  assertLive(options.signal);
+  options.onProgress?.({
+    phase: 'saving',
+    done: selectedRects.length,
+    total: selectedRects.length,
+    message: 'Saving PDF…',
+  });
+  await nextFrame();
+
+  if (isTauri && savePath) {
+    const buffer = doc.output('arraybuffer');
+    await writeFile(savePath, new Uint8Array(buffer));
+  } else {
+    doc.save(filename);
+  }
+
+  return { saved: true, pages: selectedRects.length };
+}

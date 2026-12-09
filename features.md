@@ -19,8 +19,7 @@ This document describes features currently implemented in the application.
 
 ## Sections and workspace navigation
 
-- Create, rename, reorder, and delete sections within a notebook.
-- Sections created without a custom name are called **New section**.
+- Create sections with a compact **New section** dialog (`⌘N`, sidebar `+`, or `>` command palette) offering two workspace types: **Infinite Canvas** (default unbounded board) and **A4 Pages** (structured 210 × 297 mm sheets). Notebooks can freely mix both section types, each showing a distinct sidebar icon and keeping its own zoom, scroll, and navigation state. Sections created without a custom name are called **New section**.
 - Organize sections into folders within a notebook. Folders appear above ungrouped sections in creation order, oldest first. Use **New section folder** above the list, then drag a section onto a folder header or between its rows. Drop a section on the **Sections** header or beside an ungrouped row to take it out of a folder. Choose **Ungroup** in a folder’s options to move all its sections into the ungrouped list. Membership and expanded state are saved with the notebook and included in archives.
 - Remember whether Favorites and individual section folders are expanded.
 - Sections inside a folder are indented beneath its heading.
@@ -41,6 +40,8 @@ This document describes features currently implemented in the application.
 - Drag a marquee to select multiple elements; use `Shift`-click or `Shift`-drag to add or toggle items in the selection.
 - Group and ungroup canvas elements (`⌘G` / `⇧⌘G`, context menu, floating selection bar, or `>` command palette), including nested groups. Selected groups show a subtle bounding box and can be moved, resized proportionally or along edges, duplicated, copied, and deleted together while preserving relative positions. Double-click or press `Enter` (or `⌘`-click for direct leaf access) to edit individual items inside a group without ungrouping, and press `Esc` or click the scope breadcrumb to exit. Group relationships persist with the notebook and regenerate clean IDs when duplicated or imported from `.notebook` archives.
 - Move, resize, duplicate, copy, paste, lock, unlock, and delete canvas elements. Multi-selection operations are supported where applicable.
+- Smart alignment guides and snapping while dragging or resizing objects and arrow endpoints: snap to neighboring edges, centers, and corners with zoom-aware thresholds, see equal-spacing badges when matching or centering gaps between items, optionally enable **Snap to grid** under **App Settings → Workspace** (or the `>` command palette), and hold `⌥` (`Alt`) to bypass snapping temporarily.
+- Align (`Left`, `Center`, `Right`, `Top`, `Middle`, `Bottom`) and distribute (`Horizontal`, `Vertical`, with 3+ items) multi-selected objects or groups as intact units from the floating selection bar, context menu, or `>` command palette, recorded as a single undo step.
 - Change element stacking order and access actions from the canvas context menu.
 - Clear the active section's canvas.
 - Undo and redo canvas changes, with up to 50 in-memory history steps per section.
@@ -48,12 +49,12 @@ This document describes features currently implemented in the application.
 
 ## Canvas content
 
-- **Text notes:** create notes by double-clicking empty canvas or pressing `T`. New notes use the system font by default and show a solid editing surface with contextual formatting. Edit rich text with bold, italic, underline, strikethrough, inline code, syntax-highlighted code blocks, inline & display LaTeX math (`$...$` / `$$...$$` or `Σ`), headings, bullet and numbered lists, checklists, tables, blockquotes, and clear formatting.
+- **Text notes:** create notes by double-clicking empty canvas or pressing `T`. Type `/` anywhere at the start of a line or after whitespace to open the inline slash command menu (`Heading 1–3`, `Bullet List`, `Numbered List`, `Checklist`, `Quote`, `Code Block`, `LaTeX Math`, `Table`, `Divider`, `Bold`, `Italic`, `Underline`, `Strikethrough`, `Inline Code`, and `Clear Formatting`), or use keyboard/Markdown shortcuts directly (`$...$` / `$$...$$`, `#`, `-`, `1.`, `[]`, `>`, `` ``` ``). New notes use Comic Sans MS by default and render dark print ink over light A4 pages even in Dark Mode.
 - **Direct Markdown, LaTeX & code pasting:** paste Markdown, LaTeX equations (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, `\begin{...}`), or raw multi-line code directly into a note (or onto the canvas) to automatically render headings, lists, checklists, tables, KaTeX math, and offline syntax-highlighted code blocks. Both canvas notes and PDF exports render syntax highlighting offline.
 - Resize notes by width or scale their size and text together. Set default font size and bold styling for new notes.
-- **Arrows:** draw curved arrows between points, adjust endpoints and curvature, flip the curve while drawing, and configure arrowhead position.
+- **Arrows & Connectors:** draw curved, straight, or orthogonal elbow connectors between points or attached directly to canvas objects (notes, rectangles, images, and PDF pages). Hovering over an object with the Arrow tool (or dragging an arrow endpoint handle) reveals perimeter connection ports and edge attachment zones; hold `⌥` (`Alt`) to bypass attachment. Attached connectors automatically follow connected objects as you move, resize, align, distribute, or type inside auto-sized notes, and stay intact across duplication, copy/paste, save/reload, `.notebook` archives, and PDF export. Drag an endpoint away or click **Detach** (or delete a connected object) to detach cleanly, customize arrowheads (`end`, `start`, `both`, `none`), line style (`solid`, `dashed`, `dotted`), thickness, and color, or double-click / click **Text** to add an inline connector label.
 - **Rectangles:** draw rounded annotation rectangles and resize them.
-- **Images:** import image files or paste images/screenshots from the clipboard. Imported and pasted images start locked in place by default; unlock to move or resize them, or select multiple items to lock and unlock them together.
+- **Images:** import image files or paste images/screenshots from the clipboard. Imported and pasted images start unlocked so you can move or resize them right away, or lock/unlock single or multi-selected items from the quick action bar or context menu.
 - **Document pages:** import PDF, DOCX, or PPTX files. Each page or slide starts locked in place by default; select and copy text directly from locked imported PDFs (`⌘C` or right-click **Copy selected text**), unlock pages to move or resize them, or marquee/`Shift`-select multiple pages and images to lock or unlock them in bulk.
 - Attachments stay with the section where the import started. Document imports support files up to 128 MiB and 1,000 pages or slides per file.
 - Legacy `.doc` and `.ppt` files are not supported; save them as `.docx`/`.pptx` or PDF first.
@@ -76,21 +77,28 @@ This document describes features currently implemented in the application.
 - Reopen saved capture threads and remove a capture with its conversation.
 - Enable or disable Ask AI in app settings.
 
+## A4 Pages sections
+
+- Work on vertically stacked, physically scaled A4 sheets (210 × 297 mm in portrait or 297 × 210 mm in landscape) centered horizontally on a subtle background surround. Printable pages default to crisp white (or warm `#faf6ed` cotton for Realistic paper) even in dark mode, automatically using print ink contrast.
+- Choose **Portrait** (`210 × 297 mm`) or **Landscape** (`297 × 210 mm`) orientation and a paper style with live miniature sheet previews when creating an A4 Pages section, or customize them anytime globally and per-page under **Page Settings**: **Blank**, **Ruled** (lined loose-leaf with margin rule), **Dotted** (5 mm dot matrix), **Grid** (5 mm / 25 mm engineering graph), or **Realistic** (warm tactile cotton grain with soft edge shading and sepia rules). Page thumbnails reflect each sheet's paper style, and PDF exports preserve the vector rulings and grid patterns cleanly.
+- Configure default orientation (Portrait / Landscape), paper style, optional page numbers, and per-page orientation, paper style, or background color overrides under **Page Settings**. All areas of each sheet are printable with no artificial margins.
+- Insert blank pages, duplicate existing pages, delete pages, and reorder pages using per-page hover controls, the bottom **Add Page** button, or the collapsible **Pages** thumbnail navigator at bottom-left. All page operations participate cleanly in section-level Undo/Redo (`⌘Z` / `⇧⌘Z`).
+- Reuse every canvas element type inside A4 pages—rich-text notes, equations, tables, images, imported PDFs, shapes, grouping, snapping, and connectors—while dragging or copying elements freely across pages and highlighting elements extending outside paper edges.
+- Switch between **Fit Width**, **Fit Page**, and explicit zoom percentages from the toolbar zoom selector, pinch-zoom, or `⌘0`.
+- Importing PDF, Word, or PowerPoint files in an A4 Pages section automatically creates matching A4 sheets sized cleanly to each page's orientation and aspect ratio while preserving selectable text and locking pages for easy annotation.
+
 ## PDF export
 
-- Export the active section as a multi-page PDF, with A4 or Letter paper and automatic, portrait, or landscape orientation.
-- PDF export preserves note formatting and supports up to 1,000 pages.
-- Choose a preset or custom page background.
-- Optionally include notebook/section headings and page numbers.
-- Review progress and cancel an export while it is rendering.
-- In the desktop app, choose a save location with the native dialog; browser development downloads the PDF.
+- **Infinite Canvas sections:** Export the active section as a multi-page PDF with A4 or Letter paper, automatic/portrait/landscape orientation, custom background color, optional headings, and page numbers.
+- **A4 Pages sections:** True WYSIWYG vector & selectable-text export at physical A4 dimensions (`210 × 297 mm` / `297 × 210 mm`), matching object geometry, typography, formatting, connectors, imported PDF text layers, paper style patterns (`ruled`, `dotted`, `grid`, `realistic`), and per-page backgrounds/orientations 1:1 while excluding editor backgrounds, margin guides, page gaps, and selection chrome. Export all pages, the active page, or a custom page range (e.g. `1-3, 5`).
+- PDF export supports up to 1,000 pages, shows live progress with cancel support, uses native save dialogs on macOS, and downloads directly in browser dev mode.
 
 ## Preferences and appearance
 
 - Choose light, dark, or system appearance. Light mode uses soft paper gray and a fine grain on the canvas and library background. Dark mode uses solid graphite surfaces, cooler charcoal panels, and muted slate selections, while the library dashboard displays a subtly blurred full-viewport starry background with a translucent blurred sidebar and transparent notebook list.
 - Turn the light mode texture on or off under **App Settings → Appearance → Paper grain**. It is on by default.
 - Notebook uses system typography, translucent toolbars and menus, crisp white dialogs in Light mode, and deep frosted obsidian dialogs in Dark mode. It reduces motion or translucency when the corresponding system preference is available.
-- Set the default canvas grid visibility, new-note font size and bold style, and configurable library/search/sidebar shortcuts.
+- Set the default canvas grid visibility, grid snapping, new-note font size and bold style, and configurable library/search/sidebar shortcuts.
 - App Settings shows visual previews for System, Light, and Dark appearance above the workspace, new note, keyboard shortcut, and Ask AI preferences. The settings stack on narrow windows.
 - Customize text and shape colors using toolbar presets or a custom color.
 - Set per-section grid visibility and paper tone, independently of global defaults.
@@ -118,6 +126,7 @@ Shortcuts below use Command on macOS and Ctrl on Windows/Linux unless noted.
 | Pan temporarily | Hold Space and drag |
 | Flip arrow curve while drawing | `A` |
 | Ask AI about selection | `⌥A` on macOS |
+| Bypass alignment snapping | Hold `⌥` / `Alt` while dragging or resizing |
 | Select all / duplicate selection | `⌘A` / `⌘D` |
 | Group / ungroup selection | `⌘G` / `⇧⌘G` |
 | Enter selected group / direct-select leaf item | `Enter` (or double-click) / `⌘`-click |

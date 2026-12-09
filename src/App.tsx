@@ -8,13 +8,16 @@ import { collectGarbage, deleteCachedPageImage, putPageImage, putPageText } from
 import { deleteImageFromDisk, getNotebookFolderName, isTauriEnvironment } from './services/storageService';
 import { StartScreen } from './components/Screens/StartScreen';
 import { CreateNotebookDialog } from './components/Screens/CreateNotebookDialog';
+import { CreateSectionDialog } from './components/Screens/CreateSectionDialog';
 import { PdfExportDialog } from './components/Screens/PdfExportDialog';
 import { SettingsDialog } from './components/Screens/SettingsDialog';
 import { PageSettingsDialog } from './components/Screens/PageSettingsDialog';
 import { Sidebar } from './components/Layout/Sidebar';
 import { Canvas } from './components/Canvas/Canvas';
+import { A4Workspace } from './components/Canvas/A4Workspace';
 import { FloatingToolbar } from './components/Layout/FloatingToolbar';
 import { CanvasElements } from './components/Canvas/CanvasElements';
+import { buildA4PagesForImportedDocument } from './utils/a4Import';
 import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/documentProcessor';
 import { insertElementsAt, isCopiedPlainText } from './utils/elementActions';
 import { CanvasElement, ImageElement, PdfPageTextLayer, TextElement } from './types';
@@ -100,6 +103,7 @@ export default function App() {
   const setImportProgress = useUiStore((state) => state.setImportProgress);
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isCreateSectionOpen, setIsCreateSectionOpen] = useState(false);
   const [createFolderId, setCreateFolderId] = useState<string | null>(null);
   const [isPdfDialogOpen, setIsPdfDialogOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
@@ -185,9 +189,9 @@ export default function App() {
       if (key === 'n' && storageStatus === 'ready') {
         e.preventDefault();
         setIsCommandPaletteOpen(false);
-        const { activeNotebookId, notebooks, addSection } = useNotesStore.getState();
+        const { activeNotebookId, notebooks } = useNotesStore.getState();
         if (activeNotebookId && notebooks.some((notebook) => notebook.id === activeNotebookId)) {
-          addSection(activeNotebookId);
+          setIsCreateSectionOpen(true);
         } else {
           setIsCreateModalOpen(true);
         }
@@ -214,13 +218,20 @@ export default function App() {
     const handleOpenCommandPalette = () => {
       setIsCommandPaletteOpen(true);
     };
+    const handleOpenNewSection = () => {
+      if (useNotesStore.getState().activeNotebookId) {
+        setIsCreateSectionOpen(true);
+      }
+    };
 
     window.addEventListener('keydown', handleGlobalKeyDown, true);
     window.addEventListener('notebook-open-command-palette', handleOpenCommandPalette);
+    window.addEventListener('notebook-open-new-section', handleOpenNewSection);
 
     return () => {
       window.removeEventListener('keydown', handleGlobalKeyDown, true);
       window.removeEventListener('notebook-open-command-palette', handleOpenCommandPalette);
+      window.removeEventListener('notebook-open-new-section', handleOpenNewSection);
     };
   }, [storageStatus]);
 
@@ -367,7 +378,7 @@ export default function App() {
       width: baseWidth,
       height: baseHeight,
       imageKey,
-      isLocked: true,
+      isLocked: false,
       zIndex: 100 + index,
     };
   };
@@ -452,10 +463,18 @@ export default function App() {
         pages = await processPdfFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress, saveText);
       }
 
-      // Batch add — single store update + single undo snapshot
-      if (!addElements(pages, target)) {
-        await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
-        showToast('The original notebook section is no longer available.');
+      if (activeSection.kind === 'a4-pages') {
+        const { nextPages, placedElements } = buildA4PagesForImportedDocument(activeSection, pages);
+        if (!useNotesStore.getState().importA4PagesWithElements(target, nextPages, placedElements)) {
+          await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
+          showToast('The original notebook section is no longer available.');
+        }
+      } else {
+        // Batch add — single store update + single undo snapshot
+        if (!addElements(pages, target)) {
+          await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
+          showToast('The original notebook section is no longer available.');
+        }
       }
     } catch (err) {
       await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
@@ -686,7 +705,7 @@ export default function App() {
   // Export current section to PDF
   const handleExportPdfClick = () => {
     if (!activeNotebook || !activeSection) return;
-    if (activeSection.elements.length === 0) {
+    if (activeSection.kind !== 'a4-pages' && activeSection.elements.length === 0) {
       showToast('Nothing to export — add a note or import a page first.');
       return;
     }
@@ -755,10 +774,26 @@ export default function App() {
         }}
         onCreate={(name) => createNotebook(name, createFolderId)}
       />
+      {activeNotebook && (
+        <CreateSectionDialog
+          isOpen={isCreateSectionOpen}
+          onClose={() => setIsCreateSectionOpen(false)}
+          onCreate={(name, kind, a4Options) =>
+            useNotesStore.getState().addSection(activeNotebook.id, name, {
+              kind,
+              pageStyle: a4Options?.pageStyle,
+              orientation: a4Options?.orientation,
+            })
+          }
+        />
+      )}
       {activeNotebook && activeSection && pageSettingsId === activeSection.id && (
-        <PageSettingsDialog section={activeSection}
+        <PageSettingsDialog
+          section={activeSection}
+          notebookId={activeNotebook.id}
           onChange={(settings) => useNotesStore.getState().setPageSettings(activeNotebook.id, activeSection.id, settings)}
-          onClose={() => setPageSettingsId(null)} />
+          onClose={() => setPageSettingsId(null)}
+        />
       )}
 
       {/* Smooth dissociate/reassociate transition between Library and opened Notebook */}
@@ -817,6 +852,7 @@ export default function App() {
                 <Sidebar
                   isExiting={isLeavingWorkspace}
                   onNewNotebookClick={() => setIsCreateModalOpen(true)}
+                  onNewSectionClick={() => setIsCreateSectionOpen(true)}
                   onGoToStartScreen={handleGoToLibrary}
                 />
 
@@ -890,10 +926,20 @@ export default function App() {
                     )}
                   </motion.div>
 
-                  {/* Infinite Canvas */}
-                  <Canvas onDoubleClickCanvas={handleDoubleClickCanvas}>
-                    <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
-                  </Canvas>
+                  {/* Section Workspace */}
+                  {activeSection?.kind === 'a4-pages' ? (
+                    <A4Workspace
+                      key={activeSection.id}
+                      onDoubleClickCanvas={handleDoubleClickCanvas}
+                      onPageSettingsClick={() => setPageSettingsId(activeSection.id)}
+                    >
+                      <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
+                    </A4Workspace>
+                  ) : (
+                    <Canvas onDoubleClickCanvas={handleDoubleClickCanvas}>
+                      <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
+                    </Canvas>
+                  )}
                 </motion.main>
 
                 {/* Export section as PDF */}
@@ -901,6 +947,7 @@ export default function App() {
                   <PdfExportDialog
                     isOpen={isPdfDialogOpen}
                     onClose={() => setIsPdfDialogOpen(false)}
+                    section={activeSection}
                     elements={activeSection.elements}
                     notebookName={activeNotebook.name}
                     sectionName={activeSection.name}

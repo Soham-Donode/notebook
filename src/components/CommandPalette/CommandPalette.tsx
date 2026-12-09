@@ -8,10 +8,18 @@ import {
 } from 'react';
 import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, FileText } from 'lucide-react';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { buildWorkspaceIndex } from '../../utils/workspaceSearch';
 import { canGroupSelection, canUngroupSelection } from '../../utils/canvasGrouping';
-import { getSelectedElements, groupSelection, ungroupSelection } from '../../utils/elementActions';
+import { buildSelectionUnits } from '../../utils/canvasAlignment';
+import {
+  alignSelection,
+  distributeSelection,
+  getSelectedElements,
+  groupSelection,
+  ungroupSelection,
+} from '../../utils/elementActions';
 import {
   searchAndRankItems,
   type SearchItem,
@@ -54,9 +62,17 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
     const commands: Array<[string, () => void]> = [['Open settings', onSettingsClick]];
     if (activeNotebookId) {
       commands.push(
+        ['New section', () => window.dispatchEvent(new CustomEvent('notebook-open-new-section'))],
         ['Return to library', () => (onGoToLibrary ? onGoToLibrary() : setActiveNotebook(null))],
         ['Toggle sidebar', () => useUiStore.getState().toggleSidebar()],
         ['Reset canvas view', () => useNotesStore.getState().resetViewport()],
+        [
+          useSettingsStore.getState().snapToGrid ? 'Disable snap to grid' : 'Enable snap to grid',
+          () => {
+            const settings = useSettingsStore.getState();
+            settings.setSnapToGrid(!settings.snapToGrid);
+          },
+        ],
       );
       const nb = notebooks.find((n) => n.id === activeNotebookId);
       const sec = nb?.sections.find((s) => s.id === useNotesStore.getState().activeSectionId);
@@ -68,6 +84,49 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
         }
         if (canUngroupSelection(sec.elements, selectedIds, ui.activeGroupId)) {
           commands.push(['Ungroup selection', () => ungroupSelection()]);
+        }
+        const units = buildSelectionUnits(sec.elements, selectedIds, ui.activeGroupId);
+        if (units.length >= 2 && units.some((u) => u.hasUnlocked)) {
+          commands.push(
+            ['Align left', () => alignSelection('left')],
+            ['Align center horizontally', () => alignSelection('centerX')],
+            ['Align right', () => alignSelection('right')],
+            ['Align top', () => alignSelection('top')],
+            ['Align middle vertically', () => alignSelection('centerY')],
+            ['Align bottom', () => alignSelection('bottom')],
+          );
+        }
+        if (units.length >= 3 && units.some((u) => u.hasUnlocked)) {
+          commands.push(
+            ['Distribute horizontally', () => distributeSelection('horizontal')],
+            ['Distribute vertically', () => distributeSelection('vertical')],
+          );
+        }
+        const selectedArrows = getSelectedElements().filter(
+          (el): el is Extract<typeof sec.elements[number], { type: 'arrow' }> => el.type === 'arrow'
+        );
+        if (selectedArrows.length > 0) {
+          const batchArrowPatch = (patch: Partial<typeof selectedArrows[number]>) => {
+            useUiStore.getState().setShapeDefaults(patch);
+            useNotesStore.getState().updateElementsBatch(
+              selectedArrows.map((a) => ({ id: a.id, patch })),
+              true
+            );
+          };
+          commands.push(
+            ['Connector: Curved', () => batchArrowPatch({ routing: 'curved' })],
+            ['Connector: Straight', () => batchArrowPatch({ routing: 'straight', controlOffset: 0 })],
+            ['Connector: Orthogonal elbow', () => batchArrowPatch({ routing: 'orthogonal', controlOffset: 0 })],
+            ['Connector: Solid line', () => batchArrowPatch({ lineStyle: 'solid' })],
+            ['Connector: Dashed line', () => batchArrowPatch({ lineStyle: 'dashed' })],
+            ['Connector: Dotted line', () => batchArrowPatch({ lineStyle: 'dotted' })],
+          );
+          if (selectedArrows.some((a) => a.startBinding || a.endBinding)) {
+            commands.push([
+              'Connector: Detach connections',
+              () => batchArrowPatch({ startBinding: null, endBinding: null }),
+            ]);
+          }
         }
       }
     }

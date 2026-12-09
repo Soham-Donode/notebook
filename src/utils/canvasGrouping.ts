@@ -48,6 +48,29 @@ function quadBezierRange(p0: number, p1: number, p2: number): [number, number] {
 
 function getArrowBounds(el: ArrowElement): CanvasBounds {
   const { startX, startY, endX, endY } = el;
+  const routing = el.routing ?? 'curved';
+  const pad = Math.max(6, (el.strokeWidth ?? 1.8) * 2);
+  const labelPad = el.label ? 16 : 0;
+
+  if (routing === 'straight') {
+    return {
+      minX: Math.min(startX, endX) - pad,
+      minY: Math.min(startY, endY) - pad - labelPad,
+      maxX: Math.max(startX, endX) + pad,
+      maxY: Math.max(startY, endY) + pad + labelPad,
+    };
+  }
+
+  if (routing === 'orthogonal') {
+    const ext = 28 + Math.abs(el.controlOffset ?? 0);
+    return {
+      minX: Math.min(startX, endX) - ext - pad,
+      minY: Math.min(startY, endY) - ext - pad - labelPad,
+      maxX: Math.max(startX, endX) + ext + pad,
+      maxY: Math.max(startY, endY) + ext + pad + labelPad,
+    };
+  }
+
   const dx = endX - startX;
   const dy = endY - startY;
   const safeDist = Math.max(Math.hypot(dx, dy), 1);
@@ -62,13 +85,12 @@ function getArrowBounds(el: ArrowElement): CanvasBounds {
 
   const [minX, maxX] = quadBezierRange(startX, cx, endX);
   const [minY, maxY] = quadBezierRange(startY, cy, endY);
-  const pad = Math.max(6, (el.strokeWidth ?? 1.8) * 2);
 
   return {
     minX: minX - pad,
-    minY: minY - pad,
+    minY: minY - pad - labelPad,
     maxX: maxX + pad,
-    maxY: maxY + pad,
+    maxY: maxY + pad + labelPad,
   };
 }
 

@@ -22,7 +22,11 @@ import {
 } from '../../utils/canvasMath';
 import { captureCanvasRegion } from '../../utils/captureRegion';
 import { getElementsBBox, sendCanvasRegionToAI } from '../../utils/aiActions';
-import { Viewport, ArrowElement, RectElement } from '../../types';
+import { Viewport, ArrowElement, ConnectorBinding, RectElement } from '../../types';
+import {
+  computeConnectorGeometry,
+  findConnectorSnapTarget,
+} from '../../utils/connectorGeometry';
 import {
   duplicateElements,
   groupSelection,
@@ -83,7 +87,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const setEditingId = useUiStore((state) => state.setEditingId);
   const setActiveTool = useUiStore((state) => state.setActiveTool);
-  const shapeColorDefault = useUiStore((state) => state.shapeDefaults.color);
+  const shapeDefaults = useUiStore((state) => state.shapeDefaults);
+  const shapeColorDefault = shapeDefaults.color;
 
   const theme = useThemeStore((state) => state.theme);
   const showCanvasGrid = useSettingsStore((state) => state.showCanvasGrid);
@@ -149,13 +154,15 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   });
   const isGesturingRef = useRef(false);
 
-  // Curved Arrow Drafting State
+  // Connector Arrow Drafting State
   const [arrowDraft, setArrowDraft] = useState<{
     startX: number;
     startY: number;
     currentX: number;
     currentY: number;
     isFlipped: boolean;
+    startBinding?: ConnectorBinding | null;
+    endBinding?: ConnectorBinding | null;
   } | null>(null);
   const arrowDraftRef = useRef(arrowDraft);
   arrowDraftRef.current = arrowDraft;
@@ -189,6 +196,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     if (activeTool !== 'arrow') {
       setArrowDraft(null);
       arrowDraftRef.current = null;
+      useUiStore.getState().clearConnectorTargetPreview();
     }
     if (activeTool !== 'rect') {
       setRectDraft(null);
@@ -217,10 +225,20 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   }, []);
 
   const commitArrow = useCallback(
-    (startX: number, startY: number, endX: number, endY: number, isFlipped = false) => {
+    (
+      startX: number,
+      startY: number,
+      endX: number,
+      endY: number,
+      isFlipped = false,
+      startBinding: ConnectorBinding | null = null,
+      endBinding: ConnectorBinding | null = null
+    ) => {
       const dist = Math.hypot(endX - startX, endY - startY);
       const flip = isFlipped ? -1 : 1;
       const baseH = Math.max(28, Math.min(260, dist * 0.28));
+      const { shapeDefaults } = useUiStore.getState();
+      const routing = shapeDefaults.routing ?? 'curved';
 
       const newArrow: ArrowElement = {
         id: crypto.randomUUID(),
@@ -231,13 +249,18 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         startY,
         endX,
         endY,
-        controlOffset: flip * baseH,
-        color: useUiStore.getState().shapeDefaults.color || '#000000',
-        strokeWidth: 1.8,
-        arrowHeadPosition: 'start', // Arrowhead at first clicked point
+        controlOffset: routing === 'curved' ? flip * baseH : 0,
+        routing,
+        lineStyle: shapeDefaults.lineStyle ?? 'solid',
+        color: shapeDefaults.color || '#000000',
+        strokeWidth: shapeDefaults.strokeWidth ?? 1.8,
+        arrowHeadPosition: shapeDefaults.arrowHeadPosition ?? 'end',
+        ...(startBinding ? { startBinding } : {}),
+        ...(endBinding ? { endBinding } : {}),
         zIndex: 500,
       };
 
+      useUiStore.getState().clearConnectorTargetPreview();
       addElement(newArrow);
       setSelectedId(newArrow.id);
       justCommittedArrowRef.current = true;
@@ -726,6 +749,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         } else if (arrowDraftRef.current) {
           arrowDraftRef.current = null;
           setArrowDraft(null);
+          useUiStore.getState().clearConnectorTargetPreview();
         } else if (rectDraftRef.current) {
           rectDraftRef.current = null;
           setRectDraft(null);
@@ -872,28 +896,44 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         if (!container) return;
         const rect = container.getBoundingClientRect();
         const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
+        const snapTarget = findConnectorSnapTarget(coords, activeSection?.elements ?? [], {
+          zoom: viewportRef.current.zoom,
+          disableSnap: e.altKey,
+        });
+        const point = snapTarget ? snapTarget.point : coords;
 
         if (!arrowDraftRef.current) {
-          // Point 1: start draft
+          // Point 1: start draft (optionally attached to target object port)
           arrowPointerDownTimeRef.current = Date.now();
           const initialDraft = {
-            startX: coords.x,
-            startY: coords.y,
-            currentX: coords.x,
-            currentY: coords.y,
+            startX: point.x,
+            startY: point.y,
+            currentX: point.x,
+            currentY: point.y,
             isFlipped: false,
+            startBinding: snapTarget ? snapTarget.binding : null,
+            endBinding: null,
           };
           arrowDraftRef.current = initialDraft;
           setArrowDraft(initialDraft);
         } else {
-          // Point 2: commit arrow in the current flipped/unflipped state
+          // Point 2: commit arrow in the current routing & bindings state
           const draft = arrowDraftRef.current;
-          const dist = Math.hypot(coords.x - draft.startX, coords.y - draft.startY);
+          const dist = Math.hypot(point.x - draft.startX, point.y - draft.startY);
           if (dist > 8) {
-            commitArrow(draft.startX, draft.startY, coords.x, coords.y, draft.isFlipped);
+            commitArrow(
+              draft.startX,
+              draft.startY,
+              point.x,
+              point.y,
+              draft.isFlipped,
+              draft.startBinding ?? null,
+              snapTarget ? snapTarget.binding : null
+            );
           } else {
             arrowDraftRef.current = null;
             setArrowDraft(null);
+            useUiStore.getState().clearConnectorTargetPreview();
           }
         }
         return;
@@ -944,7 +984,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         }
       }
     },
-    [isSpacePressed, activeTool, commitArrow, clearSelection, setEditingId]
+    [isSpacePressed, activeTool, activeSection, commitArrow, clearSelection, setEditingId]
   );
 
   const handlePointerMove = useCallback(
@@ -979,20 +1019,39 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         return;
       }
 
-      if (activeTool === 'arrow' && arrowDraftRef.current) {
+      if (activeTool === 'arrow') {
         const container = containerRef.current;
-        if (!container) return;
-        const rect = container.getBoundingClientRect();
-        const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
-        arrowDraftRef.current = {
-          ...arrowDraftRef.current,
-          currentX: coords.x,
-          currentY: coords.y,
-        };
-        setArrowDraft((prev) =>
-          prev ? { ...prev, currentX: coords.x, currentY: coords.y } : null
-        );
-        return;
+        if (container) {
+          const rect = container.getBoundingClientRect();
+          const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
+          const snapTarget = findConnectorSnapTarget(coords, activeSection?.elements ?? [], {
+            zoom: viewportRef.current.zoom,
+            disableSnap: e.altKey,
+          });
+          useUiStore.getState().setConnectorTargetPreview(snapTarget);
+
+          if (arrowDraftRef.current) {
+            const point = snapTarget ? snapTarget.point : coords;
+            const endBinding = snapTarget ? snapTarget.binding : null;
+            arrowDraftRef.current = {
+              ...arrowDraftRef.current,
+              currentX: point.x,
+              currentY: point.y,
+              endBinding,
+            };
+            setArrowDraft((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    currentX: point.x,
+                    currentY: point.y,
+                    endBinding,
+                  }
+                : null
+            );
+          }
+        }
+        if (arrowDraftRef.current) return;
       }
 
       // Marquee drag selection move
@@ -1171,11 +1230,24 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         if (container) {
           const rect = container.getBoundingClientRect();
           const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
+          const snapTarget = findConnectorSnapTarget(coords, activeSection?.elements ?? [], {
+            zoom: viewportRef.current.zoom,
+            disableSnap: e.altKey,
+          });
+          const point = snapTarget ? snapTarget.point : coords;
           const draft = arrowDraftRef.current;
-          const dist = Math.hypot(coords.x - draft.startX, coords.y - draft.startY);
+          const dist = Math.hypot(point.x - draft.startX, point.y - draft.startY);
           // Drag-and-release workflow (if user clicked & dragged without releasing)
           if (duration > 160 && dist > 15) {
-            commitArrow(draft.startX, draft.startY, coords.x, coords.y, draft.isFlipped);
+            commitArrow(
+              draft.startX,
+              draft.startY,
+              point.x,
+              point.y,
+              draft.isFlipped,
+              draft.startBinding ?? null,
+              snapTarget ? snapTarget.binding : null
+            );
             return;
           }
         }
@@ -1209,7 +1281,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         panStartRef.current = null;
       }
     },
-    [activeTool, isPanning, commitArrow, commitRect, setActiveTool]
+    [activeTool, isPanning, activeSection, commitArrow, commitRect, setActiveTool]
   );
 
   // Click empty canvas: deselect and exit edit mode
@@ -1341,69 +1413,80 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         {/* Block all card interactions while the capture crosshair is active.
             Without this, card elements intercept pointer events and override
             the crosshair cursor with their own cursor-grab style. */}
-        <div className={activeTool === 'ai-capture' ? 'pointer-events-none' : undefined}>
+        <div
+          className={
+            activeTool === 'ai-capture' || activeTool === 'arrow' || activeTool === 'rect'
+              ? 'pointer-events-none'
+              : undefined
+          }
+        >
           {children}
         </div>
         {arrowDraft && (() => {
-          const { startX, startY, currentX, currentY, isFlipped } = arrowDraft;
-          const dx = currentX - startX;
-          const dy = currentY - startY;
-          const dist = Math.hypot(dx, dy);
-          const safeDist = Math.max(dist, 1);
-
-          const nx = -dy / safeDist;
-          const ny = dx / safeDist;
-          const baseH = Math.max(28, Math.min(260, dist * 0.28));
+          const { startX, startY, currentX, currentY, isFlipped, startBinding, endBinding } = arrowDraft;
+          const dist = Math.hypot(currentX - startX, currentY - startY);
           const flip = isFlipped ? -1 : 1;
-          const h = flip * baseH;
-          const cx = (startX + currentX) / 2 + nx * h;
-          const cy = (startY + currentY) / 2 + ny * h;
-
-          const headLen = 11.5;
-          const headWidth = 4.2;
-
-          const vStartX = startX - cx;
-          const vStartY = startY - cy;
-          const lenStart = Math.hypot(vStartX, vStartY) || 1;
-          const uxStart = vStartX / lenStart;
-          const uyStart = vStartY / lenStart;
-          const vxStart = -uyStart;
-          const vyStart = uxStart;
-
-          const startTipX = startX;
-          const startTipY = startY;
-          const startBaseX = startTipX - uxStart * headLen;
-          const startBaseY = startTipY - uyStart * headLen;
-          const startLeftX = startBaseX + vxStart * headWidth;
-          const startLeftY = startBaseY + vyStart * headWidth;
-          const startRightX = startBaseX - vxStart * headWidth;
-          const startRightY = startBaseY - vyStart * headWidth;
-
-          const pathStartX = startTipX - uxStart * (headLen - 2.0);
-          const pathStartY = startTipY - uyStart * (headLen - 2.0);
-
-          const draftColor = isDark ? '#ECECEC' : '#000000';
+          const baseH = Math.max(28, Math.min(260, dist * 0.28));
+          const routing = shapeDefaults.routing ?? 'curved';
+          const geo = computeConnectorGeometry({
+            startX,
+            startY,
+            endX: currentX,
+            endY: currentY,
+            controlOffset: routing === 'curved' ? flip * baseH : 0,
+            routing,
+            lineStyle: shapeDefaults.lineStyle ?? 'solid',
+            strokeWidth: shapeDefaults.strokeWidth ?? 1.8,
+            arrowHeadPosition: shapeDefaults.arrowHeadPosition ?? 'end',
+            startBinding,
+            endBinding,
+          });
+          const draftColor = resolveShapeColor(shapeColorDefault, isDark);
 
           return (
             <svg
               className="overflow-visible pointer-events-none"
               style={{ position: 'absolute', top: 0, left: 0, zIndex: 9999 }}
             >
-              {/* Stretching curved shaft */}
               <path
-                d={`M ${pathStartX} ${pathStartY} Q ${cx} ${cy} ${currentX} ${currentY}`}
+                d={geo.svgStrokePath}
                 fill="none"
                 stroke={draftColor}
-                strokeWidth={1.8}
+                strokeWidth={geo.strokeWidth}
                 strokeLinecap="round"
+                strokeDasharray={geo.dashArray}
               />
-              {/* Arrowhead at Start point */}
-              <polygon
-                points={`${startTipX},${startTipY} ${startLeftX},${startLeftY} ${startRightX},${startRightY}`}
-                fill={draftColor}
+              {(geo.arrowHeadPosition === 'start' || geo.arrowHeadPosition === 'both') && (
+                <polygon
+                  points={`${geo.startHead.tipX},${geo.startHead.tipY} ${geo.startHead.leftX},${geo.startHead.leftY} ${geo.startHead.rightX},${geo.startHead.rightY}`}
+                  fill={draftColor}
+                />
+              )}
+              {(geo.arrowHeadPosition === 'end' || geo.arrowHeadPosition === 'both') && (
+                <polygon
+                  points={`${geo.endHead.tipX},${geo.endHead.tipY} ${geo.endHead.leftX},${geo.endHead.leftY} ${geo.endHead.rightX},${geo.endHead.rightY}`}
+                  fill={draftColor}
+                />
+              )}
+              {startBinding && (
+                <circle
+                  cx={startX}
+                  cy={startY}
+                  r={4}
+                  fill="var(--ui-accent)"
+                  stroke="#ffffff"
+                  strokeWidth={1.5}
+                />
+              )}
+              <circle
+                cx={currentX}
+                cy={currentY}
+                r={endBinding ? 4.5 : 3.5}
+                fill={endBinding ? 'var(--ui-accent)' : draftColor}
+                fillOpacity={endBinding ? 1 : 0.7}
+                stroke={endBinding ? '#ffffff' : undefined}
+                strokeWidth={endBinding ? 1.5 : undefined}
               />
-              {/* Subtle endpoint guide circle */}
-              <circle cx={currentX} cy={currentY} r={3.5} fill={draftColor} fillOpacity={0.7} />
             </svg>
           );
         })()}

@@ -1,12 +1,22 @@
 import { type FC, memo, useCallback, useRef } from 'react';
-import { RectElement } from '../../types';
+import { type CanvasElement, type RectElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { resolveShapeColor, withAlpha } from '../../utils/color';
+import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
 import { ElementQuickActions } from './ElementQuickActions';
-import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
+  type DragSnapSession,
+  collectNeighborBoxes,
+  computeResizeSnap,
+  createDragSnapSession,
+} from '../../utils/canvasAlignment';
+import {
+  applyLiveDragTransforms,
+  clearLiveDragTransforms,
   enterGroupFromElement,
   prepareDragSelectionForElement,
   toggleElementSelectionAtScope,
@@ -48,7 +58,11 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const activeTool = useUiStore((state) => state.activeTool);
 
   const theme = useThemeStore((state) => state.theme);
-  const isDark = theme === 'dark';
+  const activeSection = useNotesStore((state) => {
+    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+    return nb?.sections.find((s) => s.id === state.activeSectionId);
+  });
+  const isDark = isDarkCanvasSurfaceForElement(element, activeSection, theme === 'dark');
 
   const updateElement = useNotesStore((state) => state.updateElement);
   const moveElement = useNotesStore((state) => state.moveElement);
@@ -65,7 +79,8 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const dragStartRef = useRef<{
     clientX: number;
     clientY: number;
-    offsets: Array<{ id: string; type: string; x: number; y: number }>;
+    offsets: Array<{ id: string; type: CanvasElement['type']; x: number; y: number }>;
+    snapSession: DragSnapSession | null;
   } | null>(null);
 
   const isResizingRef = useRef(false);
@@ -74,6 +89,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     clientX: number;
     clientY: number;
     geometry: RectGeometry;
+    neighbors: CanvasBox[];
   } | null>(null);
   const liveGeometryRef = useRef<RectGeometry | null>(null);
 
@@ -135,6 +151,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       clientX: e.clientX,
       clientY: e.clientY,
       offsets,
+      snapSession: section ? createDragSnapSession(section.elements, draggedIds) : null,
     };
   };
 
@@ -147,22 +164,25 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
         .find((nb) => nb.id === state.activeNotebookId)
         ?.sections.find((sec) => sec.id === state.activeSectionId)?.viewport.zoom ?? 1;
 
-    const dx = (e.clientX - dragStartRef.current.clientX) / zoom;
-    const dy = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+    const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+      zoom,
+      disableSnap: e.altKey,
+      snapToGrid: useSettingsStore.getState().snapToGrid,
+    });
+    const dx = snap ? snap.dx : rawDx;
+    const dy = snap ? snap.dy : rawDy;
+    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
 
     const offsets = dragStartRef.current.offsets;
-
-    for (const offset of offsets) {
-      const node = document.querySelector<HTMLElement>(`[data-element-id="${offset.id}"]`);
-      if (!node) continue;
-      node.style.transform =
-        offset.type === 'arrow'
-          ? `translate(${dx}px, ${dy}px)`
-          : `translate(${offset.x + dx}px, ${offset.y + dy}px)`;
-    }
+    applyLiveDragTransforms(offsets, state.notebooks
+      .find((nb) => nb.id === state.activeNotebookId)
+      ?.sections.find((sec) => sec.id === state.activeSectionId)?.elements ?? [], dx, dy);
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (!isDraggingRef.current || !dragStartRef.current) return;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -177,18 +197,20 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
         .find((nb) => nb.id === state.activeNotebookId)
         ?.sections.find((sec) => sec.id === state.activeSectionId)?.viewport.zoom ?? 1;
 
-    const dx = (e.clientX - dragStartRef.current.clientX) / zoom;
-    const dy = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+    const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
+    const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+      zoom,
+      disableSnap: e.altKey,
+      snapToGrid: useSettingsStore.getState().snapToGrid,
+    });
+    const dx = snap ? snap.dx : rawDx;
+    const dy = snap ? snap.dy : rawDy;
     const offsets = dragStartRef.current.offsets;
     const draggedIds = offsets.map((offset) => offset.id);
     dragStartRef.current = null;
 
-    // Arrow roots only carry a temporary CSS transform during drag.
-    for (const offset of offsets) {
-      if (offset.type !== 'arrow') continue;
-      const node = document.querySelector<HTMLElement>(`[data-element-id="${offset.id}"]`);
-      if (node) node.style.transform = '';
-    }
+    clearLiveDragTransforms(offsets);
 
     if (dx === 0 && dy === 0) return;
 
@@ -205,6 +227,11 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     e.preventDefault();
     if (e.button !== 0) return;
 
+    const state = useNotesStore.getState();
+    const section = state.notebooks
+      .find((nb) => nb.id === state.activeNotebookId)
+      ?.sections.find((sec) => sec.id === state.activeSectionId);
+
     e.currentTarget.setPointerCapture(e.pointerId);
     isResizingRef.current = true;
     resizeHandleRef.current = handle;
@@ -217,6 +244,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
         width: element.width,
         height: element.height,
       },
+      neighbors: section ? collectNeighborBoxes(section.elements, new Set([element.id])) : [],
     };
     liveGeometryRef.current = null;
   };
@@ -250,8 +278,9 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     }
 
     // Shift keeps the original aspect ratio for corner drags.
-    if (e.shiftKey && handle.length === 2) {
-      const aspect = start.width / start.height;
+    const lockAspect = e.shiftKey && handle.length === 2;
+    const aspect = start.width / start.height;
+    if (lockAspect) {
       if (Math.abs(dx) > Math.abs(dy)) {
         height = width / aspect;
         if (handle.includes('n')) y = start.y + start.height - height;
@@ -271,15 +300,31 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       height = MIN_SIZE;
     }
 
+    const snapped = computeResizeSnap(
+      { x, y, width, height },
+      handle,
+      resizeStartRef.current.neighbors,
+      {
+        zoom,
+        disableSnap: e.altKey,
+        snapToGrid: useSettingsStore.getState().snapToGrid,
+        aspectRatio: lockAspect ? aspect : undefined,
+        minWidth: MIN_SIZE,
+        minHeight: MIN_SIZE,
+      }
+    );
+    useUiStore.getState().setAlignmentGuides(snapped.guides);
+
     applyLiveGeometry({
-      x: Math.round(x),
-      y: Math.round(y),
-      width: Math.round(width),
-      height: Math.round(height),
+      x: Math.round(snapped.box.x),
+      y: Math.round(snapped.box.y),
+      width: Math.max(MIN_SIZE, Math.round(snapped.box.width)),
+      height: Math.max(MIN_SIZE, Math.round(snapped.box.height)),
     });
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (!isResizingRef.current) return;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);

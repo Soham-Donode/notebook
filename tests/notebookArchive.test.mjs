@@ -19,6 +19,7 @@ const { isRecord, readCanvasElement } = await loadModule('../src/utils/elementIn
   './noteHtml': {},
 });
 const { parseExternalUrl } = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
+const VALID_A4_STYLES = new Set(['blank', 'ruled', 'dotted', 'grid', 'realistic']);
 const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive.ts', {
   fflate,
   '@tauri-apps/plugin-fs': {},
@@ -31,6 +32,9 @@ const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive
     sanitizeKey: (key) => key.replace(/[^a-zA-Z0-9_-]/g, '_'),
   },
   '../types': { SCHEMA_VERSION: 3 },
+  './a4Pages': {
+    normalizeA4PageStyle: (val) => (typeof val === 'string' && VALID_A4_STYLES.has(val) ? val : 'blank'),
+  },
   './elementInput': { isRecord, readCanvasElement },
   './resourceUrl': { parseExternalUrl },
   './canvasMath': { clamp: (x, min, max) => Math.min(max, Math.max(min, x)), MIN_ZOOM: 0.25, MAX_ZOOM: 3 },
@@ -77,4 +81,102 @@ test('notebook archive import validates resources and regenerates element and im
   assert.equal(imported.notebook.sections[0].viewport.zoom, 3);
   assert.equal(imported.notebook.sections[0].favorite, true);
   assert.equal(imported.notebook.resources.length, 1);
+});
+
+test('notebook archive import preserves and remaps connector bindings across regenerated IDs', async () => {
+  const notebook = {
+    id: 'orig-nb',
+    name: 'Diagrams',
+    sections: [
+      {
+        id: 'sec1',
+        name: 'Flow',
+        viewport: { x: 0, y: 0, zoom: 1 },
+        elements: [
+          { type: 'rect', id: 'node-a', x: 0, y: 0, width: 100, height: 80, radius: 8, strokeWidth: 2 },
+          { type: 'rect', id: 'node-b', x: 300, y: 0, width: 100, height: 80, radius: 8, strokeWidth: 2 },
+          {
+            type: 'arrow',
+            id: 'conn-1',
+            x: 100,
+            y: 40,
+            startX: 100,
+            startY: 40,
+            endX: 300,
+            endY: 40,
+            routing: 'orthogonal',
+            lineStyle: 'dashed',
+            label: 'Links to',
+            arrowHeadPosition: 'end',
+            startBinding: { elementId: 'node-a', anchorX: 1, anchorY: 0.5 },
+            endBinding: { elementId: 'node-b', anchorX: 0, anchorY: 0.5 },
+          },
+        ],
+      },
+    ],
+  };
+
+  const archive = fflate.zipSync({
+    'Diagrams/notebook.json': fflate.strToU8(JSON.stringify(notebook)),
+  });
+  const imported = await importNotebookArchive(archive);
+  const importedEls = imported.notebook.sections[0].elements;
+  const newA = importedEls[0];
+  const newB = importedEls[1];
+  const newArrow = importedEls[2];
+
+  assert.notEqual(newA.id, 'node-a');
+  assert.notEqual(newB.id, 'node-b');
+  assert.equal(newArrow.routing, 'orthogonal');
+  assert.equal(newArrow.lineStyle, 'dashed');
+  assert.equal(newArrow.label, 'Links to');
+  assert.equal(newArrow.startBinding?.elementId, newA.id);
+  assert.equal(newArrow.endBinding?.elementId, newB.id);
+});
+
+test('notebook archive import preserves A4 page sections, page configs, and regenerates page IDs', async () => {
+  const notebook = {
+    id: 'nb-a4',
+    name: 'Reports',
+    sections: [
+      {
+        id: 'sec-a4',
+        kind: 'a4-pages',
+        name: 'Quarterly Review',
+        viewport: { x: 0, y: 0, zoom: 1.1 },
+        scrollTop: 240,
+        activePageId: 'page-2',
+        a4Pages: [
+          { id: 'page-1', backgroundColor: '#ffffff' },
+          { id: 'page-2', orientation: 'landscape', backgroundColor: '#fbf7ec', pageStyle: 'dotted' },
+        ],
+        a4Config: {
+          orientation: 'portrait',
+          pageStyle: 'realistic',
+          marginMm: { top: 15, right: 15, bottom: 15, left: 15 },
+          showPageNumbers: false,
+          showMargins: true,
+          fitMode: 'fit-width',
+        },
+        elements: [],
+      },
+    ],
+  };
+
+  const archive = fflate.zipSync({
+    'Reports/notebook.json': fflate.strToU8(JSON.stringify(notebook)),
+  });
+  const imported = await importNotebookArchive(archive);
+  const sec = imported.notebook.sections[0];
+  assert.equal(sec.kind, 'a4-pages');
+  assert.equal(sec.a4Pages.length, 2);
+  assert.notEqual(sec.a4Pages[0].id, 'page-1');
+  assert.notEqual(sec.a4Pages[1].id, 'page-2');
+  assert.equal(sec.a4Pages[1].orientation, 'landscape');
+  assert.equal(sec.a4Pages[1].backgroundColor, '#fbf7ec');
+  assert.equal(sec.a4Pages[1].pageStyle, 'dotted');
+  assert.equal(sec.activePageId, sec.a4Pages[1].id);
+  assert.equal(sec.a4Config.pageStyle, 'realistic');
+  assert.equal(sec.a4Config.showPageNumbers, false);
+  assert.equal(sec.a4Config.marginMm.top, 15);
 });

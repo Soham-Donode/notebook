@@ -8,11 +8,20 @@ import {
 } from 'react';
 import { ImageElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { getPageImageUrl } from '../../store/imageStore';
 import { ElementQuickActions } from './ElementQuickActions';
-import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
+import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
+  type DragSnapSession,
+  collectNeighborBoxes,
+  computeResizeSnap,
+  createDragSnapSession,
+} from '../../utils/canvasAlignment';
+import {
+  applyLiveDragTransforms,
+  clearLiveDragTransforms,
   enterGroupFromElement,
   prepareDragSelectionForElement,
   selectElementAtScope,
@@ -55,6 +64,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     elY: number;
     draggedIds: string[];
     startPositions: Record<string, { type: string; x: number; y: number }>;
+    snapSession: DragSnapSession | null;
   } | null>(null);
 
   // Resize interaction refs
@@ -67,6 +77,8 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     startX: number;
     startY: number;
     handle: 'se' | 'sw' | 'ne' | 'nw';
+    neighbors: CanvasBox[];
+    lastBox?: CanvasBox;
   } | null>(null);
   const currentDimensionsRef = useRef({ width: element.width, height: element.height });
 
@@ -167,6 +179,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         elY: element.y,
         draggedIds,
         startPositions,
+        snapSession: currentSec ? createDragSnapSession(currentSec.elements, draggedIds) : null,
       };
     },
     [element, setSelectedId, setActiveGroupId, activeTool]
@@ -181,34 +194,35 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
       const currentZoom = currentSec?.viewport.zoom ?? 1;
 
-      const dx = (e.clientX - dragStartRef.current.clientX) / currentZoom;
-      const dy = (e.clientY - dragStartRef.current.clientY) / currentZoom;
+      const rawDx = (e.clientX - dragStartRef.current.clientX) / currentZoom;
+      const rawDy = (e.clientY - dragStartRef.current.clientY) / currentZoom;
       if (Math.abs(e.clientX - dragStartRef.current.clientX) > 3 || Math.abs(e.clientY - dragStartRef.current.clientY) > 3) {
         didDragRef.current = true;
       }
+      const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+        zoom: currentZoom,
+        disableSnap: e.altKey,
+        snapToGrid: useSettingsStore.getState().snapToGrid,
+      });
+      const dx = snap ? snap.dx : rawDx;
+      const dy = snap ? snap.dy : rawDy;
+      useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
 
       const draggedIds = dragStartRef.current.draggedIds;
-      for (const id of draggedIds) {
-        const orig = dragStartRef.current.startPositions[id];
-        if (orig) {
-          const nextX = orig.x + dx;
-          const nextY = orig.y + dy;
-          const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-          if (node) {
-            if (orig.type === 'arrow') {
-              node.style.transform = `translate(${dx}px, ${dy}px)`;
-            } else {
-              node.style.transform = `translate(${nextX}px, ${nextY}px)`;
-            }
-          }
-        }
-      }
+      const offsets = draggedIds
+        .map((id) => {
+          const orig = dragStartRef.current?.startPositions[id];
+          return orig ? { id, type: orig.type as any, x: orig.x, y: orig.y } : null;
+        })
+        .filter((item): item is { id: string; type: any; x: number; y: number } => item !== null);
+      applyLiveDragTransforms(offsets, currentSec?.elements ?? [], dx, dy);
     },
     []
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
+      useUiStore.getState().clearAlignmentGuides();
       if (isDraggingRef.current && dragStartRef.current) {
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
@@ -222,22 +236,22 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
         const currentZoom = currentSec?.viewport.zoom ?? 1;
 
-        const dx = (e.clientX - dragStartRef.current.clientX) / currentZoom;
-        const dy = (e.clientY - dragStartRef.current.clientY) / currentZoom;
+        const rawDx = (e.clientX - dragStartRef.current.clientX) / currentZoom;
+        const rawDy = (e.clientY - dragStartRef.current.clientY) / currentZoom;
+        const snap = dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+          zoom: currentZoom,
+          disableSnap: e.altKey,
+          snapToGrid: useSettingsStore.getState().snapToGrid,
+        });
+        const dx = snap ? snap.dx : rawDx;
+        const dy = snap ? snap.dy : rawDy;
         const draggedIds = dragStartRef.current.draggedIds;
         const startPositions = dragStartRef.current.startPositions;
         dragStartRef.current = null;
 
-        // Clear temporary CSS transform on all dragged arrows so SVG paths take over at new coords
-        for (const id of draggedIds) {
-          const orig = startPositions[id];
-          if (orig?.type === 'arrow') {
-            const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-            if (node) {
-              node.style.transform = '';
-            }
-          }
-        }
+        clearLiveDragTransforms(
+          draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' }))
+        );
 
         if (draggedIds.length > 1) {
           moveElements(draggedIds, dx, dy, true);
@@ -259,6 +273,11 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     e.preventDefault();
     if (e.button !== 0) return;
 
+    const state = useNotesStore.getState();
+    const currentSec = state.notebooks
+      .find((nb) => nb.id === state.activeNotebookId)
+      ?.sections.find((s) => s.id === state.activeSectionId);
+
     e.currentTarget.setPointerCapture(e.pointerId);
     isResizingRef.current = true;
     resizeStartRef.current = {
@@ -269,6 +288,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       startX: element.x,
       startY: element.y,
       handle,
+      neighbors: currentSec ? collectNeighborBoxes(currentSec.elements, new Set([element.id])) : [],
     };
   };
 
@@ -287,6 +307,8 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
 
     let nextWidth = start.startWidth;
     let nextHeight = start.startHeight;
+    let nextX = start.startX;
+    let nextY = start.startY;
 
     if (start.handle === 'se') {
       nextWidth = Math.max(80, Math.round(start.startWidth + dx));
@@ -294,35 +316,52 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     } else if (start.handle === 'sw') {
       nextWidth = Math.max(80, Math.round(start.startWidth - dx));
       nextHeight = Math.max(60, Math.round(nextWidth / aspectRatio));
-      const nextX = start.startX - (nextWidth - start.startWidth);
-      if (cardRef.current) {
-        cardRef.current.style.transform = `translate(${nextX}px, ${start.startY}px)`;
-      }
+      nextX = start.startX - (nextWidth - start.startWidth);
     } else if (start.handle === 'ne') {
       nextWidth = Math.max(80, Math.round(start.startWidth + dx));
       nextHeight = Math.max(60, Math.round(nextWidth / aspectRatio));
-      const nextY = start.startY - (nextHeight - start.startHeight);
-      if (cardRef.current) {
-        cardRef.current.style.transform = `translate(${start.startX}px, ${nextY}px)`;
-      }
+      nextY = start.startY - (nextHeight - start.startHeight);
     } else if (start.handle === 'nw') {
       nextWidth = Math.max(80, Math.round(start.startWidth - dx));
       nextHeight = Math.max(60, Math.round(nextWidth / aspectRatio));
-      const nextX = start.startX - (nextWidth - start.startWidth);
-      const nextY = start.startY - (nextHeight - start.startHeight);
-      if (cardRef.current) {
-        cardRef.current.style.transform = `translate(${nextX}px, ${nextY}px)`;
-      }
+      nextX = start.startX - (nextWidth - start.startWidth);
+      nextY = start.startY - (nextHeight - start.startHeight);
     }
 
-    currentDimensionsRef.current = { width: nextWidth, height: nextHeight };
+    const snapped = computeResizeSnap(
+      { x: nextX, y: nextY, width: nextWidth, height: nextHeight },
+      start.handle,
+      start.neighbors,
+      {
+        zoom,
+        disableSnap: e.altKey,
+        snapToGrid: useSettingsStore.getState().snapToGrid,
+        aspectRatio,
+        minWidth: 80,
+        minHeight: 60,
+      }
+    );
+    useUiStore.getState().setAlignmentGuides(snapped.guides);
+
+    const finalBox = {
+      x: Math.round(snapped.box.x),
+      y: Math.round(snapped.box.y),
+      width: Math.max(80, Math.round(snapped.box.width)),
+      height: Math.max(60, Math.round(snapped.box.height)),
+    };
+    start.lastBox = finalBox;
+    currentDimensionsRef.current = { width: finalBox.width, height: finalBox.height };
     if (cardRef.current) {
-      cardRef.current.style.width = `${nextWidth}px`;
-      cardRef.current.style.height = `${nextHeight}px`;
+      if (start.handle !== 'se') {
+        cardRef.current.style.transform = `translate(${finalBox.x}px, ${finalBox.y}px)`;
+      }
+      cardRef.current.style.width = `${finalBox.width}px`;
+      cardRef.current.style.height = `${finalBox.height}px`;
     }
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
+    useUiStore.getState().clearAlignmentGuides();
     if (isResizingRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -333,22 +372,8 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       isResizingRef.current = false;
       resizeStartRef.current = null;
 
-      if (start && (start.handle === 'sw' || start.handle === 'ne' || start.handle === 'nw')) {
-        const finalWidth = currentDimensionsRef.current.width;
-        const finalHeight = currentDimensionsRef.current.height;
-        let finalX = start.startX;
-        let finalY = start.startY;
-
-        if (start.handle === 'sw') {
-          finalX = start.startX - (finalWidth - start.startWidth);
-        } else if (start.handle === 'ne') {
-          finalY = start.startY - (finalHeight - start.startHeight);
-        } else if (start.handle === 'nw') {
-          finalX = start.startX - (finalWidth - start.startWidth);
-          finalY = start.startY - (finalHeight - start.startHeight);
-        }
-
-        moveElement(element.id, finalX, finalY, false);
+      if (start?.lastBox && (start.handle === 'sw' || start.handle === 'ne' || start.handle === 'nw')) {
+        moveElement(element.id, start.lastBox.x, start.lastBox.y, false);
       }
 
       updateElement(
@@ -402,12 +427,12 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`group absolute rounded-2xl transition-shadow select-none ${
+      className={`group absolute select-none ${
         element.isLocked || activeTool === 'hand' ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
       } ${
         isSelected
-          ? 'ring-2 ring-black shadow-[0_16px_36px_rgba(0,0,0,0.16)]'
-          : 'hover:shadow-[0_8px_30px_rgba(0,0,0,0.08)]'
+          ? 'ring-[1.5px] ring-neutral-900 dark:ring-white'
+          : ''
       }`}
       style={{
         transform: `translate(${element.x}px, ${element.y}px)`,
@@ -436,19 +461,17 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         </div>
       )}
 
-      {/* Image Content */}
-      <div
-        className="w-full h-full rounded-2xl overflow-hidden bg-white/50 dark:bg-[#1e1e1e]/60 border border-black/[0.06] dark:border-white/10 shadow-sm flex items-center justify-center pointer-events-auto"
-      >
+      {/* Image Content — sharp edge-to-edge fill with zero card box or corner radius */}
+      <div className="w-full h-full overflow-hidden flex items-center justify-center pointer-events-auto">
         {imageUrl ? (
           <img
             src={imageUrl}
             alt={element.name || 'Attachment'}
-            className="w-full h-full object-contain rounded-2xl pointer-events-none select-none"
+            className="w-full h-full block object-fill pointer-events-none select-none"
             draggable={false}
           />
         ) : (
-          <div className="flex items-center justify-center text-gray-400 text-xs">
+          <div className="w-full h-full flex items-center justify-center bg-black/[0.04] dark:bg-white/[0.05] text-gray-400 text-xs">
             Loading image…
           </div>
         )}

@@ -9,6 +9,14 @@ import {
 import { isTauri } from '@tauri-apps/api/core';
 import { writeText as writeNativeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
   ClipboardPaste,
   Copy,
   CopyPlus,
@@ -18,23 +26,29 @@ import {
   Group,
   Lock,
   LogOut,
+  Minus,
   Pencil,
   RotateCcw,
   Scissors,
   Sparkles,
+  Spline,
   Trash2,
+  Type,
   Ungroup,
+  Unlink2,
   Unlock,
   MousePointer2,
   Star,
   Pin,
 } from 'lucide-react';
-import { CanvasElement } from '../../types';
+import { CanvasElement, ConnectorLineStyle, ConnectorRouting } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import {
+  alignSelection,
   bringElementsToFront,
   copyElements,
+  distributeSelection,
   duplicateElements,
   enterGroupFromElement,
   getSelectedElements,
@@ -51,6 +65,7 @@ import {
   getParentGroupId,
   getSelectedGroupId,
 } from '../../utils/canvasGrouping';
+import { type AlignmentKind, buildSelectionUnits } from '../../utils/canvasAlignment';
 import { hasClipboardContent, pasteFromClipboard } from '../../utils/clipboard';
 
 interface CanvasContextMenuProps {
@@ -154,6 +169,17 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
   const canGroup = canGroupSelection(activeSectionElements, selectionIds, activeGroupId);
   const canUngroup = canUngroupSelection(activeSectionElements, selectionIds, activeGroupId);
   const selectedGroupId = getSelectedGroupId(activeSectionElements, selectionIds, null);
+  const alignUnits = buildSelectionUnits(activeSectionElements, selectionIds, activeGroupId);
+  const canAlign = alignUnits.length >= 2 && alignUnits.some((u) => u.hasUnlocked);
+  const canDistribute = alignUnits.length >= 3 && alignUnits.some((u) => u.hasUnlocked);
+  const alignButtons: Array<{ kind: AlignmentKind; label: string; Icon: typeof AlignStartVertical }> = [
+    { kind: 'left', label: 'Align left', Icon: AlignStartVertical },
+    { kind: 'centerX', label: 'Align center horizontally', Icon: AlignCenterVertical },
+    { kind: 'right', label: 'Align right', Icon: AlignEndVertical },
+    { kind: 'top', label: 'Align top', Icon: AlignStartHorizontal },
+    { kind: 'centerY', label: 'Align middle vertically', Icon: AlignCenterHorizontal },
+    { kind: 'bottom', label: 'Align bottom', Icon: AlignEndHorizontal },
+  ];
 
   // Keep the menu inside the window.
   useLayoutEffect(() => {
@@ -267,6 +293,19 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     toggleNoteFlag(activeNotebookId, activeSectionId, element.id, flag);
   };
 
+  const selectedArrows = selection.filter(
+    (item): item is Extract<CanvasElement, { type: 'arrow' }> => item.type === 'arrow'
+  );
+
+  const updateSelectedArrows = (patch: Partial<Extract<CanvasElement, { type: 'arrow' }>>) => {
+    if (selectedArrows.length === 0) return;
+    useUiStore.getState().setShapeDefaults(patch);
+    useNotesStore.getState().updateElementsBatch(
+      selectedArrows.map((a) => ({ id: a.id, patch })),
+      true
+    );
+  };
+
   return (
     <div
       ref={menuRef}
@@ -298,6 +337,74 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
               <MenuItem icon={<Pencil size={14} />} label="Edit note" onClick={run(handleEdit)} />
               <MenuItem icon={<Star size={14} />} label={element.favorite ? 'Remove favorite' : 'Add to favorites'} onClick={run(() => toggleNoteFlag('favorite'))} />
               <MenuItem icon={<Pin size={14} />} label={element.pinned ? 'Unpin note' : 'Pin note'} onClick={run(() => toggleNoteFlag('pinned'))} />
+              <Separator />
+            </>
+          )}
+
+          {element.type === 'arrow' && (
+            <>
+              <MenuItem
+                icon={<Type size={14} />}
+                label={element.label ? 'Edit label' : 'Add label'}
+                onClick={run(() => {
+                  useUiStore.getState().setSelectedId(element.id);
+                  window.dispatchEvent(new CustomEvent('notebook-edit-arrow-label', { detail: { id: element.id } }));
+                })}
+              />
+              <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                Connector
+              </div>
+              <div className="grid grid-cols-3 gap-1 px-1.5 pb-1">
+                {(
+                  [
+                    { id: 'curved', label: 'Curved', Icon: Spline },
+                    { id: 'straight', label: 'Straight', Icon: Minus },
+                    { id: 'orthogonal', label: 'Elbow', Icon: CornerDownRight },
+                  ] as Array<{ id: ConnectorRouting; label: string; Icon: typeof Spline }>
+                ).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={run(() =>
+                      updateSelectedArrows({
+                        routing: id,
+                        ...(id === 'curved' ? {} : { controlOffset: 0 }),
+                      })
+                    )}
+                    className={`h-7 rounded-md flex items-center justify-center gap-1 text-[11px] font-medium transition cursor-pointer ${
+                      (element.routing ?? 'curved') === id
+                        ? 'bg-black/[0.08] dark:bg-white/[0.12] text-gray-900 dark:text-white'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <Icon size={12} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-1 px-1.5 pb-1">
+                {(['solid', 'dashed', 'dotted'] as ConnectorLineStyle[]).map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={run(() => updateSelectedArrows({ lineStyle: style }))}
+                    className={`h-6 rounded-md text-[11px] font-medium capitalize transition cursor-pointer ${
+                      (element.lineStyle ?? 'solid') === style
+                        ? 'bg-black/[0.08] dark:bg-white/[0.12] text-gray-900 dark:text-white'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    {style}
+                  </button>
+                ))}
+              </div>
+              {selectedArrows.some((a) => a.startBinding || a.endBinding) && (
+                <MenuItem
+                  icon={<Unlink2 size={14} />}
+                  label="Detach connection"
+                  onClick={run(() => updateSelectedArrows({ startBinding: null, endBinding: null }))}
+                />
+              )}
               <Separator />
             </>
           )}
@@ -361,6 +468,43 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           )}
 
           <Separator />
+
+          {canAlign && (
+            <>
+              <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                Align
+              </div>
+              <div className="grid grid-cols-6 gap-0.5 px-1.5 pb-1">
+                {alignButtons.map(({ kind, label, Icon }) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    title={label}
+                    aria-label={label}
+                    onClick={run(() => alignSelection(kind, selection))}
+                    className="h-7 rounded-md flex items-center justify-center text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition cursor-pointer"
+                  >
+                    <Icon size={13} />
+                  </button>
+                ))}
+              </div>
+              {canDistribute && (
+                <>
+                  <MenuItem
+                    icon={<AlignHorizontalSpaceAround size={14} />}
+                    label="Distribute horizontally"
+                    onClick={run(() => distributeSelection('horizontal', selection))}
+                  />
+                  <MenuItem
+                    icon={<AlignVerticalSpaceAround size={14} />}
+                    label="Distribute vertically"
+                    onClick={run(() => distributeSelection('vertical', selection))}
+                  />
+                </>
+              )}
+              <Separator />
+            </>
+          )}
 
           <MenuItem
             icon={<CornerUpRight size={14} />}

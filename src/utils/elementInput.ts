@@ -1,5 +1,27 @@
-import type { CanvasElement } from '../types';
+import type {
+  ArrowHeadPosition,
+  CanvasElement,
+  ConnectorBinding,
+  ConnectorLineStyle,
+  ConnectorRouting,
+} from '../types';
 import { sanitizedNoteContent } from './noteHtml';
+
+function clampUnit(value: unknown, fallback = 0.5): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(1, value));
+}
+
+function readConnectorBinding(value: unknown): ConnectorBinding | undefined {
+  if (!isRecord(value)) return undefined;
+  const elementId = string(value.elementId).trim();
+  if (!elementId || elementId.length > 128) return undefined;
+  return {
+    elementId,
+    anchorX: clampUnit(value.anchorX, 0.5),
+    anchorY: clampUnit(value.anchorY, 0.5),
+  };
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -48,7 +70,7 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
         ...base, type: 'text', width: dimensions.width,
         height: value.height == null ? null : dimensions.height,
         content: template.innerHTML, fontSize: positive(value.fontSize, 18),
-        fontFamily: string(value.fontFamily, 'sans-serif'), color, isBold: value.isBold === true,
+        fontFamily: string(value.fontFamily, 'Comic Sans MS, Comic Neue, cursive, sans-serif'), color, isBold: value.isBold === true,
         favorite: value.favorite === true, pinned: value.pinned === true,
         tags: Array.isArray(value.tags) ? value.tags.filter((tag): tag is string => typeof tag === 'string') : undefined,
       };
@@ -62,9 +84,41 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
           typeof endX !== 'number' || typeof endY !== 'number' ||
           ![startX, startY, endX, endY].every(Number.isFinite)) return null;
       const position = value.arrowHeadPosition;
-      return { ...base, type: 'arrow', startX, startY, endX, endY, color,
-        controlOffset: finite(value.controlOffset), strokeWidth: positive(value.strokeWidth, 2),
-        arrowHeadPosition: position === 'start' || position === 'both' ? position : 'end' };
+      const arrowHeadPosition: ArrowHeadPosition =
+        position === 'none' || position === 'start' || position === 'end' || position === 'both'
+          ? position
+          : 'start';
+      const routing: ConnectorRouting | undefined =
+        value.routing === 'curved' || value.routing === 'straight' || value.routing === 'orthogonal'
+          ? value.routing
+          : undefined;
+      const lineStyle: ConnectorLineStyle | undefined =
+        value.lineStyle === 'solid' || value.lineStyle === 'dashed' || value.lineStyle === 'dotted'
+          ? value.lineStyle
+          : undefined;
+      const rawLabel = typeof value.label === 'string' ? value.label.slice(0, 200) : '';
+      const startBinding = readConnectorBinding(value.startBinding);
+      const endBinding = readConnectorBinding(value.endBinding);
+      return {
+        ...base,
+        type: 'arrow',
+        startX,
+        startY,
+        endX,
+        endY,
+        color,
+        controlOffset:
+          typeof value.controlOffset === 'number' && Number.isFinite(value.controlOffset)
+            ? value.controlOffset
+            : undefined,
+        ...(routing ? { routing } : {}),
+        ...(lineStyle ? { lineStyle } : {}),
+        ...(rawLabel ? { label: rawLabel } : {}),
+        ...(startBinding ? { startBinding } : {}),
+        ...(endBinding ? { endBinding } : {}),
+        strokeWidth: positive(value.strokeWidth, 1.8),
+        arrowHeadPosition,
+      };
     }
     case 'image':
     case 'pdf-page': {

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 8;
 
 export interface Notebook {
   id: string;
@@ -50,12 +50,58 @@ export interface WorkspaceTag {
   color: string;
 }
 
+export type SectionKind = 'canvas' | 'a4-pages';
+export type A4Orientation = 'portrait' | 'landscape';
+export type A4PageStyle =
+  | 'blank'
+  | 'ruled'
+  | 'dotted'
+  | 'grid'
+  | 'realistic';
+
+export interface A4MarginMm {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface A4DocumentConfig {
+  orientation: A4Orientation;
+  pageStyle?: A4PageStyle;
+  marginMm: A4MarginMm;
+  showPageNumbers: boolean;
+  showMargins: boolean;
+  fitMode?: 'manual' | 'fit-width' | 'fit-page';
+}
+
+export interface A4PageMeta {
+  id: string;
+  backgroundColor?: string;
+  orientation?: A4Orientation;
+  pageStyle?: A4PageStyle;
+}
+
+export const DEFAULT_A4_CONFIG: A4DocumentConfig = {
+  orientation: 'portrait',
+  pageStyle: 'blank',
+  marginMm: { top: 0, right: 0, bottom: 0, left: 0 },
+  showPageNumbers: true,
+  showMargins: false,
+  fitMode: 'fit-width',
+};
+
 export interface Section {
   id: string;
+  kind?: SectionKind;
   groupId?: string;
   name: string;
   viewport: Viewport;
   elements: CanvasElement[];
+  a4Pages?: A4PageMeta[];
+  a4Config?: A4DocumentConfig;
+  scrollTop?: number;
+  activePageId?: string;
   settings?: PageSettings;
   favorite?: boolean;
   tags?: string[];
@@ -137,16 +183,33 @@ export interface ImageElement extends BaseElement {
   isLocked: boolean;
 }
 
+export type ConnectorRouting = 'curved' | 'straight' | 'orthogonal';
+export type ConnectorLineStyle = 'solid' | 'dashed' | 'dotted';
+export type ArrowHeadPosition = 'none' | 'start' | 'end' | 'both';
+
+export interface ConnectorBinding {
+  elementId: string;
+  /** Normalized X coordinate within the target element's bounds (0..1). */
+  anchorX: number;
+  /** Normalized Y coordinate within the target element's bounds (0..1). */
+  anchorY: number;
+}
+
 export interface ArrowElement extends BaseElement {
   type: 'arrow';
   startX: number;
   startY: number;
   endX: number;
   endY: number;
-  controlOffset?: number; // perpendicular curvature offset
+  controlOffset?: number; // perpendicular curvature (curved) or mid-segment offset (orthogonal)
+  routing?: ConnectorRouting;
+  lineStyle?: ConnectorLineStyle;
+  label?: string;
+  startBinding?: ConnectorBinding | null;
+  endBinding?: ConnectorBinding | null;
   color?: string;
   strokeWidth?: number;
-  arrowHeadPosition?: 'start' | 'end' | 'both';
+  arrowHeadPosition?: ArrowHeadPosition;
 }
 
 export interface RectElement extends BaseElement {
@@ -173,6 +236,10 @@ export interface TextDefaults {
 /** Last-used shape styling, applied to newly drawn arrows and rectangles. */
 export interface ShapeDefaults {
   color: string;
+  routing?: ConnectorRouting;
+  lineStyle?: ConnectorLineStyle;
+  strokeWidth?: number;
+  arrowHeadPosition?: ArrowHeadPosition;
 }
 
 /** Answer-tone presets for the "Ask AI" sidebar. */

@@ -1,12 +1,56 @@
-import { type FC, memo, useRef, useCallback } from 'react';
-import { ArrowLeftRight, RotateCw } from 'lucide-react';
-import { ArrowElement } from '../../types';
+import {
+  type FC,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  CornerDownRight,
+  Minus,
+  Palette,
+  RotateCw,
+  SlidersHorizontal,
+  Spline,
+  Type,
+  Unlink2,
+} from 'lucide-react';
+import {
+  ArrowElement,
+  ArrowHeadPosition,
+  CanvasElement,
+  ConnectorLineStyle,
+  ConnectorRouting,
+} from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { ElementQuickActions } from './ElementQuickActions';
-import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
+  type CanvasBox,
+  getElementGroupIds,
+  getSelectableGroupId,
+} from '../../utils/canvasGrouping';
+import {
+  type DragSnapSession,
+  collectNeighborBoxes,
+  computePointSnap,
+  createDragSnapSession,
+} from '../../utils/canvasAlignment';
+import {
+  computeConnectorGeometry,
+  findConnectorSnapTarget,
+} from '../../utils/connectorGeometry';
+import { resolveShapeColor } from '../../utils/color';
+import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
+import {
+  applyLiveDragTransforms,
+  clearLiveDragTransforms,
   enterGroupFromElement,
   prepareDragSelectionForElement,
   selectElementAtScope,
@@ -17,28 +61,97 @@ interface ArrowCardProps {
   element: ArrowElement;
 }
 
+const STROKE_WIDTH_OPTIONS = [
+  { label: 'Thin', value: 1.5 },
+  { label: 'Medium', value: 2 },
+  { label: 'Thick', value: 3 },
+  { label: 'Bold', value: 4.5 },
+];
+
+const CONNECTOR_COLORS = [
+  { label: 'Default', value: '' },
+  { label: 'Slate', value: '#64748B' },
+  { label: 'Red', value: '#DC2626' },
+  { label: 'Orange', value: '#D97706' },
+  { label: 'Green', value: '#059669' },
+  { label: 'Blue', value: '#2563EB' },
+  { label: 'Purple', value: '#7C3AED' },
+  { label: 'Pink', value: '#DB2777' },
+];
+
 const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
   const selectedId = useUiStore((state) => state.selectedId);
   const selectedIds = useUiStore((state) => state.selectedIds);
   const activeGroupId = useUiStore((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
+  const setShapeDefaults = useUiStore((state) => state.setShapeDefaults);
   const activeTool = useUiStore((state) => state.activeTool);
 
+  const liveDragOffset = useUiStore((state) => {
+    const drag = state.liveDragOffset;
+    if (!drag) return null;
+    const startBoundId = element.startBinding?.elementId;
+    const endBoundId = element.endBinding?.elementId;
+    const startMoved = Boolean(startBoundId && drag.draggedIds.has(startBoundId));
+    const endMoved = Boolean(endBoundId && drag.draggedIds.has(endBoundId));
+    if (!startMoved && !endMoved) return null;
+    const selfDragged = drag.draggedIds.has(element.id);
+    if (selfDragged && (!startBoundId || startMoved) && (!endBoundId || endMoved)) {
+      return null;
+    }
+    return drag;
+  });
+
   const theme = useThemeStore((state) => state.theme);
-  const isDark = theme === 'dark';
+  const activeSection = useNotesStore((state) => {
+    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+    return nb?.sections.find((s) => s.id === state.activeSectionId);
+  });
+  const isDark = isDarkCanvasSurfaceForElement(element, activeSection, theme === 'dark');
 
   const updateElement = useNotesStore((state) => state.updateElement);
   const moveElements = useNotesStore((state) => state.moveElements);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
   const isMultiSelected = selectedIds.length > 1;
-  // The floating action bar ("dialog box") should ONLY appear when this arrow is directly and individually selected,
-  // NOT when selected via marquee/drag selection or part of a multi-selection.
   const isDirectlySelected = isSelected && !isMultiSelected;
   const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
-  // Drag interaction refs for handles
+  const [openMenu, setOpenMenu] = useState<'routing' | 'style' | null>(null);
+  const [isEditingLabel, setIsEditingLabel] = useState(false);
+  const [labelDraft, setLabelDraft] = useState(element.label ?? '');
+  const labelInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isDirectlySelected) {
+      setOpenMenu(null);
+    }
+  }, [isDirectlySelected]);
+
+  useEffect(() => {
+    const onEditLabelEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: string }>).detail;
+      if (detail?.id === element.id) {
+        setLabelDraft(element.label ?? '');
+        setIsEditingLabel(true);
+      }
+    };
+    window.addEventListener('notebook-edit-arrow-label', onEditLabelEvent);
+    return () => window.removeEventListener('notebook-edit-arrow-label', onEditLabelEvent);
+  }, [element.id, element.label]);
+
+  useEffect(() => {
+    if (isEditingLabel) {
+      const t = setTimeout(() => {
+        labelInputRef.current?.focus();
+        labelInputRef.current?.select();
+      }, 10);
+      return () => clearTimeout(t);
+    }
+  }, [isEditingLabel]);
+
+  // Drag interaction refs for handles & body
   const isDraggingHandleRef = useRef<'start' | 'end' | 'control' | 'body' | null>(null);
   const didDragRef = useRef(false);
   const dragStartRef = useRef<{
@@ -49,99 +162,50 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
     endX: number;
     endY: number;
     controlOffset: number;
+    initialElements?: CanvasElement[];
     draggedIds?: string[];
-    startPositions?: Record<string, { type: string; x: number; y: number }>;
+    startPositions?: Record<string, { type: CanvasElement['type']; x: number; y: number }>;
+    snapSession?: DragSnapSession | null;
+    neighbors?: CanvasBox[];
   } | null>(null);
 
-  const { startX, startY, endX, endY } = element;
-  const strokeWidth = element.strokeWidth || 1.8;
-  // Default black in light mode, crisp gray/white in dark mode
-  const color = element.color
-    ? isDark && (element.color === '#000000' || element.color === '#111827')
-      ? '#ECECEC'
-      : element.color
-    : isDark
-    ? '#ECECEC'
-    : '#000000';
-  const arrowHeadPosition = element.arrowHeadPosition || 'start'; // Default: head at the first clicked point
+  const previewStartX =
+    liveDragOffset && element.startBinding && liveDragOffset.draggedIds.has(element.startBinding.elementId)
+      ? element.startX + liveDragOffset.dx
+      : element.startX;
+  const previewStartY =
+    liveDragOffset && element.startBinding && liveDragOffset.draggedIds.has(element.startBinding.elementId)
+      ? element.startY + liveDragOffset.dy
+      : element.startY;
+  const previewEndX =
+    liveDragOffset && element.endBinding && liveDragOffset.draggedIds.has(element.endBinding.elementId)
+      ? element.endX + liveDragOffset.dx
+      : element.endX;
+  const previewEndY =
+    liveDragOffset && element.endBinding && liveDragOffset.draggedIds.has(element.endBinding.elementId)
+      ? element.endY + liveDragOffset.dy
+      : element.endY;
 
-  // Geometry calculations
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const dist = Math.sqrt(dx * dx + dy * dy);
-  const safeDist = Math.max(dist, 1);
+  const geo = useMemo(
+    () =>
+      computeConnectorGeometry(element, {
+        startX: previewStartX,
+        startY: previewStartY,
+        endX: previewEndX,
+        endY: previewEndY,
+      }),
+    [element, previewStartX, previewStartY, previewEndX, previewEndY]
+  );
 
-  // Normal vector perpendicular to the chord line
-  const nx = -dy / safeDist;
-  const ny = dx / safeDist;
+  const color = resolveShapeColor(element.color, isDark);
+  const hasStartBinding = Boolean(element.startBinding);
+  const hasEndBinding = Boolean(element.endBinding);
+  const hasAnyBinding = hasStartBinding || hasEndBinding;
 
-  // Arc curvature height (signed: positive or negative for upward/downward arch)
-  const h = element.controlOffset !== undefined ? element.controlOffset : Math.max(28, Math.min(260, safeDist * 0.28));
-
-  // Midpoint
-  const mx = (startX + endX) / 2;
-  const my = (startY + endY) / 2;
-
-  // Quadratic Bézier control point
-  const cx = mx + nx * h;
-  const cy = my + ny * h;
-
-  // Sleek, modern arrowhead dimensions (11.5px length, 8.4px total width)
-  const headLen = 11.5;
-  const headWidth = 4.2;
-
-  const hasStartHead = arrowHeadPosition === 'start' || arrowHeadPosition === 'both';
-  const hasEndHead = arrowHeadPosition === 'end' || arrowHeadPosition === 'both';
-
-  // Tangent unit vectors for arrowheads pointing towards their respective tips
-  // At start (t=0): tangent towards start point (startX, startY)
-  const vStartX = startX - cx;
-  const vStartY = startY - cy;
-  const lenStart = Math.hypot(vStartX, vStartY) || 1;
-  const uxStart = vStartX / lenStart;
-  const uyStart = vStartY / lenStart;
-  const vxStart = -uyStart;
-  const vyStart = uxStart;
-
-  // Arrowhead polygon at start
-  const startTipX = startX;
-  const startTipY = startY;
-  const startBaseX = startTipX - uxStart * headLen;
-  const startBaseY = startTipY - uyStart * headLen;
-  const startLeftX = startBaseX + vxStart * headWidth;
-  const startLeftY = startBaseY + vyStart * headWidth;
-  const startRightX = startBaseX - vxStart * headWidth;
-  const startRightY = startBaseY - vyStart * headWidth;
-
-  // At end (t=1): tangent towards end point (endX, endY)
-  const vEndX = endX - cx;
-  const vEndY = endY - cy;
-  const lenEnd = Math.hypot(vEndX, vEndY) || 1;
-  const uxEnd = vEndX / lenEnd;
-  const uyEnd = vEndY / lenEnd;
-  const vxEnd = -uyEnd;
-  const vyEnd = uxEnd;
-
-  // Arrowhead polygon at end
-  const endTipX = endX;
-  const endTipY = endY;
-  const endBaseX = endTipX - uxEnd * headLen;
-  const endBaseY = endTipY - uyEnd * headLen;
-  const endLeftX = endBaseX + vxEnd * headWidth;
-  const endLeftY = endBaseY + vyEnd * headWidth;
-  const endRightX = endBaseX - vxEnd * headWidth;
-  const endRightY = endBaseY - vyEnd * headWidth;
-
-  // Shaft path endpoints: recessed inside arrowhead by (headLen - 2.0) so rounded linecap never pokes out of the tip
-  const pathStartX = hasStartHead ? startTipX - uxStart * (headLen - 2.0) : startX;
-  const pathStartY = hasStartHead ? startTipY - uyStart * (headLen - 2.0) : startY;
-  const pathEndX = hasEndHead ? endTipX - uxEnd * (headLen - 2.0) : endX;
-  const pathEndY = hasEndHead ? endTipY - uyEnd * (headLen - 2.0) : endY;
-
-  // Handle pointer down for endpoints or curvature
+  // Handle pointer down for endpoints, curvature/elbow handle, or body
   const handlePointerDown = useCallback(
     (e: React.PointerEvent, handleType: 'start' | 'end' | 'control' | 'body') => {
-      if (activeTool !== 'select') return;
+      if (activeTool !== 'select' || isEditingLabel) return;
       e.stopPropagation();
 
       if (handleType === 'body' && e.shiftKey) return;
@@ -167,13 +231,16 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       isDraggingHandleRef.current = handleType;
       didDragRef.current = false;
 
-      let startPositions: Record<string, { type: string; x: number; y: number }> | undefined;
+      const state = useNotesStore.getState();
+      const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
+      const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+
+      let startPositions:
+        | Record<string, { type: CanvasElement['type']; x: number; y: number }>
+        | undefined;
 
       if (draggedIds && draggedIds.length > 1) {
         startPositions = {};
-        const state = useNotesStore.getState();
-        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
         for (const id of draggedIds) {
           const el = currentSec?.elements.find((item) => item.id === id);
           if (el && !('isLocked' in el && el.isLocked)) {
@@ -182,6 +249,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         }
       }
 
+      const activeBodyIds = draggedIds && draggedIds.length > 1 ? draggedIds : [element.id];
       dragStartRef.current = {
         clientX: e.clientX,
         clientY: e.clientY,
@@ -189,12 +257,21 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         startY: element.startY,
         endX: element.endX,
         endY: element.endY,
-        controlOffset: h,
+        controlOffset: geo.controlOffset,
+        initialElements: currentSec?.elements,
         draggedIds,
         startPositions,
+        snapSession:
+          handleType === 'body' && currentSec
+            ? createDragSnapSession(currentSec.elements, activeBodyIds)
+            : null,
+        neighbors:
+          (handleType === 'start' || handleType === 'end') && currentSec
+            ? collectNeighborBoxes(currentSec.elements, new Set([element.id]))
+            : undefined,
       };
     },
-    [activeTool, element, h, setSelectedId, setActiveGroupId]
+    [activeTool, isEditingLabel, element, geo.controlOffset, setSelectedId, setActiveGroupId]
   );
 
   const handleBodyClick = useCallback(
@@ -222,9 +299,14 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
   const handleBodyDoubleClick = useCallback(
     (e: React.MouseEvent) => {
-      if (activeTool !== 'select' || !isGroupedAtScope) return;
+      if (activeTool !== 'select') return;
       e.stopPropagation();
-      enterGroupFromElement(element);
+      if (isGroupedAtScope) {
+        enterGroupFromElement(element);
+        return;
+      }
+      setLabelDraft(element.label ?? '');
+      setIsEditingLabel(true);
     },
     [activeTool, element, isGroupedAtScope]
   );
@@ -241,54 +323,103 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
       const dCanvasX = (e.clientX - dragStartRef.current.clientX) / zoom;
       const dCanvasY = (e.clientY - dragStartRef.current.clientY) / zoom;
-      if (Math.abs(e.clientX - dragStartRef.current.clientX) > 3 || Math.abs(e.clientY - dragStartRef.current.clientY) > 3) {
+      if (
+        Math.abs(e.clientX - dragStartRef.current.clientX) > 3 ||
+        Math.abs(e.clientY - dragStartRef.current.clientY) > 3
+      ) {
         didDragRef.current = true;
       }
 
       const handle = isDraggingHandleRef.current;
+      const snapToGrid = useSettingsStore.getState().snapToGrid;
 
-      if (handle === 'start') {
-        const nextStartX = dragStartRef.current.startX + dCanvasX;
-        const nextStartY = dragStartRef.current.startY + dCanvasY;
-        updateElement(element.id, { startX: nextStartX, startY: nextStartY }, false);
-      } else if (handle === 'end') {
-        const nextEndX = dragStartRef.current.endX + dCanvasX;
-        const nextEndY = dragStartRef.current.endY + dCanvasY;
-        updateElement(element.id, { endX: nextEndX, endY: nextEndY }, false);
+      if (handle === 'start' || handle === 'end') {
+        const baseX =
+          handle === 'start' ? dragStartRef.current.startX : dragStartRef.current.endX;
+        const baseY =
+          handle === 'start' ? dragStartRef.current.startY : dragStartRef.current.endY;
+        const rawPt = { x: baseX + dCanvasX, y: baseY + dCanvasY };
+
+        const targetMatch = findConnectorSnapTarget(
+          rawPt,
+          currentSec?.elements ?? [],
+          {
+            zoom,
+            disableSnap: e.altKey,
+            excludeElementId: element.id,
+          }
+        );
+
+        if (targetMatch) {
+          useUiStore.getState().clearAlignmentGuides();
+          useUiStore.getState().setConnectorTargetPreview(targetMatch);
+          const patch: Partial<ArrowElement> =
+            handle === 'start'
+              ? {
+                  startX: targetMatch.point.x,
+                  startY: targetMatch.point.y,
+                  startBinding: targetMatch.binding,
+                }
+              : {
+                  endX: targetMatch.point.x,
+                  endY: targetMatch.point.y,
+                  endBinding: targetMatch.binding,
+                };
+          updateElement(element.id, patch, false);
+        } else {
+          useUiStore.getState().clearConnectorTargetPreview();
+          const snapped = computePointSnap(
+            rawPt,
+            dragStartRef.current.neighbors ?? [],
+            { zoom, disableSnap: e.altKey, snapToGrid }
+          );
+          useUiStore.getState().setAlignmentGuides(snapped.guides);
+          const patch: Partial<ArrowElement> =
+            handle === 'start'
+              ? { startX: snapped.x, startY: snapped.y, startBinding: null }
+              : { endX: snapped.x, endY: snapped.y, endBinding: null };
+          updateElement(element.id, patch, false);
+        }
       } else if (handle === 'control') {
-        // Project cursor displacement onto normal vector to adjust arch
-        const deltaOffset = dCanvasX * nx + dCanvasY * ny;
-        const nextOffset = dragStartRef.current.controlOffset + deltaOffset;
+        let nextOffset = dragStartRef.current.controlOffset;
+        if (geo.routing === 'orthogonal') {
+          const axisDelta = geo.handleAxis === 'y' ? dCanvasY : dCanvasX;
+          nextOffset += axisDelta;
+        } else {
+          nextOffset += dCanvasX * geo.normal.nx + dCanvasY * geo.normal.ny;
+        }
         updateElement(element.id, { controlOffset: nextOffset }, false);
       } else if (handle === 'body') {
+        const snap = dragStartRef.current.snapSession?.resolve(dCanvasX, dCanvasY, {
+          zoom,
+          disableSnap: e.altKey,
+          snapToGrid,
+        });
+        const snappedDx = snap ? snap.dx : dCanvasX;
+        const snappedDy = snap ? snap.dy : dCanvasY;
+        useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
+
         const draggedIds = dragStartRef.current.draggedIds;
-        if (draggedIds && draggedIds.length > 1 && dragStartRef.current.startPositions) {
-          for (const id of draggedIds) {
-            const pos = dragStartRef.current.startPositions[id];
-            if (pos) {
-              const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-              if (node) {
-                if (pos.type === 'arrow') {
-                  node.style.transform = `translate(${dCanvasX}px, ${dCanvasY}px)`;
-                } else {
-                  node.style.transform = `translate(${pos.x + dCanvasX}px, ${pos.y + dCanvasY}px)`;
-                }
-              }
-            }
-          }
-        } else {
-          const node = document.querySelector<HTMLElement>(`[data-element-id="${element.id}"]`);
-          if (node) {
-            node.style.transform = `translate(${dCanvasX}px, ${dCanvasY}px)`;
-          }
-        }
+        const startPositions = dragStartRef.current.startPositions;
+        const offsets =
+          draggedIds && draggedIds.length > 1 && startPositions
+            ? draggedIds
+                .map((id) => {
+                  const pos = startPositions[id];
+                  return pos ? { id, type: pos.type, x: pos.x, y: pos.y } : null;
+                })
+                .filter((o): o is { id: string; type: CanvasElement['type']; x: number; y: number } => o !== null)
+            : [{ id: element.id, type: 'arrow' as const, x: element.x, y: element.y }];
+        applyLiveDragTransforms(offsets, currentSec?.elements ?? [], snappedDx, snappedDy);
       }
     },
-    [element.id, nx, ny, updateElement]
+    [element.id, element.x, element.y, geo.routing, geo.handleAxis, geo.normal.nx, geo.normal.ny, updateElement]
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
+      useUiStore.getState().clearAlignmentGuides();
+      useUiStore.getState().clearConnectorTargetPreview();
       if (isDraggingHandleRef.current && dragStartRef.current) {
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
@@ -296,55 +427,120 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
         const handle = isDraggingHandleRef.current;
         const draggedIds = dragStartRef.current.draggedIds;
+        const initialElements = dragStartRef.current.initialElements;
 
         const state = useNotesStore.getState();
         const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
         const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
         const zoom = currentSec?.viewport.zoom ?? 1;
 
-        const dCanvasX = (e.clientX - dragStartRef.current.clientX) / zoom;
-        const dCanvasY = (e.clientY - dragStartRef.current.clientY) / zoom;
+        const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
+        const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
+        const snap =
+          handle === 'body'
+            ? dragStartRef.current.snapSession?.resolve(rawDx, rawDy, {
+                zoom,
+                disableSnap: e.altKey,
+                snapToGrid: useSettingsStore.getState().snapToGrid,
+              })
+            : undefined;
+        const dCanvasX = snap ? snap.dx : rawDx;
+        const dCanvasY = snap ? snap.dy : rawDy;
 
         isDraggingHandleRef.current = null;
         dragStartRef.current = null;
 
         if (handle === 'body') {
           const targetIds = draggedIds && draggedIds.length > 0 ? draggedIds : [element.id];
-          // Clear temporary CSS transform on all dragged arrows so SVG paths take over at new coords
-          for (const id of targetIds) {
-            const el = currentSec?.elements.find((item) => item.id === id);
-            if (el?.type === 'arrow') {
-              const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
-              if (node) {
-                node.style.transform = '';
-              }
-            }
-          }
+          clearLiveDragTransforms(
+            targetIds.map((id) => ({
+              id,
+              type: currentSec?.elements.find((item) => item.id === id)?.type ?? 'arrow',
+            }))
+          );
 
           if (dCanvasX !== 0 || dCanvasY !== 0) {
             moveElements(targetIds, dCanvasX, dCanvasY, true);
           }
-        } else {
-          useNotesStore.getState().commitUndoSnapshot();
+        } else if (didDragRef.current) {
+          if (handle === 'start' || handle === 'end') {
+            const latest = currentSec?.elements.find((item) => item.id === element.id);
+            if (latest?.type === 'arrow') {
+              updateElement(
+                element.id,
+                {
+                  x: Math.min(latest.startX, latest.endX),
+                  y: Math.min(latest.startY, latest.endY),
+                },
+                false
+              );
+            }
+          }
+          useNotesStore.getState().commitUndoSnapshot(initialElements);
         }
       }
     },
-    [element.id, moveElements]
+    [element.id, moveElements, updateElement]
   );
 
-  // Toggle arrow head position (start vs end vs both)
-  const toggleArrowHead = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const nextPos: 'start' | 'end' | 'both' =
-      arrowHeadPosition === 'start' ? 'end' : arrowHeadPosition === 'end' ? 'both' : 'start';
-    updateElement(element.id, { arrowHeadPosition: nextPos }, true);
+  const setRouting = (routing: ConnectorRouting) => {
+    const nextPatch: Partial<ArrowElement> = { routing };
+    if (routing === 'curved' && (!element.controlOffset || Math.abs(element.controlOffset) < 1)) {
+      const dist = Math.hypot(element.endX - element.startX, element.endY - element.startY);
+      nextPatch.controlOffset = Math.max(28, Math.min(260, dist * 0.28));
+    } else if (routing !== 'curved') {
+      nextPatch.controlOffset = 0;
+    }
+    setShapeDefaults({ routing });
+    updateElement(element.id, nextPatch, true);
+    setOpenMenu(null);
   };
 
-  // Flip curve direction (bend other side: upward vs downward)
+  const setLineStyle = (lineStyle: ConnectorLineStyle) => {
+    setShapeDefaults({ lineStyle });
+    updateElement(element.id, { lineStyle }, true);
+  };
+
+  const setStrokeWidth = (strokeWidth: number) => {
+    setShapeDefaults({ strokeWidth });
+    updateElement(element.id, { strokeWidth }, true);
+  };
+
+  const setArrowHead = (arrowHeadPosition: ArrowHeadPosition) => {
+    setShapeDefaults({ arrowHeadPosition });
+    updateElement(element.id, { arrowHeadPosition }, true);
+  };
+
+  const setColor = (col: string) => {
+    setShapeDefaults({ color: col });
+    updateElement(element.id, { color: col || undefined }, true);
+  };
+
   const flipCurve = (e: React.MouseEvent) => {
     e.stopPropagation();
-    updateElement(element.id, { controlOffset: -h }, true);
+    updateElement(element.id, { controlOffset: -geo.controlOffset }, true);
   };
+
+  const detachBindings = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    updateElement(element.id, { startBinding: null, endBinding: null }, true);
+  };
+
+  const commitLabel = () => {
+    const trimmed = labelDraft.trim();
+    const prev = element.label ?? '';
+    setIsEditingLabel(false);
+    if (trimmed !== prev) {
+      updateElement(element.id, { label: trimmed || undefined }, true);
+    }
+  };
+
+  const RoutingIcon =
+    geo.routing === 'straight'
+      ? Minus
+      : geo.routing === 'orthogonal'
+      ? CornerDownRight
+      : Spline;
 
   return (
     <div
@@ -366,7 +562,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       >
         {/* Invisible wider stroke (32px) for easy click selection & dragging */}
         <path
-          d={`M ${startX} ${startY} Q ${cx} ${cy} ${endX} ${endY}`}
+          d={geo.svgHitPath}
           fill="none"
           stroke="transparent"
           strokeWidth={32}
@@ -380,13 +576,15 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
           onPointerCancel={handlePointerUp}
         />
 
-        {/* Visible smooth curved arrow shaft */}
+        {/* Visible connector shaft */}
         <path
-          d={`M ${pathStartX} ${pathStartY} Q ${cx} ${cy} ${pathEndX} ${pathEndY}`}
+          d={geo.svgStrokePath}
           fill="none"
           stroke={color}
-          strokeWidth={strokeWidth}
+          strokeWidth={geo.strokeWidth}
           strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeDasharray={geo.dashArray}
           style={{ pointerEvents: 'stroke', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
           onClick={handleBodyClick}
           onDoubleClick={handleBodyDoubleClick}
@@ -396,10 +594,10 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
           onPointerCancel={handlePointerUp}
         />
 
-        {/* Arrowhead at Start (Default for labeling) */}
-        {(arrowHeadPosition === 'start' || arrowHeadPosition === 'both') && (
+        {/* Arrowhead at Start */}
+        {(geo.arrowHeadPosition === 'start' || geo.arrowHeadPosition === 'both') && (
           <polygon
-            points={`${startTipX},${startTipY} ${startLeftX},${startLeftY} ${startRightX},${startRightY}`}
+            points={`${geo.startHead.tipX},${geo.startHead.tipY} ${geo.startHead.leftX},${geo.startHead.leftY} ${geo.startHead.rightX},${geo.startHead.rightY}`}
             fill={color}
             style={{ pointerEvents: 'all', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
             onClick={handleBodyClick}
@@ -412,9 +610,9 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         )}
 
         {/* Arrowhead at End */}
-        {(arrowHeadPosition === 'end' || arrowHeadPosition === 'both') && (
+        {(geo.arrowHeadPosition === 'end' || geo.arrowHeadPosition === 'both') && (
           <polygon
-            points={`${endTipX},${endTipY} ${endLeftX},${endLeftY} ${endRightX},${endRightY}`}
+            points={`${geo.endHead.tipX},${geo.endHead.tipY} ${geo.endHead.leftX},${geo.endHead.leftY} ${geo.endHead.rightX},${geo.endHead.rightY}`}
             fill={color}
             style={{ pointerEvents: 'all', cursor: activeTool === 'hand' ? 'default' : 'pointer' }}
             onClick={handleBodyClick}
@@ -427,92 +625,406 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         )}
       </svg>
 
+      {/* Connector Text Label Pill */}
+      {(element.label || isEditingLabel) && (
+        <div
+          onClick={(e) => {
+            if (isEditingLabel) {
+              e.stopPropagation();
+              return;
+            }
+            handleBodyClick(e);
+          }}
+          onDoubleClick={(e) => {
+            if (activeTool !== 'select') return;
+            e.stopPropagation();
+            setLabelDraft(element.label ?? '');
+            setIsEditingLabel(true);
+          }}
+          onPointerDown={(e) => {
+            if (isEditingLabel) {
+              e.stopPropagation();
+              return;
+            }
+            handlePointerDown(e, 'body');
+          }}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          style={{
+            position: 'absolute',
+            left: `${geo.labelPos.x}px`,
+            top: `${geo.labelPos.y}px`,
+            transform: 'translate(-50%, -50%)',
+            pointerEvents: activeTool === 'arrow' || activeTool === 'rect' || activeTool === 'ai-capture' ? 'none' : 'auto',
+          }}
+          className="z-20"
+        >
+          {isEditingLabel ? (
+            <input
+              ref={labelInputRef}
+              type="text"
+              value={labelDraft}
+              onChange={(e) => setLabelDraft(e.target.value)}
+              onBlur={commitLabel}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitLabel();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setIsEditingLabel(false);
+                }
+              }}
+              placeholder="Label…"
+              className="w-32 px-2 py-0.5 rounded-md text-center text-[12px] font-medium bg-white dark:bg-[#222222] text-gray-900 dark:text-gray-100 border border-[var(--ui-accent)] shadow-sm outline-none"
+            />
+          ) : (
+            <div
+              className={`px-2 py-0.5 rounded-md text-[12px] font-medium whitespace-nowrap border shadow-xs cursor-pointer transition-colors ${
+                isSelected
+                  ? 'border-[var(--ui-accent)]/50'
+                  : 'border-black/10 dark:border-white/12'
+              } bg-white/95 dark:bg-[#1f1f1f]/95 text-gray-800 dark:text-gray-100`}
+            >
+              {element.label}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Interactive Selection Handles & Controls (visible when directly selected) */}
       {isDirectlySelected && (
         <div style={{ pointerEvents: 'auto' }}>
-          {/* Start Point Handle (Resizes / repositions arrow start) */}
+          {/* Start Point Handle */}
           <div
             onPointerDown={(e) => handlePointerDown(e, 'start')}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            title="Drag to resize arrow start position"
+            title={
+              hasStartBinding
+                ? 'Attached to object (drag to reassign or detach)'
+                : 'Drag to move or attach start'
+            }
             style={{
               position: 'absolute',
-              left: `${startX - 7}px`,
-              top: `${startY - 7}px`,
+              left: `${geo.startX - 7}px`,
+              top: `${geo.startY - 7}px`,
               width: '14px',
               height: '14px',
+              borderColor: hasStartBinding ? '#ffffff' : undefined,
+              backgroundColor: hasStartBinding ? 'var(--ui-accent)' : undefined,
             }}
-            className="rounded-full bg-white dark:bg-[#262626] border-2 border-black dark:border-white shadow-lg cursor-crosshair hover:scale-125 transition-transform z-50"
+            className={`rounded-full border-2 shadow-lg cursor-crosshair hover:scale-125 transition-transform z-50 ${
+              hasStartBinding
+                ? 'ring-2 ring-[var(--ui-accent)]/35'
+                : 'bg-white dark:bg-[#262626] border-black dark:border-white'
+            }`}
           />
 
-          {/* End Point Handle (Resizes / repositions arrow end & length) */}
+          {/* End Point Handle */}
           <div
             onPointerDown={(e) => handlePointerDown(e, 'end')}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            title="Drag to resize arrow end & length"
+            title={
+              hasEndBinding
+                ? 'Attached to object (drag to reassign or detach)'
+                : 'Drag to move or attach end'
+            }
             style={{
               position: 'absolute',
-              left: `${endX - 7}px`,
-              top: `${endY - 7}px`,
+              left: `${geo.endX - 7}px`,
+              top: `${geo.endY - 7}px`,
               width: '14px',
               height: '14px',
+              borderColor: hasEndBinding ? '#ffffff' : undefined,
+              backgroundColor: hasEndBinding ? 'var(--ui-accent)' : undefined,
             }}
-            className="rounded-full bg-white dark:bg-[#262626] border-2 border-black dark:border-white shadow-lg cursor-crosshair hover:scale-125 transition-transform z-50"
+            className={`rounded-full border-2 shadow-lg cursor-crosshair hover:scale-125 transition-transform z-50 ${
+              hasEndBinding
+                ? 'ring-2 ring-[var(--ui-accent)]/35'
+                : 'bg-white dark:bg-[#262626] border-black dark:border-white'
+            }`}
           />
 
-          {/* Curvature Control Point Handle (Adjusts curve arch) */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'control')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            title="Drag to adjust curve arch"
-            style={{
-              position: 'absolute',
-              left: `${cx - 6}px`,
-              top: `${cy - 6}px`,
-              width: '12px',
-              height: '12px',
-            }}
-            className="rounded-full bg-black dark:bg-white hover:bg-gray-800 dark:hover:bg-gray-200 border-2 border-white dark:border-black shadow-md cursor-move hover:scale-125 transition-transform z-50"
-          />
+          {/* Curvature or Orthogonal Leg Handle */}
+          {geo.handleAxis !== null && (
+            <div
+              onPointerDown={(e) => handlePointerDown(e, 'control')}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              title={
+                geo.routing === 'orthogonal'
+                  ? 'Drag to adjust connector elbow'
+                  : 'Drag to adjust curve arch'
+              }
+              style={{
+                position: 'absolute',
+                left: `${geo.handlePos.x - 6}px`,
+                top: `${geo.handlePos.y - 6}px`,
+                width: '12px',
+                height: '12px',
+              }}
+              className="rounded-full bg-black dark:bg-white hover:bg-gray-800 dark:hover:bg-gray-200 border-2 border-white dark:border-black shadow-md cursor-move hover:scale-125 transition-transform z-50"
+            />
+          )}
 
-          {/* Floating Action Bar centered above the midpoint (only for directly selected single arrow) */}
-          {isDirectlySelected && (
+          {/* Compact Floating Action Bar */}
+          {!isEditingLabel && (
             <div
               data-control-bar="true"
               onPointerDown={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
-                left: `${cx}px`,
-                top: `${cy - 36}px`,
+                left: `${geo.handlePos.x}px`,
+                top: `${geo.handlePos.y - 42}px`,
                 transform: 'translateX(-50%)',
               }}
-              className="flex items-center gap-1 px-2 py-1 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/10 dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.12)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] z-50 animate-fade-in no-drag whitespace-nowrap"
+              className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/10 dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.12)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] z-50 animate-fade-in no-drag whitespace-nowrap"
             >
+              {/* Connector Routing Picker */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenu(openMenu === 'routing' ? null : 'routing');
+                  }}
+                  title="Connector type"
+                  className="px-2 py-1 rounded-lg flex items-center gap-1 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  <RoutingIcon size={13} />
+                  <ChevronDown size={10} className="opacity-60" />
+                </button>
+                {openMenu === 'routing' && (
+                  <div
+                    className="app-material absolute left-0 top-full mt-1.5 w-36 rounded-lg p-1 z-50 shadow-lg"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {(
+                      [
+                        { id: 'curved', label: 'Curved', Icon: Spline },
+                        { id: 'straight', label: 'Straight', Icon: Minus },
+                        { id: 'orthogonal', label: 'Orthogonal', Icon: CornerDownRight },
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setRouting(id)}
+                        className={`w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs font-medium transition cursor-pointer ${
+                          geo.routing === id
+                            ? 'bg-black/[0.08] dark:bg-white/[0.12] text-gray-900 dark:text-white'
+                            : 'text-gray-700 dark:text-gray-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <Icon size={13} />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Line Style / Thickness / Arrowhead / Color Popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenu(openMenu === 'style' ? null : 'style');
+                  }}
+                  title="Stroke style, thickness, arrowheads & color"
+                  className="px-2 py-1 rounded-lg flex items-center gap-1 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  <SlidersHorizontal size={13} />
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-black/15 dark:border-white/20"
+                    style={{ backgroundColor: color }}
+                  />
+                </button>
+                {openMenu === 'style' && (
+                  <div
+                    className="app-material absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-56 rounded-xl p-2.5 z-50 shadow-xl space-y-2.5 text-left"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1">
+                        Arrowheads
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(['end', 'start', 'both', 'none'] as const).map((pos) => (
+                          <button
+                            key={pos}
+                            type="button"
+                            onClick={() => setArrowHead(pos)}
+                            className={`px-1.5 py-1 rounded-md text-[11px] font-medium capitalize transition cursor-pointer ${
+                              geo.arrowHeadPosition === pos
+                                ? 'bg-black text-white dark:bg-white dark:text-black'
+                                : 'text-gray-700 dark:text-gray-300 bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {pos}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1">
+                        Line style
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(['solid', 'dashed', 'dotted'] as const).map((style) => (
+                          <button
+                            key={style}
+                            type="button"
+                            onClick={() => setLineStyle(style)}
+                            className={`px-1.5 py-1 rounded-md text-[11px] font-medium capitalize transition cursor-pointer ${
+                              geo.lineStyle === style
+                                ? 'bg-black text-white dark:bg-white dark:text-black'
+                                : 'text-gray-700 dark:text-gray-300 bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {style}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1">
+                        Thickness
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {STROKE_WIDTH_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setStrokeWidth(opt.value)}
+                            className={`px-1.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                              Math.abs(geo.strokeWidth - opt.value) < 0.2
+                                ? 'bg-black text-white dark:bg-white dark:text-black'
+                                : 'text-gray-700 dark:text-gray-300 bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {opt.value}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                          Color
+                        </span>
+                        <label className="flex items-center gap-1 text-[10px] text-gray-500 dark:text-gray-400 cursor-pointer">
+                          <Palette size={11} />
+                          <input
+                            type="color"
+                            value={element.color || (isDark ? '#ececec' : '#111827')}
+                            onChange={(e) => setColor(e.target.value)}
+                            className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer p-0"
+                            title="Custom connector color"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {CONNECTOR_COLORS.map((c) => {
+                          const selectedCol =
+                            c.value === ''
+                              ? !element.color
+                              : (element.color ?? '').toLowerCase() === c.value.toLowerCase();
+                          return (
+                            <button
+                              key={c.label}
+                              type="button"
+                              onClick={() => setColor(c.value)}
+                              title={c.label}
+                              className={`w-5 h-5 rounded-full border transition hover:scale-110 cursor-pointer ${
+                                selectedCol
+                                  ? 'ring-2 ring-[var(--ui-accent)] ring-offset-1 dark:ring-offset-[#262626]'
+                                  : 'border-black/15 dark:border-white/20'
+                              }`}
+                              style={{
+                                backgroundColor:
+                                  c.value === ''
+                                    ? isDark
+                                      ? '#ECECEC'
+                                      : '#111827'
+                                    : c.value,
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Add / Edit Label */}
               <button
                 type="button"
-                onClick={toggleArrowHead}
-                title={`Arrowhead: ${arrowHeadPosition}. Click to toggle.`}
-                className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenu(null);
+                  setLabelDraft(element.label ?? '');
+                  setIsEditingLabel(true);
+                }}
+                title={element.label ? 'Edit label' : 'Add label'}
+                className={`p-1.5 rounded-lg transition cursor-pointer ${
+                  element.label
+                    ? 'text-[var(--ui-accent)] bg-black/[0.04] dark:bg-white/[0.08]'
+                    : 'text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                }`}
               >
-                <ArrowLeftRight size={13} />
-                <span className="capitalize">{arrowHeadPosition}</span>
+                <Type size={13} />
               </button>
 
+              {/* Flip Curve (Curved routing only) */}
+              {geo.routing === 'curved' && (
+                <button
+                  type="button"
+                  onClick={flipCurve}
+                  title="Flip curve direction"
+                  className="p-1.5 rounded-lg text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  <RotateCw size={13} />
+                </button>
+              )}
+
+              {/* Quick Head Toggle */}
               <button
                 type="button"
-                onClick={flipCurve}
-                title="Flip curve (upward / downward)"
-                className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const order: ArrowHeadPosition[] = ['end', 'both', 'start', 'none'];
+                  const next = order[(order.indexOf(geo.arrowHeadPosition) + 1) % order.length];
+                  setArrowHead(next);
+                }}
+                title={`Arrowhead: ${geo.arrowHeadPosition}`}
+                className="p-1.5 rounded-lg text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
               >
-                <RotateCw size={13} />
-                <span>Flip Arch</span>
+                <ArrowLeftRight size={13} />
               </button>
+
+              {/* Detach Binding Action (only shown when connected) */}
+              {hasAnyBinding && (
+                <button
+                  type="button"
+                  onClick={detachBindings}
+                  title="Detach connector from objects"
+                  className="p-1.5 rounded-lg text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  <Unlink2 size={13} />
+                </button>
+              )}
 
               <ElementQuickActions element={element} />
             </div>
@@ -533,6 +1045,11 @@ export const ArrowCard = memo(ArrowCardInner, (prev, next) => {
     pe.endX === ne.endX &&
     pe.endY === ne.endY &&
     pe.controlOffset === ne.controlOffset &&
+    pe.routing === ne.routing &&
+    pe.lineStyle === ne.lineStyle &&
+    pe.label === ne.label &&
+    pe.startBinding === ne.startBinding &&
+    pe.endBinding === ne.endBinding &&
     pe.color === ne.color &&
     pe.strokeWidth === ne.strokeWidth &&
     pe.arrowHeadPosition === ne.arrowHeadPosition &&

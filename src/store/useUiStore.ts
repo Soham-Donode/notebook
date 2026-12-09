@@ -1,8 +1,25 @@
 import { create } from 'zustand';
 import { CanvasElement, ShapeDefaults, TextDefaults, ToolMode, UiState } from '../types';
+import type { AlignmentGuide } from '../utils/canvasAlignment';
+import type { ConnectorTargetMatch } from '../utils/connectorGeometry';
+
+export interface LiveDragOffset {
+  draggedIds: ReadonlySet<string>;
+  dx: number;
+  dy: number;
+}
 
 interface UiStore extends UiState {
   resourceSidebarWidth: number;
+  alignmentGuides: AlignmentGuide[];
+  setAlignmentGuides: (guides: AlignmentGuide[]) => void;
+  clearAlignmentGuides: () => void;
+  connectorTargetPreview: ConnectorTargetMatch | null;
+  setConnectorTargetPreview: (preview: ConnectorTargetMatch | null) => void;
+  clearConnectorTargetPreview: () => void;
+  liveDragOffset: LiveDragOffset | null;
+  setLiveDragOffset: (offset: LiveDragOffset | null) => void;
+  clearLiveDragOffset: () => void;
   setResourceSidebarWidth: (width: number) => void;
   setSelectedId: (id: string | null) => void;
   setSelectedIds: (ids: string[]) => void;
@@ -49,8 +66,10 @@ function loadResourceSidebarWidth(): number {
   return DEFAULT_RESOURCE_SIDEBAR_WIDTH;
 }
 
+const DEFAULT_TEXT_FONT_FAMILY = 'Comic Sans MS, Comic Neue, cursive, sans-serif';
+
 const DEFAULT_TEXT_DEFAULTS: TextDefaults = {
-  fontFamily: 'var(--font-ui)',
+  fontFamily: DEFAULT_TEXT_FONT_FAMILY,
   fontSize: 18,
   color: '',
   isBold: false,
@@ -58,6 +77,10 @@ const DEFAULT_TEXT_DEFAULTS: TextDefaults = {
 
 const DEFAULT_SHAPE_DEFAULTS: ShapeDefaults = {
   color: '',
+  routing: 'curved',
+  lineStyle: 'solid',
+  strokeWidth: 1.8,
+  arrowHeadPosition: 'end',
 };
 
 function loadTextDefaults(): TextDefaults {
@@ -66,10 +89,11 @@ function loadTextDefaults(): TextDefaults {
     if (!raw) return DEFAULT_TEXT_DEFAULTS;
 
     const parsed = JSON.parse(raw) as Partial<TextDefaults>;
+    const storedFont = typeof parsed.fontFamily === 'string' ? parsed.fontFamily.trim() : '';
     return {
       fontFamily:
-        typeof parsed.fontFamily === 'string'
-          ? parsed.fontFamily
+        storedFont && storedFont !== 'var(--font-ui)'
+          ? storedFont
           : DEFAULT_TEXT_DEFAULTS.fontFamily,
       fontSize:
         typeof parsed.fontSize === 'number' && parsed.fontSize > 0
@@ -104,6 +128,18 @@ const initialState: UiState = {
 export const useUiStore = create<UiStore>((set) => ({
   ...initialState,
   resourceSidebarWidth: loadResourceSidebarWidth(),
+  alignmentGuides: [],
+  setAlignmentGuides: (alignmentGuides) => set({ alignmentGuides }),
+  clearAlignmentGuides: () =>
+    set((state) => (state.alignmentGuides.length === 0 ? state : { alignmentGuides: [] })),
+  connectorTargetPreview: null,
+  setConnectorTargetPreview: (connectorTargetPreview) => set({ connectorTargetPreview }),
+  clearConnectorTargetPreview: () =>
+    set((state) => (state.connectorTargetPreview === null ? state : { connectorTargetPreview: null })),
+  liveDragOffset: null,
+  setLiveDragOffset: (liveDragOffset) => set({ liveDragOffset }),
+  clearLiveDragOffset: () =>
+    set((state) => (state.liveDragOffset === null ? state : { liveDragOffset: null })),
   setResourceSidebarWidth: (width) => {
     const clamped = Math.min(getMaxResourceSidebarWidth(), Math.max(MIN_RESOURCE_SIDEBAR_WIDTH, Math.round(width)));
     try {
@@ -171,7 +207,11 @@ export const useUiStore = create<UiStore>((set) => ({
     }),
   setIsImporting: (isImporting) => set({ isImporting }),
   setImportProgress: (importProgress) => set({ importProgress }),
-  setActiveTool: (activeTool) => set({ activeTool }),
+  setActiveTool: (activeTool) =>
+    set((state) => ({
+      activeTool,
+      connectorTargetPreview: activeTool === 'arrow' ? state.connectorTargetPreview : null,
+    })),
   setClipboardElements: (clipboardElements) => set({ clipboardElements, pasteCount: 0 }),
   incrementPasteCount: () => set((state) => ({ pasteCount: (state.pasteCount || 0) + 1 })),
   resetPasteCount: () => set({ pasteCount: 0 }),
@@ -187,5 +227,11 @@ export const useUiStore = create<UiStore>((set) => ({
     }),
   setShapeDefaults: (patch) =>
     set((state) => ({ shapeDefaults: { ...state.shapeDefaults, ...patch } })),
-  resetUi: () => set(initialState),
+  resetUi: () =>
+    set({
+      ...initialState,
+      alignmentGuides: [],
+      connectorTargetPreview: null,
+      liveDragOffset: null,
+    }),
 }));

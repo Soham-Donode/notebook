@@ -22,6 +22,7 @@ import {
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readFile, stat, writeFile } from '@tauri-apps/plugin-fs';
 import { type CanvasElement, type Notebook, type NotebookResource, type Section, SCHEMA_VERSION } from '../types';
+import { normalizeA4PageStyle } from './a4Pages';
 import { cachePageImage, deleteCachedPageImage, getPageBlob } from '../store/imageStore';
 import { useNotesStore } from '../store/useNotesStore';
 import {
@@ -206,8 +207,31 @@ function normaliseImportedNotebook(value: unknown): Notebook {
     .map((rawSection) => {
       const viewport = isRecord(rawSection.viewport) ? rawSection.viewport : {};
       const settings = isRecord(rawSection.settings) ? rawSection.settings : undefined;
+      const isA4 = rawSection.kind === 'a4-pages';
+      const rawA4Pages = Array.isArray(rawSection.a4Pages)
+        ? rawSection.a4Pages
+            .filter(isRecord)
+            .map((p) => ({
+              id: typeof p.id === 'string' && p.id ? p.id : crypto.randomUUID(),
+              ...(typeof p.backgroundColor === 'string' && p.backgroundColor
+                ? { backgroundColor: p.backgroundColor }
+                : {}),
+              ...(p.orientation === 'portrait' || p.orientation === 'landscape'
+                ? { orientation: p.orientation as 'portrait' | 'landscape' }
+                : {}),
+              ...(typeof p.pageStyle === 'string'
+                ? { pageStyle: normalizeA4PageStyle(p.pageStyle) }
+                : {}),
+            }))
+        : undefined;
+      const rawConfig = isRecord(rawSection.a4Config) ? rawSection.a4Config : undefined;
+      const rawMargin = rawConfig && isRecord(rawConfig.marginMm) ? rawConfig.marginMm : undefined;
+      const clampMm = (v: unknown, fb = 20) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(60, Math.round(v))) : fb;
+
       return {
         id: typeof rawSection.id === 'string' && rawSection.id ? rawSection.id : crypto.randomUUID(),
+        ...(isA4 ? { kind: 'a4-pages' as const } : {}),
         groupId: typeof rawSection.groupId === 'string' && groupIds.has(rawSection.groupId)
           ? rawSection.groupId : undefined,
         name:
@@ -222,6 +246,40 @@ function normaliseImportedNotebook(value: unknown): Notebook {
               ? clamp(viewport.zoom, MIN_ZOOM, MAX_ZOOM)
               : 1,
         },
+        ...(isA4
+          ? {
+              a4Pages:
+                rawA4Pages && rawA4Pages.length > 0 ? rawA4Pages : [{ id: crypto.randomUUID() }],
+              a4Config: {
+                orientation:
+                  rawConfig?.orientation === 'landscape'
+                    ? ('landscape' as const)
+                    : ('portrait' as const),
+                pageStyle: normalizeA4PageStyle(rawConfig?.pageStyle),
+                marginMm: {
+                  top: clampMm(rawMargin?.top),
+                  right: clampMm(rawMargin?.right),
+                  bottom: clampMm(rawMargin?.bottom),
+                  left: clampMm(rawMargin?.left),
+                },
+                showPageNumbers: rawConfig?.showPageNumbers !== false,
+                showMargins: rawConfig?.showMargins !== false,
+                fitMode:
+                  rawConfig?.fitMode === 'manual' ||
+                  rawConfig?.fitMode === 'fit-page' ||
+                  rawConfig?.fitMode === 'fit-width'
+                    ? rawConfig.fitMode
+                    : ('fit-width' as const),
+              },
+              scrollTop:
+                typeof rawSection.scrollTop === 'number' && Number.isFinite(rawSection.scrollTop)
+                  ? Math.max(0, rawSection.scrollTop)
+                  : 0,
+              ...(typeof rawSection.activePageId === 'string' && rawSection.activePageId
+                ? { activePageId: rawSection.activePageId }
+                : {}),
+            }
+          : {}),
         settings: settings ? {
           grid: settings.grid === 'show' || settings.grid === 'hide' ? settings.grid : 'default',
           paper: settings.paper === 'warm' || settings.paper === 'cool' ? settings.paper : 'neutral',
@@ -376,60 +434,93 @@ function regenerateNotebookIds(notebook: Notebook): {
     return { ...group, id };
   });
 
-  const sections = notebook.sections.map((section) => ({
-    ...section,
-    id: crypto.randomUUID(),
-    groupId: section.groupId ? groupIdMap.get(section.groupId) : undefined,
-    elements: section.elements.map((element) => {
-      const next = {
-        ...element,
-        id: crypto.randomUUID(),
-      } as CanvasElement;
+  const sections = notebook.sections.map((section) => {
+    const elementIdMap = new Map<string, string>();
+    for (const element of section.elements) {
+      elementIdMap.set(element.id, crypto.randomUUID());
+    }
 
-      if (Array.isArray(next.groupIds) && next.groupIds.length > 0) {
-        next.groupIds = next.groupIds.map((gid) => {
-          let mapped = elementGroupIdMap.get(gid);
-          if (!mapped) {
-            mapped = crypto.randomUUID();
-            elementGroupIdMap.set(gid, mapped);
-          }
-          return mapped;
-        });
-      }
+    const pageIdMap = new Map<string, string>();
+    const a4Pages = section.a4Pages?.map((p) => {
+      const nextPageId = crypto.randomUUID();
+      pageIdMap.set(p.id, nextPageId);
+      return { ...p, id: nextPageId };
+    });
 
-      if (next.type === 'pdf-page' || next.type === 'image') {
-        if (typeof next.imageKey === 'string' && next.imageKey) {
-          let mapped = imageKeyMap.get(next.imageKey);
-          if (!mapped) {
-            mapped = newImageKey(next.imageKey);
-            imageKeyMap.set(next.imageKey, mapped);
+    return {
+      ...section,
+      id: crypto.randomUUID(),
+      groupId: section.groupId ? groupIdMap.get(section.groupId) : undefined,
+      ...(a4Pages ? { a4Pages } : {}),
+      ...(section.activePageId && pageIdMap.has(section.activePageId)
+        ? { activePageId: pageIdMap.get(section.activePageId) }
+        : {}),
+      elements: section.elements.map((element) => {
+        const next = {
+          ...element,
+          id: elementIdMap.get(element.id) ?? crypto.randomUUID(),
+        } as CanvasElement;
+
+        if (next.type === 'arrow') {
+          if (next.startBinding) {
+            const mappedTarget = elementIdMap.get(next.startBinding.elementId);
+            next.startBinding = mappedTarget
+              ? { ...next.startBinding, elementId: mappedTarget }
+              : null;
           }
-          next.imageKey = mapped;
+          if (next.endBinding) {
+            const mappedTarget = elementIdMap.get(next.endBinding.elementId);
+            next.endBinding = mappedTarget
+              ? { ...next.endBinding, elementId: mappedTarget }
+              : null;
+          }
         }
 
-        if (next.type === 'pdf-page') {
-          if (typeof next.textKey === 'string' && next.textKey) {
-            let mappedText = imageKeyMap.get(next.textKey);
-            if (!mappedText) {
-              mappedText = newImageKey(next.textKey);
-              imageKeyMap.set(next.textKey, mappedText);
+        if (Array.isArray(next.groupIds) && next.groupIds.length > 0) {
+          next.groupIds = next.groupIds.map((gid) => {
+            let mapped = elementGroupIdMap.get(gid);
+            if (!mapped) {
+              mapped = crypto.randomUUID();
+              elementGroupIdMap.set(gid, mapped);
             }
-            next.textKey = mappedText;
-          }
-
-          const oldPdfId = typeof next.pdfId === 'string' ? next.pdfId : '';
-          let mappedPdfId = pdfIdMap.get(oldPdfId);
-          if (!mappedPdfId) {
-            mappedPdfId = crypto.randomUUID();
-            pdfIdMap.set(oldPdfId, mappedPdfId);
-          }
-          next.pdfId = mappedPdfId;
+            return mapped;
+          });
         }
-      }
 
-      return next;
-    }),
-  }));
+        if (next.type === 'pdf-page' || next.type === 'image') {
+          if (typeof next.imageKey === 'string' && next.imageKey) {
+            let mapped = imageKeyMap.get(next.imageKey);
+            if (!mapped) {
+              mapped = newImageKey(next.imageKey);
+              imageKeyMap.set(next.imageKey, mapped);
+            }
+            next.imageKey = mapped;
+          }
+
+          if (next.type === 'pdf-page') {
+            if (typeof next.textKey === 'string' && next.textKey) {
+              let mappedText = imageKeyMap.get(next.textKey);
+              if (!mappedText) {
+                mappedText = newImageKey(next.textKey);
+                imageKeyMap.set(next.textKey, mappedText);
+              }
+              next.textKey = mappedText;
+            }
+
+            const oldPdfId = typeof next.pdfId === 'string' ? next.pdfId : '';
+            let mappedPdfId = pdfIdMap.get(oldPdfId);
+            if (!mappedPdfId) {
+              mappedPdfId = crypto.randomUUID();
+              pdfIdMap.set(oldPdfId, mappedPdfId);
+            }
+            next.pdfId = mappedPdfId;
+          }
+        }
+
+        return next;
+      }),
+    };
+  });
 
   const resources = notebook.resources?.map((item) => ({
     ...item,

@@ -13,6 +13,7 @@ import {
 } from '../types';
 import { getPageImageUrl } from '../store/imageStore';
 import { resolveShapeColor, withAlpha } from './color';
+import { computeConnectorGeometry, type ComputedConnectorGeometry } from './connectorGeometry';
 
 /* -------------------------------------------------------------------------- */
 /*  Public types                                                              */
@@ -186,148 +187,9 @@ function sanitiseFilename(name: string): string {
 /*  Arrow geometry (shared by arrow bounds and raster pass)                   */
 /* -------------------------------------------------------------------------- */
 
-interface ArrowGeometry {
-  sx: number;
-  sy: number;
-  ex: number;
-  ey: number;
-  pathStartX: number;
-  pathStartY: number;
-  pathEndX: number;
-  pathEndY: number;
-  cpx: number;
-  cpy: number;
-  strokeWidth: number;
-  arrowColor: string;
-  arrowHeadPosition: 'start' | 'end' | 'both';
-  startHead: { tipX: number; tipY: number; leftX: number; leftY: number; rightX: number; rightY: number };
-  endHead: { tipX: number; tipY: number; leftX: number; leftY: number; rightX: number; rightY: number };
-}
-
-function computeArrowGeometry(
-  el: ArrowElement,
-  originX: number,
-  originY: number,
-  darkPaper = false
-): ArrowGeometry {
-  const { startX, startY, endX, endY } = el;
-  const strokeWidth = el.strokeWidth || 1.8;
-  const arrowColor = resolveExportInk(
-    el.color || resolveShapeColor(el.color, false),
-    darkPaper
-  );
-  const arrowHeadPosition = el.arrowHeadPosition || 'start';
-
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const safeDist = Math.max(Math.hypot(dx, dy), 1);
-  const nx = -dy / safeDist;
-  const ny = dx / safeDist;
-  const curvature =
-    el.controlOffset !== undefined ? el.controlOffset : Math.max(28, Math.min(260, safeDist * 0.28));
-
-  const cx = (startX + endX) / 2 + nx * curvature;
-  const cy = (startY + endY) / 2 + ny * curvature;
-
-  const headLen = 11.5;
-  const headWidth = 4.2;
-  const hasStartHead = arrowHeadPosition === 'start' || arrowHeadPosition === 'both';
-  const hasEndHead = arrowHeadPosition === 'end' || arrowHeadPosition === 'both';
-
-  const startVecX = startX - cx;
-  const startVecY = startY - cy;
-  const startLen = Math.hypot(startVecX, startVecY) || 1;
-  const uxStart = startVecX / startLen;
-  const uyStart = startVecY / startLen;
-
-  const endVecX = endX - cx;
-  const endVecY = endY - cy;
-  const endLen = Math.hypot(endVecX, endVecY) || 1;
-  const uxEnd = endVecX / endLen;
-  const uyEnd = endVecY / endLen;
-
-  const startTipX = startX - originX;
-  const startTipY = startY - originY;
-  const startBaseX = startTipX - uxStart * headLen;
-  const startBaseY = startTipY - uyStart * headLen;
-  const startLeftX = startBaseX - uyStart * headWidth;
-  const startLeftY = startBaseY + uxStart * headWidth;
-  const startRightX = startBaseX + uyStart * headWidth;
-  const startRightY = startBaseY - uxStart * headWidth;
-
-  const endTipX = endX - originX;
-  const endTipY = endY - originY;
-  const endBaseX = endTipX - uxEnd * headLen;
-  const endBaseY = endTipY - uyEnd * headLen;
-  const endLeftX = endBaseX - uyEnd * headWidth;
-  const endLeftY = endBaseY + uxEnd * headWidth;
-  const endRightX = endBaseX + uyEnd * headWidth;
-  const endRightY = endBaseY - uxEnd * headWidth;
-
-  const pathStartX = hasStartHead ? startTipX - uxStart * (headLen - 2) : startX - originX;
-  const pathStartY = hasStartHead ? startTipY - uyStart * (headLen - 2) : startY - originY;
-  const pathEndX = hasEndHead ? endTipX - uxEnd * (headLen - 2) : endX - originX;
-  const pathEndY = hasEndHead ? endTipY - uyEnd * (headLen - 2) : endY - originY;
-
-  return {
-    sx: startX - originX,
-    sy: startY - originY,
-    ex: endX - originX,
-    ey: endY - originY,
-    pathStartX,
-    pathStartY,
-    pathEndX,
-    pathEndY,
-    cpx: cx - originX,
-    cpy: cy - originY,
-    strokeWidth,
-    arrowColor,
-    arrowHeadPosition,
-    startHead: {
-      tipX: startTipX,
-      tipY: startTipY,
-      leftX: startLeftX,
-      leftY: startLeftY,
-      rightX: startRightX,
-      rightY: startRightY,
-    },
-    endHead: {
-      tipX: endTipX,
-      tipY: endTipY,
-      leftX: endLeftX,
-      leftY: endLeftY,
-      rightX: endRightX,
-      rightY: endRightY,
-    },
-  };
-}
-
 function arrowBox(el: ArrowElement): Box {
-  const geo = computeArrowGeometry(el, 0, 0);
-  const xs = [
-    geo.sx,
-    geo.ex,
-    geo.cpx,
-    geo.startHead.leftX,
-    geo.startHead.rightX,
-    geo.endHead.leftX,
-    geo.endHead.rightX,
-  ];
-  const ys = [
-    geo.sy,
-    geo.ey,
-    geo.cpy,
-    geo.startHead.leftY,
-    geo.startHead.rightY,
-    geo.endHead.leftY,
-    geo.endHead.rightY,
-  ];
-  const pad = Math.max(4, geo.strokeWidth * 2);
-  const minX = Math.min(...xs) - pad;
-  const minY = Math.min(...ys) - pad;
-  const maxX = Math.max(...xs) + pad;
-  const maxY = Math.max(...ys) + pad;
-  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  const { bounds } = computeConnectorGeometry(el);
+  return { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height };
 }
 
 function drawArrow(
@@ -336,33 +198,65 @@ function drawArrow(
   originX: number,
   originY: number,
   scale: number,
-  darkPaper = false
+  darkPaper = false,
+  paperBg = '#ffffff'
 ) {
-  const geo = computeArrowGeometry(arrow, originX, originY, darkPaper);
+  const geo: ComputedConnectorGeometry = computeConnectorGeometry(arrow);
+  const arrowColor = resolveExportInk(
+    arrow.color || resolveShapeColor(arrow.color, false),
+    darkPaper
+  );
 
   ctx.save();
   ctx.scale(scale, scale);
+  ctx.translate(-originX, -originY);
 
   ctx.beginPath();
-  ctx.moveTo(geo.pathStartX, geo.pathStartY);
-  ctx.quadraticCurveTo(geo.cpx, geo.cpy, geo.pathEndX, geo.pathEndY);
-  ctx.strokeStyle = geo.arrowColor;
+  for (const seg of geo.strokeSegments) {
+    if (seg.kind === 'move') ctx.moveTo(seg.x, seg.y);
+    else if (seg.kind === 'line') ctx.lineTo(seg.x, seg.y);
+    else ctx.quadraticCurveTo(seg.cpx, seg.cpy, seg.x, seg.y);
+  }
+  ctx.strokeStyle = arrowColor;
   ctx.lineWidth = geo.strokeWidth;
   ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (geo.dashPattern) ctx.setLineDash(geo.dashPattern);
   ctx.stroke();
+  ctx.setLineDash([]);
 
-  const drawHead = (head: ArrowGeometry['startHead']) => {
+  const drawHead = (head: ComputedConnectorGeometry['startHead']) => {
     ctx.beginPath();
     ctx.moveTo(head.tipX, head.tipY);
     ctx.lineTo(head.leftX, head.leftY);
     ctx.lineTo(head.rightX, head.rightY);
     ctx.closePath();
-    ctx.fillStyle = geo.arrowColor;
+    ctx.fillStyle = arrowColor;
     ctx.fill();
   };
 
   if (geo.arrowHeadPosition === 'start' || geo.arrowHeadPosition === 'both') drawHead(geo.startHead);
   if (geo.arrowHeadPosition === 'end' || geo.arrowHeadPosition === 'both') drawHead(geo.endHead);
+
+  if (arrow.label) {
+    ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const textWidth = ctx.measureText(arrow.label).width;
+    const pillW = textWidth + 14;
+    const pillH = 20;
+    const pillX = geo.labelPos.x - pillW / 2;
+    const pillY = geo.labelPos.y - pillH / 2;
+    ctx.fillStyle = paperBg;
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 5);
+    ctx.fill();
+    ctx.strokeStyle = darkPaper ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.12)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = arrowColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(arrow.label, geo.labelPos.x, geo.labelPos.y);
+  }
 
   ctx.restore();
 }
@@ -717,7 +611,8 @@ function buildPageElement(
     if (el.type === 'pdf-page' || el.type === 'image') {
       const image = el as PdfPageElement | ImageElement;
       const wrapper = document.createElement('div');
-      const radius = (el.type === 'pdf-page' ? 16 : 12) * scale;
+      const isPdf = el.type === 'pdf-page';
+      const radius = isPdf ? 16 * scale : 0;
       wrapper.style.position = 'absolute';
       wrapper.style.left = `${left}px`;
       wrapper.style.top = `${top}px`;
@@ -726,11 +621,13 @@ function buildPageElement(
       wrapper.style.borderRadius = `${radius}px`;
       wrapper.style.overflow = 'hidden';
       wrapper.style.zIndex = String(el.zIndex);
-      wrapper.style.background = palette.placeholder;
-      wrapper.style.boxShadow = `0 ${Math.max(1, scale)}px ${Math.max(
-        2,
-        10 * scale
-      )}px ${palette.isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(17, 24, 39, 0.10)'}`;
+      if (isPdf) {
+        wrapper.style.background = palette.placeholder;
+        wrapper.style.boxShadow = `0 ${Math.max(1, scale)}px ${Math.max(
+          2,
+          10 * scale
+        )}px ${palette.isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(17, 24, 39, 0.10)'}`;
+      }
 
       const url = imageUrls.get(image.imageKey);
       if (url) {
@@ -978,7 +875,15 @@ export async function exportSectionToPdf(
           if (el.type === 'arrow') arrows.set(el.id, el);
         }
         for (const arrow of arrows.values()) {
-          drawArrow(context, arrow, page.region.left, page.region.top, page.scale, palette.isDark);
+          drawArrow(
+            context,
+            arrow,
+            page.region.left,
+            page.region.top,
+            page.scale,
+            palette.isDark,
+            palette.background
+          );
         }
         context.restore();
       }

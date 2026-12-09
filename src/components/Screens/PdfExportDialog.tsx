@@ -7,16 +7,25 @@ import {
   type PdfOrientation,
   type PdfPaperSize,
 } from '../../utils/exportPdf';
-import type { CanvasElement } from '../../types';
+import { exportA4SectionToPdf } from '../../utils/exportA4Pdf';
+import {
+  getResolvedA4Config,
+  getResolvedA4Pages,
+  parsePageRangeInput,
+} from '../../utils/a4Pages';
+import type { CanvasElement, Section } from '../../types';
 
 interface PdfExportDialogProps {
   isOpen: boolean;
   onClose: () => void;
+  section?: Section;
   elements: CanvasElement[];
   notebookName: string;
   sectionName: string;
   onExported: (pages: number) => void;
 }
+
+type A4ExportScope = 'all' | 'current' | 'range';
 
 type View = 'options' | 'working' | 'error';
 
@@ -104,17 +113,27 @@ const Toggle: FC<{
 export const PdfExportDialog: FC<PdfExportDialogProps> = ({
   isOpen,
   onClose,
+  section,
   elements,
   notebookName,
   sectionName,
   onExported,
 }) => {
+  const isA4Section = section?.kind === 'a4-pages';
+  const a4Pages = isA4Section ? getResolvedA4Pages(section) : [];
+  const a4Config = isA4Section ? getResolvedA4Config(section) : null;
+  const activePageNum = isA4Section
+    ? Math.max(1, a4Pages.findIndex((p) => p.id === section?.activePageId) + 1)
+    : 1;
+
   const [view, setView] = useState<View>('options');
   const [paper, setPaper] = useState<PdfPaperSize>('a4');
   const [orientation, setOrientation] = useState<PdfOrientation>('auto');
   const [backgroundColor, setBackgroundColor] = useState('#ffffff');
   const [includePageNumbers, setIncludePageNumbers] = useState(true);
   const [includeHeader, setIncludeHeader] = useState(true);
+  const [a4Scope, setA4Scope] = useState<A4ExportScope>('all');
+  const [rangeText, setRangeText] = useState('1');
   const [progress, setProgress] = useState<PdfExportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -124,8 +143,15 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
       setView('options');
       setProgress(null);
       setError(null);
+      setA4Scope('all');
+      setRangeText(a4Pages.length > 1 ? `1-${a4Pages.length}` : '1');
+      if (isA4Section && a4Config) {
+        setIncludePageNumbers(a4Config.showPageNumbers);
+      } else {
+        setIncludePageNumbers(true);
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, isA4Section, a4Pages.length, a4Config?.showPageNumbers]);
 
   // Never leave a detached render loop behind when the dialog unmounts.
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -137,10 +163,23 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
     onClose();
   }, [onClose]);
 
+  const parsedRange = isA4Section
+    ? a4Scope === 'all'
+      ? a4Pages.map((_, i) => i + 1)
+      : a4Scope === 'current'
+      ? [activePageNum]
+      : parsePageRangeInput(rangeText, a4Pages.length)
+    : [];
+
   const startExport = useCallback(async () => {
     if (abortRef.current) return;
-    if (elements.length === 0) {
+    if (!isA4Section && elements.length === 0) {
       setError('This section is empty — add a note or import a page first.');
+      setView('error');
+      return;
+    }
+    if (isA4Section && (!parsedRange || parsedRange.length === 0)) {
+      setError(`Enter a valid page range between 1 and ${a4Pages.length} (e.g. 1-3, 5).`);
       setView('error');
       return;
     }
@@ -152,15 +191,23 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
     setProgress({ phase: 'preparing', done: 0, total: 1, message: 'Preparing export…' });
 
     try {
-      const result = await exportSectionToPdf(elements, notebookName, sectionName, {
-        paper,
-        orientation,
-        backgroundColor,
-        includePageNumbers,
-        includeHeader,
-        signal: controller.signal,
-        onProgress: setProgress,
-      });
+      const result =
+        isA4Section && section
+          ? await exportA4SectionToPdf(section, notebookName, {
+              pageNumbers: parsedRange ?? undefined,
+              includePageNumbers,
+              signal: controller.signal,
+              onProgress: setProgress,
+            })
+          : await exportSectionToPdf(elements, notebookName, sectionName, {
+              paper,
+              orientation,
+              backgroundColor,
+              includePageNumbers,
+              includeHeader,
+              signal: controller.signal,
+              onProgress: setProgress,
+            });
 
       if (!result.saved) {
         // The native save dialog was dismissed — go back to the options.
@@ -183,6 +230,10 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
       abortRef.current = null;
     }
   }, [
+    isA4Section,
+    section,
+    parsedRange,
+    a4Pages.length,
     elements,
     notebookName,
     sectionName,
@@ -262,8 +313,10 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
                 Export as PDF
               </h2>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                {sectionName || 'Untitled section'} · {elements.length} item
-                {elements.length === 1 ? '' : 's'}
+                {sectionName || 'Untitled section'} ·{' '}
+                {isA4Section
+                  ? `${a4Pages.length} A4 page${a4Pages.length === 1 ? '' : 's'}`
+                  : `${elements.length} item${elements.length === 1 ? '' : 's'}`}
               </p>
             </div>
           </div>
@@ -280,6 +333,66 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
 
         {view === 'options' && (
           <>
+            {isA4Section ? (
+              <div className="space-y-4">
+                <div>
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1.5">
+                    Pages to export
+                  </p>
+                  <Segmented
+                    options={[
+                      { value: 'all', label: `All Pages`, hint: `1–${a4Pages.length}` },
+                      { value: 'current', label: `Page ${activePageNum}`, hint: 'Current' },
+                      { value: 'range', label: 'Range', hint: 'Custom' },
+                    ]}
+                    value={a4Scope}
+                    onChange={(v) => setA4Scope(v as A4ExportScope)}
+                  />
+                </div>
+
+                {a4Scope === 'range' && (
+                  <div>
+                    <label className="block">
+                      <span className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                        Page numbers or ranges
+                      </span>
+                      <input
+                        type="text"
+                        value={rangeText}
+                        onChange={(e) => setRangeText(e.target.value)}
+                        placeholder={a4Pages.length > 1 ? `1-${a4Pages.length}` : '1'}
+                        className="mt-1.5 h-9 w-full rounded-lg border border-[var(--ui-line)] bg-[var(--ui-fill)] px-3 text-xs text-gray-900 dark:text-gray-100 focus:border-neutral-400 focus:outline-none"
+                      />
+                    </label>
+                    <p
+                      className={`mt-1 text-[10.5px] ${
+                        parsedRange
+                          ? 'text-gray-500 dark:text-gray-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {parsedRange
+                        ? `${parsedRange.length} page${parsedRange.length === 1 ? '' : 's'} selected (${parsedRange.join(', ')})`
+                        : `Enter numbers 1–${a4Pages.length}, e.g. 1-3, 5`}
+                    </p>
+                  </div>
+                )}
+
+                <div className="-mx-1.5 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.04] dark:border-white/[0.06] p-1">
+                  <Toggle
+                    checked={includePageNumbers}
+                    onChange={setIncludePageNumbers}
+                    label="Page numbers"
+                    description="Include page numbering in the bottom margin"
+                  />
+                </div>
+
+                <p className="text-[10.5px] leading-relaxed text-gray-400 dark:text-gray-500 px-1">
+                  Exports each A4 page cleanly at physical 210 × 297 mm dimensions with vector
+                  graphics, selectable text, and zero editor chrome or page gaps.
+                </p>
+              </div>
+            ) : (
             <div className="space-y-4">
               <div>
                 <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1.5">
@@ -368,6 +481,7 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
                 into horizontal strips from top to bottom. Each strip becomes one page.
               </p>
             </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 mt-6">
               <button
@@ -379,8 +493,9 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isA4Section && (!parsedRange || parsedRange.length === 0)}
                 onClick={() => void startExport()}
-                  className="app-action rounded-md px-5 py-2 text-xs font-semibold"
+                  className="app-action rounded-md px-5 py-2 text-xs font-semibold disabled:opacity-50"
               >
                 Export PDF
               </button>
