@@ -1,5 +1,5 @@
 import { type FC, type MouseEvent } from 'react';
-import { Copy, ClipboardPaste, CopyPlus, Trash2, Lock, Unlock } from 'lucide-react';
+import { Copy, ClipboardPaste, CopyPlus, Trash2, Lock, Unlock } from '../Common/Icons';
 import { CanvasElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import {

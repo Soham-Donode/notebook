@@ -6,7 +6,7 @@ import {
   FileText,
   Plus,
   Trash2,
-} from 'lucide-react';
+} from '../Common/Icons';
 import type { CanvasElement } from '../../types';
 import {
   type A4PageRect,

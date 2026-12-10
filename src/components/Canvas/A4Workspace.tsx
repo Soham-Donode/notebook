@@ -14,7 +14,7 @@ import {
   Plus,
   Settings,
   Trash2,
-} from 'lucide-react';
+} from '../Common/Icons';
 import {
   ArrowElement,
   ConnectorBinding,

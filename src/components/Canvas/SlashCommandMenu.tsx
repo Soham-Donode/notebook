@@ -19,7 +19,7 @@ import {
   Strikethrough,
   Table,
   Underline,
-} from 'lucide-react';
+} from '../Common/Icons';
 
 export interface SlashCommandItem {
   id: string;

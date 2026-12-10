@@ -7,14 +7,12 @@ import {
 import { motion, useReducedMotion } from 'motion/react';
 import {
   PanelLeft,
-  ChevronDown,
   ChevronsUpDown,
   Plus,
   Trash2,
   Notebook,
   Layers,
   FileText,
-  Check,
   ArrowLeft,
   MoreHorizontal,
   Pencil,
@@ -24,7 +22,8 @@ import {
   ChevronRight,
   Star,
   Pin,
-} from 'lucide-react';
+} from '../Common/Icons';
+import { LiquidGlassSelect } from '../Common/LiquidGlassSelect';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { formatShortcut, useSettingsStore } from '../../store/useSettingsStore';
@@ -111,7 +110,6 @@ export const Sidebar: FC<SidebarProps> = ({
 
   // Notebook switcher dropdown state
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Rename & context menu inside dropdown
   const [menuNotebookId, setMenuNotebookId] = useState<string | null>(null);
@@ -250,22 +248,6 @@ export const Sidebar: FC<SidebarProps> = ({
   const dropTarget = sectionDrag?.target;
   const dropOnRoot = dropTarget && !dropTarget.rowId && !dropTarget.groupId;
   const optionsSection = notebookSections.find((section) => section.id === sectionOptions);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setIsDropdownOpen(false);
-        setMenuNotebookId(null);
-        setRenamingNotebookId(null);
-      }
-    };
-    if (isDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [isDropdownOpen]);
 
   useEffect(() => {
     if (editingSectionId && renameInputRef.current) {
@@ -420,163 +402,128 @@ export const Sidebar: FC<SidebarProps> = ({
             >
               <ArrowLeft size={17} />
             </button>
-            <div ref={dropdownRef} className="min-w-0 flex-1">
-              <button
-                type="button"
-                aria-expanded={isDropdownOpen}
-                aria-label={`Switch notebook: ${activeNotebook?.name ?? 'Notebook'}`}
-                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                className="sidebar-notebook app-control"
-              >
-                <span className="truncate">{activeNotebook?.name ?? 'Notebook'}</span>
-                <ChevronDown size={12} className="shrink-0 text-neutral-500 dark:text-neutral-400" />
-              </button>
-
-              {/* Apple-style Popover Menu for Notebook Switching & Management */}
-              {isDropdownOpen && (
-                <div className="app-material notebook-switcher-menu rounded-lg p-1">
-                  <div className="px-2 py-1 text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-                    Notebooks
-                  </div>
-                  <div className="my-0.5 space-y-0.5">
-                    {notebooks.map((nb) => {
-                      const isActive = nb.id === activeNotebookId;
-                      return (
-                        <div
-                          key={nb.id}
-                          onClick={() => {
-                            if (renamingNotebookId !== nb.id) {
-                              setActiveNotebook(nb.id);
-                              setIsDropdownOpen(false);
-                            }
-                          }}
-                          className={`w-full h-11 px-2.5 rounded-lg text-left flex items-center justify-between group transition-colors cursor-pointer ${
-                            isActive
-                              ? 'bg-black/[0.05] dark:bg-white/[0.1] text-black dark:text-white font-semibold'
-                              : 'text-gray-700 dark:text-gray-300 hover:bg-black/[0.03] dark:hover:bg-white/[0.05]'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0 flex-1 mr-1.5">
-                            <Notebook
-                              size={14}
-                              strokeWidth={2}
-                              className={isActive ? 'text-black dark:text-white shrink-0' : 'text-gray-400 dark:text-gray-500 shrink-0'}
-                            />
-                            {renamingNotebookId === nb.id ? (
-                              <input
-                                type="text"
-                                autoFocus
-                                value={renameNotebookInput}
-                                onChange={(e) => setRenameNotebookInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    const trimmed = renameNotebookInput.trim();
-                                    if (trimmed) renameNotebook(nb.id, trimmed);
-                                    setRenamingNotebookId(null);
-                                  } else if (e.key === 'Escape') {
-                                    setRenamingNotebookId(null);
-                                  }
-                                }}
-                                onBlur={() => {
-                                  const trimmed = renameNotebookInput.trim();
-                                  if (trimmed) renameNotebook(nb.id, trimmed);
-                                  setRenamingNotebookId(null);
-                                }}
-                                onClick={(e) => e.stopPropagation()}
-                                className="w-full text-xs font-medium px-1.5 py-0.5 rounded bg-white dark:bg-[#1a1a1a] border border-[var(--ui-accent)] text-gray-900 dark:text-gray-100 focus:outline-none"
-                              />
-                            ) : (
-                              <div className="flex flex-col min-w-0">
-                                <span className="text-xs truncate font-medium text-gray-900 dark:text-gray-100 leading-tight">
-                                  {nb.name}
-                                </span>
-                                <span className="text-[10px] text-gray-400 dark:text-gray-500 truncate">
-                                  {nb.sections.length} {nb.sections.length === 1 ? 'section' : 'sections'}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0 relative">
-                            {/* 3 horizontal dots menu - always visible */}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setMenuNotebookId(menuNotebookId === nb.id ? null : nb.id);
-                              }}
-                              title="Notebook options"
-                              className="p-1 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition cursor-pointer"
-                            >
-                              <MoreHorizontal size={13} />
-                            </button>
-
-                            {menuNotebookId === nb.id && (
-                              <div
-                                onClick={(e) => e.stopPropagation()}
-                                className="absolute right-0 top-full mt-1 w-36 rounded-xl bg-white/95 dark:bg-[#2A2A2A]/98 backdrop-blur-2xl shadow-xl border border-black/10 dark:border-white/10 p-1 z-50 animate-fade-in no-drag"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setMenuNotebookId(null);
-                                    setRenamingNotebookId(nb.id);
-                                    setRenameNotebookInput(nb.name);
-                                  }}
-                                  className="w-full px-2 py-1.5 rounded-lg text-left text-xs text-gray-800 dark:text-gray-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition flex items-center gap-2 cursor-pointer font-medium"
-                                >
-                                  <Pencil size={12} className="text-gray-500 dark:text-gray-400" />
-                                  <span>Rename</span>
-                                </button>
-                                {notebooks.length > 1 && (
-                                  <>
-                                    <div className="border-t border-black/[0.06] dark:border-white/[0.08] my-0.5" />
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setMenuNotebookId(null);
-                                        setConfirmDelete({
-                                          type: 'notebook',
-                                          id: nb.id,
-                                          name: nb.name,
-                                        });
-                                      }}
-                                      className="w-full px-2 py-1.5 rounded-lg text-left text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/20 transition flex items-center gap-2 cursor-pointer font-medium"
-                                    >
-                                      <Trash2 size={12} />
-                                      <span>Delete</span>
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Active checkmark */}
-                            {isActive && (
-                              <Check size={13} strokeWidth={2.5} className="text-black dark:text-white shrink-0" />
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="border-t border-black/[0.06] dark:border-white/[0.08] pt-1 mt-1 space-y-0.5">
+            <LiquidGlassSelect
+              ariaLabel={`Switch notebook: ${activeNotebook?.name ?? 'Notebook'}`}
+              placeholder="Notebook"
+              value={activeNotebookId}
+              isOpen={isDropdownOpen}
+              onOpenChange={(open) => {
+                setIsDropdownOpen(open);
+                if (!open) {
+                  setMenuNotebookId(null);
+                  setRenamingNotebookId(null);
+                }
+              }}
+              onChange={(id) => setActiveNotebook(id)}
+              menuClassName="-left-8 -right-8 max-h-[calc(100vh-140px)]"
+              options={notebooks.map((nb) => ({
+                id: nb.id,
+                label: nb.name,
+                subtitle: `${nb.sections.length} ${nb.sections.length === 1 ? 'section' : 'sections'}`,
+                icon: <Notebook size={14} strokeWidth={2} />,
+              }))}
+              editingId={renamingNotebookId}
+              renderEditingLabel={(opt) => (
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameNotebookInput}
+                  onChange={(e) => setRenameNotebookInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const trimmed = renameNotebookInput.trim();
+                      if (trimmed) renameNotebook(opt.id, trimmed);
+                      setRenamingNotebookId(null);
+                    } else if (e.key === 'Escape') {
+                      setRenamingNotebookId(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    const trimmed = renameNotebookInput.trim();
+                    if (trimmed) renameNotebook(opt.id, trimmed);
+                    setRenamingNotebookId(null);
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full rounded bg-white px-1.5 py-0.5 text-xs font-medium text-gray-900 border border-[var(--ui-accent)] focus:outline-none dark:bg-[#1a1a1a] dark:text-gray-100"
+                />
+              )}
+              renderOptionAccessory={(opt) => {
+                const nb = notebooks.find((n) => n.id === opt.id);
+                if (!nb) return null;
+                return (
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsDropdownOpen(false);
-                        onNewNotebookClick?.();
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuNotebookId(menuNotebookId === nb.id ? null : nb.id);
                       }}
-                      className="w-full h-11 px-2.5 rounded-lg text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] flex items-center gap-2 cursor-pointer font-medium transition-colors"
+                      title="Notebook options"
+                      className="rounded-lg p-1 text-neutral-400 opacity-0 transition group-hover/opt:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.06] hover:text-neutral-700 dark:hover:bg-white/[0.12] dark:hover:text-neutral-200 cursor-pointer"
                     >
-                      <Plus size={14} className="text-gray-500 dark:text-gray-400 shrink-0" />
-                      <span>New Notebook</span>
+                      <MoreHorizontal size={13} />
                     </button>
+
+                    {menuNotebookId === nb.id && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`absolute right-0 z-50 w-36 rounded-xl border border-black/10 bg-white/95 p-1 shadow-xl backdrop-blur-2xl animate-fade-in no-drag dark:border-white/10 dark:bg-[#2A2A2A]/98 ${
+                          notebooks.length > 1 && notebooks[notebooks.length - 1]?.id === nb.id
+                            ? 'bottom-full mb-1'
+                            : 'top-full mt-1'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuNotebookId(null);
+                            setRenamingNotebookId(nb.id);
+                            setRenameNotebookInput(nb.name);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-gray-800 transition hover:bg-black/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08] cursor-pointer"
+                        >
+                          <Pencil size={12} className="text-gray-500 dark:text-gray-400" />
+                          <span>Rename</span>
+                        </button>
+                        {notebooks.length > 1 && (
+                          <>
+                            <div className="my-0.5 border-t border-black/[0.06] dark:border-white/[0.08]" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuNotebookId(null);
+                                setConfirmDelete({
+                                  type: 'notebook',
+                                  id: nb.id,
+                                  name: nb.name,
+                                });
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20 cursor-pointer"
+                            >
+                              <Trash2 size={12} />
+                              <span>Delete</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
-            </div>
+                );
+              }}
+              footer={
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDropdownOpen(false);
+                    onNewNotebookClick?.();
+                  }}
+                  className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-[13px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.05] dark:text-neutral-300 dark:hover:bg-white/[0.1] cursor-pointer"
+                >
+                  <Plus size={14} className="shrink-0 text-gray-500 dark:text-gray-400" />
+                  <span>New Notebook</span>
+                </button>
+              }
+            />
             <button ref={closeSidebarRef} type="button" onClick={toggleSidebar} title="Close sidebar" aria-label="Close sidebar" className="sidebar-header-button app-control">
               <PanelLeft size={16} />
             </button>

@@ -1,5 +1,5 @@
 import { useId, type ComponentPropsWithoutRef } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown } from '../Common/Icons';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
 import { useSettingsStore, shortcutKeys, formatShortcut, defaultShortcuts, type ShortcutAction } from '../../store/useSettingsStore';
 import { useThemeStore, type ThemePreference } from '../../store/useThemeStore';

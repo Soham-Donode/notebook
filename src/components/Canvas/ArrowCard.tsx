@@ -18,7 +18,7 @@ import {
   Spline,
   Type,
   Unlink2,
-} from 'lucide-react';
+} from '../Common/Icons';
 import {
   ArrowElement,
   ArrowHeadPosition,

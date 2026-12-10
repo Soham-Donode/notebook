@@ -1,5 +1,5 @@
 import { type FC, useState } from 'react';
-import { KeyRound, Loader2, Sparkles } from 'lucide-react';
+import { KeyRound, Loader2, Sparkles } from '../Common/Icons';
 import { useAiStore } from '../../store/aiStore';
 import { listGeminiModels } from '../../utils/aiClient';
 import { openExternalResourceUrl } from '../../utils/resourceUrl';

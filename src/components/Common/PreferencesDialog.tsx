@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
-import { X } from 'lucide-react';
+import { X } from './Icons';
 
 export const preferenceControl = 'app-control rounded-md border border-[var(--ui-line)] bg-[var(--ui-fill)] px-2.5 py-1.5';
 

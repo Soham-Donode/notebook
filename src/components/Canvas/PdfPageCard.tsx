@@ -6,7 +6,7 @@ import {
   useRef,
   useCallback,
 } from 'react';
-import { GripHorizontal } from 'lucide-react';
+import { GripHorizontal } from '../Common/Icons';
 import { PdfPageElement, PdfPageTextLayer } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';

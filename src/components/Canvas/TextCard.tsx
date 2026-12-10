@@ -15,7 +15,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import type { Editor } from '@tiptap/core';
 import 'katex/dist/katex.min.css';
-import { GripHorizontal } from 'lucide-react';
+import { GripHorizontal } from '../Common/Icons';
 import { TextElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';

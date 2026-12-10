@@ -3,7 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft, BookOpen, Check, Download, Folder, FolderInput, FolderPlus, Import, Loader2, MoreHorizontal, Pencil,
   Plus, RotateCcw, Search, Settings, Star, Trash2,
-} from 'lucide-react';
+} from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { formatShortcut } from '../../store/useSettingsStore';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
@@ -548,9 +548,12 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
               </p>
             </div>
             {filter === 'folders' && (
-              <button type="button" className={`${secondary} shrink-0`}
-                onClick={() => setFolderEditor({ name: '', color: FOLDER_COLORS[sortedFolders.length % FOLDER_COLORS.length] })}>
-                <FolderPlus size={14} aria-hidden="true" /> New folder
+              <button
+                type="button"
+                className="app-action inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg px-3.5 text-xs font-semibold cursor-pointer"
+                onClick={() => setFolderEditor({ name: '', color: FOLDER_COLORS[sortedFolders.length % FOLDER_COLORS.length] })}
+              >
+                <FolderPlus size={15} aria-hidden="true" /> New folder
               </button>
             )}
           </div>
@@ -565,10 +568,13 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
                   {noResults ? 'Try a different name or clear the filter.' : 'Create a folder to group related notebooks together.'}
                 </p>
                 {noResults ? (
-                  <button type="button" className={`${secondary} mt-4`} onClick={() => setSearchQuery('')}>Clear filter</button>
+                  <button type="button" className={`${secondary} mt-4 cursor-pointer`} onClick={() => setSearchQuery('')}>Clear filter</button>
                 ) : (
-                  <button type="button" className="library-empty-action app-control"
-                    onClick={() => setFolderEditor({ name: '', color: FOLDER_COLORS[sortedFolders.length % FOLDER_COLORS.length] })}>
+                  <button
+                    type="button"
+                    className="app-action mt-4 inline-flex h-9 items-center justify-center gap-2 rounded-lg px-4 text-xs font-semibold cursor-pointer"
+                    onClick={() => setFolderEditor({ name: '', color: FOLDER_COLORS[sortedFolders.length % FOLDER_COLORS.length] })}
+                  >
                     <FolderPlus size={15} /> New folder
                   </button>
                 )}
@@ -614,6 +620,26 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
                     </button>
                   </div>
                 ))}
+                {!searchQuery.trim() && (
+                  <div className="library-folder-tile group">
+                    <button
+                      type="button"
+                      className="library-folder-tile-trigger"
+                      onClick={() =>
+                        setFolderEditor({
+                          name: '',
+                          color: FOLDER_COLORS[sortedFolders.length % FOLDER_COLORS.length],
+                        })
+                      }
+                    >
+                      <div className="flex h-[95px] w-[122px] items-center justify-center rounded-xl border border-dashed border-[var(--ui-line)] bg-[var(--ui-fill)] text-[var(--ui-muted)] transition group-hover:border-neutral-400 dark:group-hover:border-neutral-500 group-hover:text-[var(--ui-ink)]">
+                        <FolderPlus size={26} strokeWidth={1.6} aria-hidden="true" />
+                      </div>
+                      <span className="library-folder-tile-name">New folder</span>
+                      <span className="library-folder-tile-meta">Organize notebooks</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )
           ) : filtered.length === 0 ? (

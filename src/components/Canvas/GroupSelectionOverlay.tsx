@@ -20,7 +20,7 @@ import {
   ChevronRight,
   Group,
   Ungroup,
-} from 'lucide-react';
+} from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';

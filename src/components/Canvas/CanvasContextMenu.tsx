@@ -40,7 +40,7 @@ import {
   MousePointer2,
   Star,
   Pin,
-} from 'lucide-react';
+} from '../Common/Icons';
 import { CanvasElement, ConnectorLineStyle, ConnectorRouting } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';

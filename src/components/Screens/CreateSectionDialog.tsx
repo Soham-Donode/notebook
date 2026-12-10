@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Check, FilePlus2 } from 'lucide-react';
+import { Check, FilePlus2 } from '../Common/Icons';
 import type { A4Orientation, A4PageStyle, SectionKind } from '../../types';
 import { A4_PAGE_STYLE_OPTIONS } from '../../utils/a4Pages';
 import { A4PaperStyleThumbnail } from '../Canvas/A4PagePattern';

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FC } from 'react';
-import { Check, FileText, Loader2, X } from 'lucide-react';
+import { Check, FileText, Loader2, X } from '../Common/Icons';
 import {
   PdfExportCancelled,
   exportSectionToPdf,

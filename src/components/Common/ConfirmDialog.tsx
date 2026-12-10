@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Trash2 } from 'lucide-react';
+import { Trash2 } from './Icons';
 
 interface ConfirmDialogProps {
   isOpen: boolean;

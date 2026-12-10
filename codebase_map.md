@@ -226,7 +226,7 @@
 ### Layout (`src/components/Layout/`)
 | File | Components / Exports & Behavior |
 | :--- | :--- |
-| `Sidebar.tsx` | `Sidebar` — floating workspace sidebar: Back to Library, notebook switcher dropdown (with inline rename/delete/new), Search palette button, section folders (`sectionGroups`), drag-and-drop section reordering/grouping, inline section rename, section options dialog, Favorites & Pinned notes section, compact-width scrim & escape handling. |
+| `Sidebar.tsx` | `Sidebar` — floating workspace sidebar: Back to Library, custom `LiquidGlassSelect` notebook switcher dropdown (with inline rename/delete/new), Search palette button, section folders (`sectionGroups`), drag-and-drop section reordering/grouping, inline section rename, section options dialog, Favorites & Pinned notes section, compact-width scrim & escape handling. |
 | `SidebarResizeHandle.tsx` | `SidebarResizeHandle` — pointer & keyboard (`ArrowLeft`/`ArrowRight`/`Home`/`End`) resize handle updating `--workspace-sidebar-width` and `useSettingsStore.sidebarWidth`. |
 | `FloatingToolbar.tsx` | `FloatingToolbar` — top-left collapsed-sidebar pill (open sidebar, back, section title), top-right actions pill (zoom %, `Aa` format popover for font/size/bold/color, PDF export button, overflow menu for Page Settings/Theme/Export/Reset/Clear), right-edge vertical tool rail (`Hand`, `Select`, `New note`, `Arrow`, `Rect`, `Import`), and empty-board hint. |
 
@@ -251,6 +251,8 @@
 | `ResourceSidebar/ResourceSidebar.tsx` | `ResourceSidebar` — resizable floating right panel (up to 48% viewport width, double-click toggle) with bottom pill composer (auto-detecting links vs YouTube/`<iframe>` embeds, optional title), pinned/saved groups, collapsible sandboxed HTTPS `<iframe>` players with 16:9 / tall height toggle. |
 | `CommandPalette/CommandPalette.tsx` | `CommandPalette` — `⌘K` fuzzy workspace switcher (`buildWorkspaceIndex` + `searchAndRankItems`) and `>` command mode (`Open settings`, `Return to library`, `Toggle sidebar`, `Reset canvas view`, Group/Ungroup, Snap to grid toggle, 6 Align + 2 Distribute commands, and Connector routing/style/detach commands). |
 | `Common/ConfirmDialog.tsx` | `ConfirmDialog` — accessible `<dialog>` confirmation prompt with async pending/error states. |
+| `Common/Icons.tsx` | Centralized app icon registry wrapping `@hugeicons/react` and free `@hugeicons/core-free-icons` icons with consistent sizing and `1.75` stroke weight. |
+| `Common/LiquidGlassSelect.tsx` | `LiquidGlassSelect` — custom dependency-free Apple-style liquid glass select component featuring concentric rounded optics, Fresnel rim gradients, sliding glass highlight pill, full keyboard navigation, and inline slot accessories. |
 | `Common/PreferencesDialog.tsx` | `PreferencesDialog`, `preferenceControl` — shared modal `<dialog>` shell used by Settings, Section options, Folder editors, and Page settings. |
 | `ui/hover-border-gradient.tsx` | `HoverBorderGradient` — animated rotating border gradient button used on `StartScreen`. |
 

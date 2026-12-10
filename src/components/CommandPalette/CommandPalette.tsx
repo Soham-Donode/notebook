@@ -6,7 +6,7 @@ import {
   type FC,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, FileText } from 'lucide-react';
+import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, FileText } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';

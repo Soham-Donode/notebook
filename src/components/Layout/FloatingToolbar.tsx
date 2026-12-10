@@ -26,7 +26,7 @@ import {
   ArrowLeft,
   PanelLeft,
   SquarePen,
-} from 'lucide-react';
+} from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';

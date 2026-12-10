@@ -1,5 +1,5 @@
 import { type FC, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Crop, GraduationCap, Minus, Settings2 } from 'lucide-react';
+import { Crop, GraduationCap, Minus, Settings2 } from '../Common/Icons';
 import { useAiStore } from '../../store/aiStore';
 import { useUiStore } from '../../store/useUiStore';
 import { AiSettings } from './AiSettings';

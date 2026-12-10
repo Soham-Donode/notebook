@@ -1,5 +1,5 @@
 import { type FC, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, Check, ChevronDown, Loader2, Square } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Loader2, Square } from '../Common/Icons';
 import type { AiThread, AiTone } from '../../types';
 import { useAiStore } from '../../store/aiStore';
 import { listGeminiModels } from '../../utils/aiClient';

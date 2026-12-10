@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { Trash2 } from 'lucide-react';
+import { Trash2 } from '../Common/Icons';
 import type { AiThread, AiMessage } from '../../types';
 import { getPageImageUrl } from '../../store/imageStore';
 import { useAiStore } from '../../store/aiStore';

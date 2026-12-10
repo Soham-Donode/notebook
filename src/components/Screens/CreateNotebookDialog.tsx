@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { BookOpen } from 'lucide-react';
+import { BookOpen } from '../Common/Icons';
 
 interface CreateNotebookDialogProps {
   isOpen: boolean;
