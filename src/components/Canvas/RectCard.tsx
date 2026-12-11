@@ -6,7 +6,6 @@ import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { resolveShapeColor, withAlpha } from '../../utils/color';
 import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
-import { ElementQuickActions } from './ElementQuickActions';
 import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
   type DragSnapSession,
@@ -14,6 +13,13 @@ import {
   computeResizeSnap,
   createDragSnapSession,
 } from '../../utils/canvasAlignment';
+import {
+  getPaneSectionImperative,
+  getPaneViewportImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+} from '../Workspace/PaneContext';
 import {
   applyLiveDragTransforms,
   clearLiveDragTransforms,
@@ -50,18 +56,17 @@ const HANDLES: Array<{ handle: ResizeHandle; className: string; cursor: string }
 ];
 
 const RectCardInner: FC<RectCardProps> = ({ element }) => {
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
+  const { paneId, tabId, notebookId, sectionId } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
+  const selectedId = usePaneUiSelector((state) => state.selectedId);
+  const selectedIds = usePaneUiSelector((state) => state.selectedIds);
+  const activeGroupId = usePaneUiSelector((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const activeTool = useUiStore((state) => state.activeTool);
 
   const theme = useThemeStore((state) => state.theme);
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
+  const activeSection = usePaneSection();
   const isDark = isDarkCanvasSurfaceForElement(element, activeSection, theme === 'dark');
 
   const updateElement = useNotesStore((state) => state.updateElement);
@@ -72,7 +77,6 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
   const isMultiSelected = selectedIds.length > 1;
-  const isDirectlySelected = isSelected && !isMultiSelected;
   const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
   const isDraggingRef = useRef(false);
@@ -109,7 +113,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const handlePointerDown = (e: React.PointerEvent) => {
     if (activeTool !== 'select') return;
     const target = e.target as HTMLElement;
-    if (target.closest('button') || target.closest('[data-control-bar]') || target.closest('[data-resize-handle]')) {
+    if (target.closest('button') || target.closest('[data-resize-handle]')) {
       e.stopPropagation();
       return;
     }
@@ -117,7 +121,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     e.stopPropagation();
 
     if (e.shiftKey) {
-      toggleElementSelectionAtScope(element);
+      toggleElementSelectionAtScope(element, paneTarget);
       return;
     }
 
@@ -126,20 +130,17 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     let draggedIds: string[];
     if (e.metaKey || e.ctrlKey) {
       const gids = getElementGroupIds(element);
-      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-      setSelectedId(element.id);
+      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+      setSelectedId(element.id, paneId);
       draggedIds = [element.id];
     } else {
-      draggedIds = prepareDragSelectionForElement(element);
+      draggedIds = prepareDragSelectionForElement(element, paneTarget);
     }
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isDraggingRef.current = true;
 
-    const state = useNotesStore.getState();
-    const section = state.notebooks
-      .find((nb) => nb.id === state.activeNotebookId)
-      ?.sections.find((sec) => sec.id === state.activeSectionId);
+    const section = getPaneSectionImperative(notebookId, sectionId);
 
     const offsets = draggedIds
       .map((id) => section?.elements.find((el) => el.id === id))
@@ -158,11 +159,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!isDraggingRef.current || !dragStartRef.current) return;
 
-    const state = useNotesStore.getState();
-    const zoom =
-      state.notebooks
-        .find((nb) => nb.id === state.activeNotebookId)
-        ?.sections.find((sec) => sec.id === state.activeSectionId)?.viewport.zoom ?? 1;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
     const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -173,16 +170,20 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     });
     const dx = snap ? snap.dx : rawDx;
     const dy = snap ? snap.dy : rawDy;
-    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
+    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : [], paneId);
 
     const offsets = dragStartRef.current.offsets;
-    applyLiveDragTransforms(offsets, state.notebooks
-      .find((nb) => nb.id === state.activeNotebookId)
-      ?.sections.find((sec) => sec.id === state.activeSectionId)?.elements ?? [], dx, dy);
+    applyLiveDragTransforms(
+      offsets,
+      getPaneSectionImperative(notebookId, sectionId)?.elements ?? [],
+      dx,
+      dy,
+      paneId
+    );
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (!isDraggingRef.current || !dragStartRef.current) return;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -191,11 +192,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     }
     isDraggingRef.current = false;
 
-    const state = useNotesStore.getState();
-    const zoom =
-      state.notebooks
-        .find((nb) => nb.id === state.activeNotebookId)
-        ?.sections.find((sec) => sec.id === state.activeSectionId)?.viewport.zoom ?? 1;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
     const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -210,14 +207,14 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     const draggedIds = offsets.map((offset) => offset.id);
     dragStartRef.current = null;
 
-    clearLiveDragTransforms(offsets);
+    clearLiveDragTransforms(offsets, paneId);
 
     if (dx === 0 && dy === 0) return;
 
     if (draggedIds.length > 1) {
-      moveElements(draggedIds, dx, dy, true);
+      moveElements(draggedIds, dx, dy, true, paneTarget);
     } else {
-      moveElement(element.id, element.x + dx, element.y + dy, true);
+      moveElement(element.id, element.x + dx, element.y + dy, true, paneTarget);
     }
   };
 
@@ -227,10 +224,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     e.preventDefault();
     if (e.button !== 0) return;
 
-    const state = useNotesStore.getState();
-    const section = state.notebooks
-      .find((nb) => nb.id === state.activeNotebookId)
-      ?.sections.find((sec) => sec.id === state.activeSectionId);
+    const section = getPaneSectionImperative(notebookId, sectionId);
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isResizingRef.current = true;
@@ -253,11 +247,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
     if (!isResizingRef.current || !resizeStartRef.current || !resizeHandleRef.current) return;
     e.stopPropagation();
 
-    const state = useNotesStore.getState();
-    const zoom =
-      state.notebooks
-        .find((nb) => nb.id === state.activeNotebookId)
-        ?.sections.find((sec) => sec.id === state.activeSectionId)?.viewport.zoom ?? 1;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const start = resizeStartRef.current.geometry;
     const dx = (e.clientX - resizeStartRef.current.clientX) / zoom;
@@ -313,7 +303,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
         minHeight: MIN_SIZE,
       }
     );
-    useUiStore.getState().setAlignmentGuides(snapped.guides);
+    useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
 
     applyLiveGeometry({
       x: Math.round(snapped.box.x),
@@ -324,7 +314,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (!isResizingRef.current) return;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -347,7 +337,8 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
         width: geometry.width,
         height: geometry.height,
       },
-      true
+      true,
+      paneTarget
     );
   };
 
@@ -363,7 +354,7 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       onDoubleClick={(e) => {
         if (activeTool !== 'select' || !isGroupedAtScope) return;
         e.stopPropagation();
-        enterGroupFromElement(element);
+        enterGroupFromElement(element, paneTarget);
       }}
       className={`group absolute top-0 left-0 select-none ${
         isSelected ? 'ring-1 ring-[var(--ui-accent)]' : 'hover:ring-1 hover:ring-gray-400/40'
@@ -379,19 +370,6 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
         cursor: activeTool === 'select' ? 'move' : 'crosshair',
       }}
     >
-      {/* Floating action bar above the shape */}
-      {isSelected && (
-        <div
-          data-control-bar="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute -top-9 left-1/2 -translate-x-1/2 flex items-center gap-1 px-1.5 py-1 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/10 dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.12)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] no-drag ${
-            isDirectlySelected ? 'opacity-100' : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          <ElementQuickActions element={element} />
-        </div>
-      )}
-
       {/* Resize handles — corners and edges, all live-scaling */}
       {isSelected && !isMultiSelected && (
         <>

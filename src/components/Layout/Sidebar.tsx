@@ -21,7 +21,6 @@ import {
   FolderPlus,
   ChevronRight,
   Star,
-  Pin,
 } from '../Common/Icons';
 import { LiquidGlassSelect } from '../Common/LiquidGlassSelect';
 import { useNotesStore } from '../../store/useNotesStore';
@@ -93,7 +92,6 @@ export const Sidebar: FC<SidebarProps> = ({
   const notebooks = useNotesStore((state) => state.notebooks);
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
-  const expandedGroups = useNotesStore((state) => state.expandedGroups);
 
   const setActiveNotebook = useNotesStore((state) => state.setActiveNotebook);
   const deleteNotebook = useNotesStore((state) => state.deleteNotebook);
@@ -104,7 +102,6 @@ export const Sidebar: FC<SidebarProps> = ({
   const deleteSection = useNotesStore((state) => state.deleteSection);
   const setActiveSection = useNotesStore((state) => state.setActiveSection);
   const toggleSectionFavorite = useNotesStore((state) => state.toggleSectionFavorite);
-  const setExpandedGroup = useNotesStore((state) => state.setExpandedGroup);
 
   const activeNotebook = notebooks.find((nb) => nb.id === activeNotebookId);
 
@@ -234,12 +231,6 @@ export const Sidebar: FC<SidebarProps> = ({
   };
 
   const notebookSections = activeNotebook?.sections ?? [];
-  const jumpToNote = (notebookId: string, sectionId: string, elementId: string) => {
-    useUiStore.getState().setEditingId(null);
-    useNotesStore.getState().navigateToSection(notebookId, sectionId);
-    useUiStore.getState().setSelectedId(elementId);
-    window.setTimeout(() => useNotesStore.getState().resetViewport(), 0);
-  };
   const draggedSection = sectionDrag
     ? notebookSections.find((sec) => sec.id === sectionDrag.sectionId) ?? null
     : null;
@@ -599,59 +590,6 @@ export const Sidebar: FC<SidebarProps> = ({
                 {ungrouped.map(renderSection)}
               </div>
             </div>
-            {(() => {
-              const favoritesOpen = expandedGroups.favorites ?? true;
-              const pinned = notebooks.flatMap((notebook) => notebook.sections.flatMap((section) =>
-                section.elements.filter((element) => element.type === 'text' && element.pinned)
-                  .map((element) => ({ notebook, section, element }))
-              ));
-              const favoriteSections = notebooks.flatMap((notebook) => notebook.sections
-                .filter((section) => section.favorite).map((section) => ({ notebook, section })));
-              const favoriteNotes = notebooks.flatMap((notebook) => notebook.sections.flatMap((section) =>
-                section.elements.filter((element) => element.type === 'text' && element.favorite)
-                  .map((element) => ({ notebook, section, element }))
-              ));
-              return (
-                  <section className="mt-4 border-t border-[var(--ui-line)] pt-2">
-                    <button type="button" aria-expanded={favoritesOpen}
-                      onClick={() => setExpandedGroup('favorites', !favoritesOpen)}
-                      className="sidebar-disclosure app-control w-full">
-                      <ChevronRight size={11} className={favoritesOpen ? 'rotate-90' : ''} />
-                      <Star size={12} /> Favorites
-                    </button>
-                    {favoritesOpen && <div className="space-y-0.5">
-                      {notebooks.filter((notebook) => notebook.favorite).map((notebook) => (
-                        <button key={`nb-${notebook.id}`} type="button" onClick={() => setActiveNotebook(notebook.id)}
-                          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
-                          <Notebook size={12} /><span className="truncate">{notebook.name}</span>
-                        </button>
-                      ))}
-                      {favoriteSections.map(({ notebook, section }) => (
-                        <button key={`sec-${section.id}`} type="button" onClick={() => {
-                          useNotesStore.getState().navigateToSection(notebook.id, section.id);
-                        }} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
-                          <Layers size={12} /><span className="truncate">{section.name}</span>
-                        </button>
-                      ))}
-                      {favoriteNotes.map(({ notebook, section, element }) => (
-                        <button key={`note-${element.id}`} type="button" onClick={() => jumpToNote(notebook.id, section.id, element.id)}
-                          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
-                          <Star size={12} /><span className="truncate">{notebook.name} · {section.name}</span>
-                        </button>
-                      ))}
-                      {pinned.length > 0 && <div className="pt-1">
-                        <div className="px-2 py-1 text-[10px] font-medium text-gray-400">Pinned notes</div>
-                        {pinned.map(({ notebook, section, element }) => (
-                          <button key={`pin-${element.id}`} type="button" onClick={() => jumpToNote(notebook.id, section.id, element.id)}
-                            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs text-gray-600 hover:bg-black/[0.04] dark:text-gray-300 dark:hover:bg-white/[0.06]">
-                            <Pin size={12} /><span className="truncate">{notebook.name} · {section.name}</span>
-                          </button>
-                        ))}
-                      </div>}
-                    </div>}
-                  </section>
-              );
-            })()}
           </div>
         </motion.div>
         <SidebarResizeHandle />
@@ -673,6 +611,28 @@ export const Sidebar: FC<SidebarProps> = ({
               <ChevronsUpDown size={13} aria-hidden="true" />
             </span>
           </label>
+          <div className="section-option-group">
+            <button type="button" className="section-option-row app-control" onClick={() => {
+              useNotesStore.getState().openSectionInSplit(activeNotebookId, optionsSection.id, 'right');
+              setSectionOptions(null);
+            }}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <line x1="8.5" y1="2.5" x2="8.5" y2="13.5" />
+              </svg>
+              Open to the Right
+            </button>
+            <button type="button" className="section-option-row app-control" onClick={() => {
+              useNotesStore.getState().openSectionInSplit(activeNotebookId, optionsSection.id, 'bottom');
+              setSectionOptions(null);
+            }}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <line x1="2" y1="8.5" x2="14" y2="8.5" />
+              </svg>
+              Open Below
+            </button>
+          </div>
           <div className="section-option-group">
             <button type="button" className="section-option-row app-control" onClick={() => {
               setSectionOptions(null);

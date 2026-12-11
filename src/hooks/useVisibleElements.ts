@@ -1,7 +1,11 @@
-import { useMemo, useRef, useCallback } from 'react';
-import { useNotesStore } from '../store/useNotesStore';
+import { useMemo, useRef, useCallback, useEffect, useState } from 'react';
 import { CanvasElement, Viewport } from '../types';
 import { computeConnectorGeometry } from '../utils/connectorGeometry';
+import {
+  usePaneContext,
+  usePaneSection,
+  usePaneViewport,
+} from '../components/Workspace/PaneContext';
 
 /**
  * Viewport culling margin in canvas-space pixels.
@@ -64,50 +68,72 @@ function filterVisibleElements(
 }
 
 /**
- * Hook that returns only the elements visible in the current viewport.
- * 
- * Designed to avoid re-filtering on every viewport change during smooth pan/zoom.
- * It re-computes the visible set when:
- * - The elements array changes (new element added, deleted, etc.)
- * - The viewport changes significantly (panned more than half the cull margin)
+ * Hook that returns only the elements visible in the current pane's viewport.
  */
 export function useVisibleElements(): CanvasElement[] {
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
+  const { paneId, containerRef } = usePaneContext();
+  const activeSection = usePaneSection();
+  const viewport = usePaneViewport();
 
   const elements = activeSection?.elements ?? [];
-  const viewport = activeSection?.viewport ?? { x: 0, y: 0, zoom: 1 };
+
+  const [containerVersion, setContainerVersion] = useState(0);
+
+  useEffect(() => {
+    const el =
+      containerRef.current ??
+      document.querySelector<HTMLElement>(
+        `[data-pane-id="${CSS.escape(paneId)}"] [data-canvas-container="true"]`
+      );
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    setContainerVersion((version) => version + 1);
+    const ro = new ResizeObserver(() => {
+      if (
+        Math.abs(el.clientWidth - lastW) > 120 ||
+        Math.abs(el.clientHeight - lastH) > 120
+      ) {
+        lastW = el.clientWidth;
+        lastH = el.clientHeight;
+        setContainerVersion((v) => v + 1);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [paneId, containerRef]);
 
   // Track the last viewport that triggered a re-filter
   const lastFilterViewport = useRef<Viewport>(viewport);
   const lastFilteredRef = useRef<CanvasElement[]>(elements);
-  const lastElementsRef = useRef<CanvasElement[]>(elements);
+  const lastElementsRef = useRef<CanvasElement[] | null>(null);
+  const lastContainerVersionRef = useRef(0);
 
-  // Get container size (cached, updated on significant viewport change)
+  // Get container size (cached, updated on significant viewport/pane-size change)
   const getContainerSize = useCallback(() => {
-    const container = document.getElementById('infinite-canvas-container');
+    const container =
+      containerRef.current ??
+      document.querySelector<HTMLElement>(
+        `[data-pane-id="${CSS.escape(paneId)}"] [data-canvas-container="true"]`
+      );
     if (container) {
       const rect = container.getBoundingClientRect();
       return { width: rect.width, height: rect.height };
     }
     return { width: window.innerWidth - 280, height: window.innerHeight };
-  }, []);
+  }, [paneId, containerRef]);
 
   const visible = useMemo(() => {
     const lastVp = lastFilterViewport.current;
     const elementsChanged = elements !== lastElementsRef.current;
+    const sizeChanged = containerVersion !== lastContainerVersionRef.current;
 
-    // Check if viewport has moved enough to warrant re-filtering
-    // We use half the cull margin as the threshold — this means elements
-    // are guaranteed to be pre-loaded before they become visible
     const panDeltaX = Math.abs(viewport.x - lastVp.x) / viewport.zoom;
     const panDeltaY = Math.abs(viewport.y - lastVp.y) / viewport.zoom;
     const zoomChanged = Math.abs(viewport.zoom - lastVp.zoom) > 0.05;
     const panSignificant = panDeltaX > CULL_MARGIN / 2 || panDeltaY > CULL_MARGIN / 2;
 
-    if (!elementsChanged && !panSignificant && !zoomChanged) {
+    if (!elementsChanged && !panSignificant && !zoomChanged && !sizeChanged) {
       return lastFilteredRef.current;
     }
 
@@ -116,10 +142,11 @@ export function useVisibleElements(): CanvasElement[] {
 
     lastFilterViewport.current = viewport;
     lastElementsRef.current = elements;
+    lastContainerVersionRef.current = containerVersion;
     lastFilteredRef.current = filtered;
 
     return filtered;
-  }, [elements, viewport, getContainerSize]);
+  }, [elements, viewport, containerVersion, getContainerSize]);
 
   return visible;
 }

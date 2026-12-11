@@ -26,11 +26,10 @@ import {
   ConnectorLineStyle,
   ConnectorRouting,
 } from '../../types';
-import { useNotesStore } from '../../store/useNotesStore';
+import { FLUSH_WORKSPACE_EDITS_EVENT, useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
-import { ElementQuickActions } from './ElementQuickActions';
 import {
   type CanvasBox,
   getElementGroupIds,
@@ -48,6 +47,13 @@ import {
 } from '../../utils/connectorGeometry';
 import { resolveShapeColor } from '../../utils/color';
 import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
+import {
+  getPaneSectionImperative,
+  getPaneViewportImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+} from '../Workspace/PaneContext';
 import {
   applyLiveDragTransforms,
   clearLiveDragTransforms,
@@ -80,15 +86,17 @@ const CONNECTOR_COLORS = [
 ];
 
 const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
+  const { paneId, tabId, notebookId, sectionId, isActivePane } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
+  const selectedId = usePaneUiSelector((state) => state.selectedId);
+  const selectedIds = usePaneUiSelector((state) => state.selectedIds);
+  const activeGroupId = usePaneUiSelector((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const setShapeDefaults = useUiStore((state) => state.setShapeDefaults);
   const activeTool = useUiStore((state) => state.activeTool);
 
-  const liveDragOffset = useUiStore((state) => {
+  const liveDragOffset = usePaneUiSelector((state) => {
     const drag = state.liveDragOffset;
     if (!drag) return null;
     const startBoundId = element.startBinding?.elementId;
@@ -104,10 +112,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
   });
 
   const theme = useThemeStore((state) => state.theme);
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
+  const activeSection = usePaneSection();
   const isDark = isDarkCanvasSurfaceForElement(element, activeSection, theme === 'dark');
 
   const updateElement = useNotesStore((state) => state.updateElement);
@@ -121,7 +126,14 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
   const [openMenu, setOpenMenu] = useState<'routing' | 'style' | null>(null);
   const [isEditingLabel, setIsEditingLabel] = useState(false);
   const [labelDraft, setLabelDraft] = useState(element.label ?? '');
+  const labelDraftRef = useRef<string | null>(null);
   const labelInputRef = useRef<HTMLInputElement>(null);
+  const startLabelEditing = useCallback(() => {
+    const label = element.label ?? '';
+    labelDraftRef.current = label;
+    setLabelDraft(label);
+    setIsEditingLabel(true);
+  }, [element.label]);
 
   useEffect(() => {
     if (!isDirectlySelected) {
@@ -131,15 +143,14 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
   useEffect(() => {
     const onEditLabelEvent = (e: Event) => {
-      const detail = (e as CustomEvent<{ id?: string }>).detail;
-      if (detail?.id === element.id) {
-        setLabelDraft(element.label ?? '');
-        setIsEditingLabel(true);
+      const detail = (e as CustomEvent<{ id?: string; paneId?: string }>).detail;
+      if (detail?.id === element.id && (detail.paneId ? detail.paneId === paneId : isActivePane)) {
+        startLabelEditing();
       }
     };
     window.addEventListener('notebook-edit-arrow-label', onEditLabelEvent);
     return () => window.removeEventListener('notebook-edit-arrow-label', onEditLabelEvent);
-  }, [element.id, element.label]);
+  }, [element.id, paneId, isActivePane, startLabelEditing]);
 
   useEffect(() => {
     if (isEditingLabel) {
@@ -214,16 +225,16 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       if (handleType === 'body') {
         if (e.metaKey || e.ctrlKey) {
           const gids = getElementGroupIds(element);
-          setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-          setSelectedId(element.id);
+          setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+          setSelectedId(element.id, paneId);
         } else {
-          const resolved = prepareDragSelectionForElement(element);
+          const resolved = prepareDragSelectionForElement(element, paneTarget);
           if (resolved.length > 1) {
             draggedIds = resolved;
           }
         }
-      } else if (useUiStore.getState().selectedId !== element.id) {
-        setSelectedId(element.id);
+      } else if (useUiStore.getState().getPaneUi(paneId).selectedId !== element.id) {
+        setSelectedId(element.id, paneId);
       }
 
       if (e.button !== 0) return;
@@ -231,9 +242,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       isDraggingHandleRef.current = handleType;
       didDragRef.current = false;
 
-      const state = useNotesStore.getState();
-      const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-      const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+      const currentSec = getPaneSectionImperative(notebookId, sectionId);
 
       let startPositions:
         | Record<string, { type: CanvasElement['type']; x: number; y: number }>
@@ -271,7 +280,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
             : undefined,
       };
     },
-    [activeTool, isEditingLabel, element, geo.controlOffset, setSelectedId, setActiveGroupId]
+    [activeTool, isEditingLabel, element, geo.controlOffset, setSelectedId, setActiveGroupId, paneId, tabId, notebookId, sectionId]
   );
 
   const handleBodyClick = useCallback(
@@ -283,18 +292,18 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         return;
       }
       if (e.shiftKey) {
-        toggleElementSelectionAtScope(element);
+        toggleElementSelectionAtScope(element, paneTarget);
         return;
       }
       if (e.metaKey || e.ctrlKey) {
         const gids = getElementGroupIds(element);
-        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-        setSelectedId(element.id);
+        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+        setSelectedId(element.id, paneId);
         return;
       }
-      selectElementAtScope(element);
+      selectElementAtScope(element, paneTarget);
     },
-    [activeTool, element, setActiveGroupId, setSelectedId]
+    [activeTool, element, setActiveGroupId, setSelectedId, paneId, tabId, notebookId, sectionId]
   );
 
   const handleBodyDoubleClick = useCallback(
@@ -302,13 +311,12 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       if (activeTool !== 'select') return;
       e.stopPropagation();
       if (isGroupedAtScope) {
-        enterGroupFromElement(element);
+        enterGroupFromElement(element, paneTarget);
         return;
       }
-      setLabelDraft(element.label ?? '');
-      setIsEditingLabel(true);
+      startLabelEditing();
     },
-    [activeTool, element, isGroupedAtScope]
+    [startLabelEditing, activeTool, element, isGroupedAtScope, paneId, tabId, notebookId, sectionId]
   );
 
   const handlePointerMove = useCallback(
@@ -316,10 +324,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       if (!isDraggingHandleRef.current || !dragStartRef.current) return;
       e.stopPropagation();
 
-      const state = useNotesStore.getState();
-      const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-      const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-      const zoom = currentSec?.viewport.zoom ?? 1;
+      const currentSec = getPaneSectionImperative(notebookId, sectionId);
+      const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
       const dCanvasX = (e.clientX - dragStartRef.current.clientX) / zoom;
       const dCanvasY = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -332,6 +338,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
       const handle = isDraggingHandleRef.current;
       const snapToGrid = useSettingsStore.getState().snapToGrid;
+      const target = { paneId, tabId, notebookId, sectionId };
 
       if (handle === 'start' || handle === 'end') {
         const baseX =
@@ -351,8 +358,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         );
 
         if (targetMatch) {
-          useUiStore.getState().clearAlignmentGuides();
-          useUiStore.getState().setConnectorTargetPreview(targetMatch);
+          useUiStore.getState().clearAlignmentGuides(paneId);
+          useUiStore.getState().setConnectorTargetPreview(targetMatch, paneId);
           const patch: Partial<ArrowElement> =
             handle === 'start'
               ? {
@@ -365,20 +372,20 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
                   endY: targetMatch.point.y,
                   endBinding: targetMatch.binding,
                 };
-          updateElement(element.id, patch, false);
+          updateElement(element.id, patch, false, target);
         } else {
-          useUiStore.getState().clearConnectorTargetPreview();
+          useUiStore.getState().clearConnectorTargetPreview(paneId);
           const snapped = computePointSnap(
             rawPt,
             dragStartRef.current.neighbors ?? [],
             { zoom, disableSnap: e.altKey, snapToGrid }
           );
-          useUiStore.getState().setAlignmentGuides(snapped.guides);
+          useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
           const patch: Partial<ArrowElement> =
             handle === 'start'
               ? { startX: snapped.x, startY: snapped.y, startBinding: null }
               : { endX: snapped.x, endY: snapped.y, endBinding: null };
-          updateElement(element.id, patch, false);
+          updateElement(element.id, patch, false, target);
         }
       } else if (handle === 'control') {
         let nextOffset = dragStartRef.current.controlOffset;
@@ -388,7 +395,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         } else {
           nextOffset += dCanvasX * geo.normal.nx + dCanvasY * geo.normal.ny;
         }
-        updateElement(element.id, { controlOffset: nextOffset }, false);
+        updateElement(element.id, { controlOffset: nextOffset }, false, target);
       } else if (handle === 'body') {
         const snap = dragStartRef.current.snapSession?.resolve(dCanvasX, dCanvasY, {
           zoom,
@@ -397,7 +404,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         });
         const snappedDx = snap ? snap.dx : dCanvasX;
         const snappedDy = snap ? snap.dy : dCanvasY;
-        useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
+        useUiStore.getState().setAlignmentGuides(snap ? snap.guides : [], paneId);
 
         const draggedIds = dragStartRef.current.draggedIds;
         const startPositions = dragStartRef.current.startPositions;
@@ -410,16 +417,16 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
                 })
                 .filter((o): o is { id: string; type: CanvasElement['type']; x: number; y: number } => o !== null)
             : [{ id: element.id, type: 'arrow' as const, x: element.x, y: element.y }];
-        applyLiveDragTransforms(offsets, currentSec?.elements ?? [], snappedDx, snappedDy);
+        applyLiveDragTransforms(offsets, currentSec?.elements ?? [], snappedDx, snappedDy, paneId);
       }
     },
-    [element.id, element.x, element.y, geo.routing, geo.handleAxis, geo.normal.nx, geo.normal.ny, updateElement]
+    [element.id, element.x, element.y, geo.routing, geo.handleAxis, geo.normal.nx, geo.normal.ny, updateElement, paneId, tabId, notebookId, sectionId]
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
-      useUiStore.getState().clearAlignmentGuides();
-      useUiStore.getState().clearConnectorTargetPreview();
+      useUiStore.getState().clearAlignmentGuides(paneId);
+      useUiStore.getState().clearConnectorTargetPreview(paneId);
       if (isDraggingHandleRef.current && dragStartRef.current) {
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
@@ -429,10 +436,8 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
         const draggedIds = dragStartRef.current.draggedIds;
         const initialElements = dragStartRef.current.initialElements;
 
-        const state = useNotesStore.getState();
-        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-        const zoom = currentSec?.viewport.zoom ?? 1;
+        const currentSec = getPaneSectionImperative(notebookId, sectionId);
+        const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
         const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
         const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -449,6 +454,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
 
         isDraggingHandleRef.current = null;
         dragStartRef.current = null;
+        const target = { paneId, tabId, notebookId, sectionId };
 
         if (handle === 'body') {
           const targetIds = draggedIds && draggedIds.length > 0 ? draggedIds : [element.id];
@@ -456,11 +462,12 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
             targetIds.map((id) => ({
               id,
               type: currentSec?.elements.find((item) => item.id === id)?.type ?? 'arrow',
-            }))
+            })),
+            paneId
           );
 
           if (dCanvasX !== 0 || dCanvasY !== 0) {
-            moveElements(targetIds, dCanvasX, dCanvasY, true);
+            moveElements(targetIds, dCanvasX, dCanvasY, true, target);
           }
         } else if (didDragRef.current) {
           if (handle === 'start' || handle === 'end') {
@@ -472,15 +479,16 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
                   x: Math.min(latest.startX, latest.endX),
                   y: Math.min(latest.startY, latest.endY),
                 },
-                false
+                false,
+                target
               );
             }
           }
-          useNotesStore.getState().commitUndoSnapshot(initialElements);
+          useNotesStore.getState().commitUndoSnapshot(initialElements, target);
         }
       }
     },
-    [element.id, moveElements, updateElement]
+    [element.id, moveElements, updateElement, paneId, tabId, notebookId, sectionId]
   );
 
   const setRouting = (routing: ConnectorRouting) => {
@@ -492,48 +500,63 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
       nextPatch.controlOffset = 0;
     }
     setShapeDefaults({ routing });
-    updateElement(element.id, nextPatch, true);
+    updateElement(element.id, nextPatch, true, paneTarget);
     setOpenMenu(null);
   };
 
   const setLineStyle = (lineStyle: ConnectorLineStyle) => {
     setShapeDefaults({ lineStyle });
-    updateElement(element.id, { lineStyle }, true);
+    updateElement(element.id, { lineStyle }, true, paneTarget);
   };
 
   const setStrokeWidth = (strokeWidth: number) => {
     setShapeDefaults({ strokeWidth });
-    updateElement(element.id, { strokeWidth }, true);
+    updateElement(element.id, { strokeWidth }, true, paneTarget);
   };
 
   const setArrowHead = (arrowHeadPosition: ArrowHeadPosition) => {
     setShapeDefaults({ arrowHeadPosition });
-    updateElement(element.id, { arrowHeadPosition }, true);
+    updateElement(element.id, { arrowHeadPosition }, true, paneTarget);
   };
 
   const setColor = (col: string) => {
     setShapeDefaults({ color: col });
-    updateElement(element.id, { color: col || undefined }, true);
+    updateElement(element.id, { color: col || undefined }, true, paneTarget);
   };
 
   const flipCurve = (e: React.MouseEvent) => {
     e.stopPropagation();
-    updateElement(element.id, { controlOffset: -geo.controlOffset }, true);
+    updateElement(element.id, { controlOffset: -geo.controlOffset }, true, paneTarget);
   };
 
   const detachBindings = (e: React.MouseEvent) => {
     e.stopPropagation();
-    updateElement(element.id, { startBinding: null, endBinding: null }, true);
+    updateElement(element.id, { startBinding: null, endBinding: null }, true, paneTarget);
   };
 
-  const commitLabel = () => {
-    const trimmed = labelDraft.trim();
-    const prev = element.label ?? '';
-    setIsEditingLabel(false);
-    if (trimmed !== prev) {
-      updateElement(element.id, { label: trimmed || undefined }, true);
+  const saveLabelDraft = useCallback(() => {
+    if (labelDraftRef.current === null) return;
+    const label = labelDraftRef.current.trim();
+    labelDraftRef.current = null;
+    const current = getPaneSectionImperative(notebookId, sectionId)?.elements.find(({ id }) => id === element.id);
+    if (current?.type === 'arrow' && (current.label ?? '') !== label) {
+      updateElement(element.id, { label: label || undefined }, true, { paneId, tabId, notebookId, sectionId });
     }
-  };
+  }, [element.id, notebookId, paneId, sectionId, tabId, updateElement]);
+
+  const commitLabel = useCallback(() => {
+    saveLabelDraft();
+    setIsEditingLabel(false);
+  }, [saveLabelDraft]);
+
+  useEffect(() => {
+    if (!isEditingLabel) return;
+    window.addEventListener(FLUSH_WORKSPACE_EDITS_EVENT, commitLabel);
+    return () => {
+      window.removeEventListener(FLUSH_WORKSPACE_EDITS_EVENT, commitLabel);
+      saveLabelDraft();
+    };
+  }, [isEditingLabel, saveLabelDraft, commitLabel]);
 
   const RoutingIcon =
     geo.routing === 'straight'
@@ -638,8 +661,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
           onDoubleClick={(e) => {
             if (activeTool !== 'select') return;
             e.stopPropagation();
-            setLabelDraft(element.label ?? '');
-            setIsEditingLabel(true);
+            startLabelEditing();
           }}
           onPointerDown={(e) => {
             if (isEditingLabel) {
@@ -664,15 +686,21 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
               ref={labelInputRef}
               type="text"
               value={labelDraft}
-              onChange={(e) => setLabelDraft(e.target.value)}
+              maxLength={200}
+              onChange={(e) => {
+                labelDraftRef.current = e.target.value;
+                setLabelDraft(e.target.value);
+              }}
               onBlur={commitLabel}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   commitLabel();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  labelDraftRef.current = null;
                   setIsEditingLabel(false);
                 }
               }}
@@ -974,8 +1002,7 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
                 onClick={(e) => {
                   e.stopPropagation();
                   setOpenMenu(null);
-                  setLabelDraft(element.label ?? '');
-                  setIsEditingLabel(true);
+                  startLabelEditing();
                 }}
                 title={element.label ? 'Edit label' : 'Add label'}
                 className={`p-1.5 rounded-lg transition cursor-pointer ${
@@ -1025,8 +1052,6 @@ const ArrowCardInner: FC<ArrowCardProps> = ({ element }) => {
                   <Unlink2 size={13} />
                 </button>
               )}
-
-              <ElementQuickActions element={element} />
             </div>
           )}
         </div>

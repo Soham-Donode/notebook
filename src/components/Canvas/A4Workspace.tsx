@@ -21,7 +21,7 @@ import {
   RectElement,
   Viewport,
 } from '../../types';
-import { useNotesStore } from '../../store/useNotesStore';
+import { FLUSH_WORKSPACE_EDITS_EVENT, useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import {
@@ -57,6 +57,13 @@ import { isDarkColor, resolveShapeColor, withAlpha } from '../../utils/color';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { A4PagePattern } from './A4PagePattern';
 import { A4PageThumbnailRail } from './A4PageThumbnailRail';
+import {
+  usePaneContext,
+  usePaneSection,
+  usePaneTab,
+  usePaneUiSelector,
+  usePaneViewport,
+} from '../Workspace/PaneContext';
 
 interface A4WorkspaceProps {
   children?: ReactNode;
@@ -73,17 +80,36 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   onDoubleClickCanvas,
   onPageSettingsClick,
 }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const {
+    paneId,
+    tabId,
+    notebookId,
+    sectionId,
+    isActivePane,
+    containerRef: paneContainerRef,
+  } = usePaneContext();
+  const paneTarget = useMemo(
+    () => ({ paneId, tabId, notebookId, sectionId }),
+    [paneId, tabId, notebookId, sectionId]
+  );
 
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const setContainerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      containerRef.current = node;
+      paneContainerRef.current = node;
+    },
+    [paneContainerRef]
+  );
+
+  const activeSection = usePaneSection();
+  const paneTab = usePaneTab();
+  const viewport = usePaneViewport();
 
   const addElement = useNotesStore((state) => state.addElement);
-  const setViewport = useNotesStore((state) => state.setViewport);
-  const setSectionScrollState = useNotesStore((state) => state.setSectionScrollState);
-  const setSectionFitMode = useNotesStore((state) => state.setSectionFitMode);
+  const setPaneTabViewport = useNotesStore((state) => state.setPaneTabViewport);
+  const setPaneTabScrollState = useNotesStore((state) => state.setPaneTabScrollState);
+  const setPaneTabFitMode = useNotesStore((state) => state.setPaneTabFitMode);
   const insertA4Page = useNotesStore((state) => state.insertA4Page);
   const duplicateA4Page = useNotesStore((state) => state.duplicateA4Page);
   const deleteA4Page = useNotesStore((state) => state.deleteA4Page);
@@ -92,9 +118,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   const redo = useNotesStore((state) => state.redo);
   const deleteElements = useNotesStore((state) => state.deleteElements);
 
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const editingId = useUiStore((state) => state.editingId);
+  const selectedId = usePaneUiSelector((ui) => ui.selectedId);
+  const selectedIds = usePaneUiSelector((ui) => ui.selectedIds);
+  const editingId = usePaneUiSelector((ui) => ui.editingId);
   const activeTool = useUiStore((state) => state.activeTool);
   const shapeDefaults = useUiStore((state) => state.shapeDefaults);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
@@ -107,7 +133,14 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   const theme = useThemeStore((state) => state.theme);
   const appIsDark = theme === 'dark';
 
-  const a4Config = useMemo(() => getResolvedA4Config(activeSection), [activeSection]);
+  const baseA4Config = useMemo(() => getResolvedA4Config(activeSection), [activeSection]);
+  const a4Config = useMemo(
+    () => ({
+      ...baseA4Config,
+      fitMode: paneTab?.fitMode ?? baseA4Config.fitMode,
+    }),
+    [baseA4Config, paneTab?.fitMode]
+  );
   const a4Pages = useMemo(() => getResolvedA4Pages(activeSection), [activeSection]);
   const pageRects = useMemo(
     () => computeA4PageRects(a4Pages, a4Config),
@@ -116,7 +149,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   const docBounds = useMemo(() => getA4DocumentBounds(pageRects), [pageRects]);
 
   const [containerSize, setContainerSize] = useState({ width: 960, height: 760 });
-  const zoom = activeSection?.viewport.zoom ?? 1;
+  const zoom = viewport.zoom;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
@@ -226,9 +259,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         y: worldY - (el?.scrollTop ?? 0),
         zoom: z,
       };
-      setViewport(nextVp);
+      setPaneTabViewport(paneId, tabId, nextVp);
     },
-    [containerSize.width, docBounds.maxPageWidth, worldY, setViewport]
+    [containerSize.width, docBounds.maxPageWidth, worldY, paneId, tabId, setPaneTabViewport]
   );
 
   // Apply fit-width / fit-page zoom on mount, container resize, or explicit fit triggers
@@ -250,15 +283,16 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     [pageRects, syncViewportToStore]
   );
 
-  // Restore scrollTop and fitMode when switching into an A4 section
-  const initializedSectionRef = useRef<string | null>(null);
+  // Restore scrollTop and fitMode when switching into an A4 tab/section
+  const initializedTabRef = useRef<string | null>(null);
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !activeSection) return;
-    const isNewSection = initializedSectionRef.current !== activeSection.id;
-    initializedSectionRef.current = activeSection.id;
+    const initKey = `${tabId}:${activeSection.id}`;
+    const isNewTabOrSection = initializedTabRef.current !== initKey;
+    initializedTabRef.current = initKey;
 
-    if (isNewSection) {
+    if (isNewTabOrSection) {
       if (a4Config.fitMode && a4Config.fitMode !== 'manual') {
         const refRect = pageRects[0];
         if (refRect) {
@@ -273,12 +307,12 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           syncViewportToStore(fitZ);
         }
       }
-      el.scrollTop = activeSection.scrollTop ?? 0;
+      el.scrollTop = paneTab?.scrollTop ?? activeSection.scrollTop ?? 0;
       const maxSL = Math.max(0, el.scrollWidth - el.clientWidth);
       el.scrollLeft = maxSL > 0 ? maxSL / 2 : 0;
       syncViewportToStore();
     }
-  }, [activeSection?.id]);
+  }, [tabId, activeSection?.id]);
 
   // Refit smoothly when container resizes while fitMode is active
   useEffect(() => {
@@ -289,23 +323,36 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     }
   }, [containerSize.width, containerSize.height]);
 
-  // Listen for FloatingToolbar fit-mode requests
+  // Listen for FloatingToolbar fit-mode requests (scoped to active or target pane)
   useEffect(() => {
     const onFit = (e: Event) => {
-      const mode = (e as CustomEvent<'fit-width' | 'fit-page'>).detail;
+      const detail = (
+        e as CustomEvent<'fit-width' | 'fit-page' | { mode: 'fit-width' | 'fit-page'; paneId?: string }>
+      ).detail;
+      const mode = typeof detail === 'string' ? detail : detail?.mode;
+      const targetPaneId = typeof detail === 'object' && detail !== null ? detail.paneId : undefined;
+      if (targetPaneId ? targetPaneId !== paneId : !isActivePane) return;
       if (!activeSection || (mode !== 'fit-width' && mode !== 'fit-page')) return;
-      setSectionFitMode(activeSection.id, mode);
+      setPaneTabFitMode(paneId, tabId, mode);
       applyFitMode(mode);
     };
     window.addEventListener('notebook-a4-fit', onFit);
     return () => window.removeEventListener('notebook-a4-fit', onFit);
-  }, [activeSection, applyFitMode, setSectionFitMode]);
+  }, [activeSection, applyFitMode, isActivePane, paneId, tabId, setPaneTabFitMode]);
 
   // Scroll tracking: keep activePageIndex and persisted scrollTop updated without per-frame React churn
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !activeSection) return;
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+    let pageId: string | undefined;
+    const commitScroll = () => {
+      if (scrollTimer === undefined) return;
+      clearTimeout(scrollTimer);
+      scrollTimer = undefined;
+      syncViewportToStore();
+      setPaneTabScrollState(paneId, tabId, el.scrollTop, pageId);
+    };
 
     const handleScroll = () => {
       const midCanvasY = (el.scrollTop + el.clientHeight / 2 - worldY) / zoomRef.current;
@@ -323,20 +370,19 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         setActivePageIndex(bestIdx);
       }
 
-      clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(() => {
-        syncViewportToStore();
-        const pageId = pageRects[bestIdx]?.page.id;
-        setSectionScrollState(activeSection.id, el.scrollTop, pageId);
-      }, 140);
+      pageId = pageRects[bestIdx]?.page.id;
+      // Keep card culling current during continuous scrolling.
+      scrollTimer ??= setTimeout(commitScroll, 32);
     };
 
     el.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener(FLUSH_WORKSPACE_EDITS_EVENT, commitScroll);
     return () => {
-      clearTimeout(scrollTimer);
       el.removeEventListener('scroll', handleScroll);
+      window.removeEventListener(FLUSH_WORKSPACE_EDITS_EVENT, commitScroll);
+      commitScroll();
     };
-  }, [activeSection?.id, pageRects, worldY, setSectionScrollState, syncViewportToStore]);
+  }, [activeSection?.id, pageRects, worldY, paneId, tabId, setPaneTabScrollState, syncViewportToStore]);
 
   // Pinch / Ctrl+Wheel zoom inside A4 workspace
   useEffect(() => {
@@ -358,7 +404,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       const contentY = (el.scrollTop + pointerY - worldY) / oldZoom;
 
       if (a4Config.fitMode !== 'manual') {
-        setSectionFitMode(activeSection.id, 'manual');
+        setPaneTabFitMode(paneId, tabId, 'manual');
       }
       zoomRef.current = nextZoom;
       syncViewportToStore(nextZoom);
@@ -381,7 +427,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     activeSection,
     a4Config.fitMode,
     docBounds.maxPageWidth,
-    setSectionFitMode,
+    paneId,
+    tabId,
+    setPaneTabFitMode,
     syncViewportToStore,
     worldX,
     worldY,
@@ -404,16 +452,23 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     if (activeTool !== 'arrow') {
       arrowDraftRef.current = null;
       setArrowDraft(null);
-      useUiStore.getState().clearConnectorTargetPreview();
+      useUiStore.getState().clearConnectorTargetPreview(paneId);
     }
     if (activeTool !== 'rect') {
       rectDraftRef.current = null;
       setRectDraft(null);
     }
-  }, [activeTool]);
+  }, [activeTool, paneId]);
+
+  useEffect(() => {
+    if (!isActivePane) {
+      setIsSpacePressed(false);
+    }
+  }, [isActivePane]);
 
   // Listen for toolbar flip-arrow event
   useEffect(() => {
+    if (!isActivePane) return;
     const onFlip = () => {
       if (!arrowDraftRef.current) return;
       const flipped = !arrowDraftRef.current.isFlipped;
@@ -422,11 +477,19 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     };
     window.addEventListener('notebook-flip-arrow-draft', onFlip);
     return () => window.removeEventListener('notebook-flip-arrow-draft', onFlip);
-  }, []);
+  }, [isActivePane]);
 
-  // Keyboard shortcuts (shared Canvas ergonomics inside A4 Pages)
+  // Keyboard shortcuts (routed exclusively to the active pane)
   useEffect(() => {
+    if (!isActivePane) {
+      setIsSpacePressed(false);
+      return;
+    }
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+          useUiStore.getState().activePaneId !== paneId || document.querySelector('dialog[open]')) return;
+      if (e.repeat && !e.metaKey && !e.ctrlKey && /^[a-z]$/i.test(e.key)) return;
       const target = e.target as HTMLElement | null;
       const activeEl = document.activeElement as HTMLElement | null;
       const isInput =
@@ -437,7 +500,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         activeEl?.tagName === 'INPUT' ||
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.isContentEditable ||
-        Boolean(activeEl?.closest('.ProseMirror'));
+        Boolean(activeEl?.closest('select, .ProseMirror'));
 
       if (e.code === 'Space' && !isInput && !e.repeat) {
         setIsSpacePressed(true);
@@ -479,58 +542,58 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       if ((e.metaKey || e.ctrlKey) && !isInput) {
         if (e.key === 'z' || e.key === 'Z') {
           e.preventDefault();
-          if (e.shiftKey) redo();
-          else undo();
+          if (e.shiftKey) redo(paneTarget);
+          else undo(paneTarget);
         } else if (e.key === '=' || e.key === '+') {
           e.preventDefault();
-          if (activeSection) setSectionFitMode(activeSection.id, 'manual');
-          useNotesStore.getState().zoomIn();
+          if (activeSection) setPaneTabFitMode(paneId, tabId, 'manual');
+          useNotesStore.getState().zoomIn(paneTarget);
         } else if (e.key === '-' || e.key === '_') {
           e.preventDefault();
-          if (activeSection) setSectionFitMode(activeSection.id, 'manual');
-          useNotesStore.getState().zoomOut();
+          if (activeSection) setPaneTabFitMode(paneId, tabId, 'manual');
+          useNotesStore.getState().zoomOut(paneTarget);
         } else if (e.key === '0') {
           e.preventDefault();
-          if (activeSection) setSectionFitMode(activeSection.id, 'fit-width');
+          if (activeSection) setPaneTabFitMode(paneId, tabId, 'fit-width');
           applyFitMode('fit-width');
         } else if ((e.key === 'g' || e.key === 'G') && !editingId) {
           e.preventDefault();
-          if (e.shiftKey) ungroupSelection();
-          else groupSelection();
+          if (e.shiftKey) ungroupSelection(undefined, paneTarget);
+          else groupSelection(undefined, paneTarget);
         } else if ((e.key === 'a' || e.key === 'A') && !editingId) {
           e.preventDefault();
           if (activeSection) {
-            setSelectedIds(activeSection.elements.map((el) => el.id));
+            setSelectedIds(activeSection.elements.map((el) => el.id), paneId);
           }
         } else if ((e.key === 'd' || e.key === 'D') && !editingId) {
           e.preventDefault();
           const sel = activeSection?.elements.filter(
             (el) => el.id === selectedId || selectedIds.includes(el.id)
           );
-          if (sel && sel.length > 0) duplicateElements(sel);
+          if (sel && sel.length > 0) duplicateElements(sel, paneTarget);
         }
       } else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !isInput && !editingId) {
-        const ui = useUiStore.getState();
+        const ui = useUiStore.getState().getPaneUi(paneId);
         const groupId = activeSection
           ? getSelectedGroupId(activeSection.elements, ui.selectedIds, ui.selectedId)
           : null;
         if (groupId && activeSection) {
           e.preventDefault();
-          setActiveGroupId(groupId);
+          setActiveGroupId(groupId, paneId);
           const members = getGroupMemberElements(activeSection.elements, groupId);
           if (members.length > 0) {
             const firstUnit = expandSelectionWithGroups(activeSection.elements, [members[0].id], groupId);
-            if (firstUnit.length === 1) setSelectedId(firstUnit[0]);
-            else setSelectedIds(firstUnit);
+            if (firstUnit.length === 1) setSelectedId(firstUnit[0], paneId);
+            else setSelectedIds(firstUnit, paneId);
           }
         }
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        const currentGroupId = useUiStore.getState().activeGroupId;
+        const currentGroupId = useUiStore.getState().getPaneUi(paneId).activeGroupId;
         if (arrowDraftRef.current) {
           arrowDraftRef.current = null;
           setArrowDraft(null);
-          useUiStore.getState().clearConnectorTargetPreview();
+          useUiStore.getState().clearConnectorTargetPreview(paneId);
         } else if (rectDraftRef.current) {
           rectDraftRef.current = null;
           setRectDraft(null);
@@ -539,21 +602,21 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           marqueeBoxRef.current = null;
           setMarqueeBox(null);
         } else if (editingId) {
-          setEditingId(null);
+          setEditingId(null, paneId);
         } else if (selectedId || selectedIds.length > 0) {
-          clearSelection();
+          clearSelection(paneId);
         } else if (currentGroupId && activeSection) {
           const parent = getParentGroupId(activeSection.elements, currentGroupId);
-          setActiveGroupId(parent);
+          setActiveGroupId(parent, paneId);
           const members = getGroupMemberElements(activeSection.elements, currentGroupId);
-          if (members.length > 0) setSelectedIds(members.map((m) => m.id));
+          if (members.length > 0) setSelectedIds(members.map((m) => m.id), paneId);
         }
       } else if ((e.key === 'Backspace' || e.key === 'Delete') && (selectedId || selectedIds.length > 0) && !editingId && !isInput) {
         e.preventDefault();
         const idsToDelete = Array.from(new Set([...(selectedId ? [selectedId] : []), ...selectedIds]));
         if (idsToDelete.length > 0) {
-          deleteElements(idsToDelete);
-          clearSelection();
+          deleteElements(idsToDelete, paneTarget);
+          clearSelection(paneId);
         }
       }
     };
@@ -562,13 +625,20 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       if (e.code === 'Space') setIsSpacePressed(false);
     };
 
+    const resetSpace = () => setIsSpacePressed(false);
+    window.addEventListener('blur', resetSpace);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     return () => {
+      window.removeEventListener('blur', resetSpace);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [
+    isActivePane,
+    paneId,
+    tabId,
+    paneTarget,
     activeTool,
     activeSection,
     editingId,
@@ -585,7 +655,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     setActiveGroupId,
     setActiveTool,
     setEditingId,
-    setSectionFitMode,
+    setPaneTabFitMode,
     setSelectedId,
     setSelectedIds,
   ]);
@@ -626,15 +696,15 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         zIndex: 500,
       };
 
-      useUiStore.getState().clearConnectorTargetPreview();
-      addElement(newArrow);
-      setSelectedId(newArrow.id);
+      useUiStore.getState().clearConnectorTargetPreview(paneId);
+      addElement(newArrow, paneTarget);
+      setSelectedId(newArrow.id, paneId);
       justCommittedArrowRef.current = true;
       arrowDraftRef.current = null;
       setArrowDraft(null);
       setActiveTool('select');
     },
-    [addElement, setSelectedId, setActiveTool]
+    [addElement, paneId, paneTarget, setSelectedId, setActiveTool]
   );
 
   const commitRect = useCallback(
@@ -657,14 +727,14 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         zIndex: 150,
       };
 
-      addElement(newRect);
-      setSelectedId(newRect.id);
+      addElement(newRect, paneTarget);
+      setSelectedId(newRect.id, paneId);
       justCommittedRectRef.current = true;
       rectDraftRef.current = null;
       setRectDraft(null);
       setActiveTool('select');
     },
-    [addElement, setSelectedId, setActiveTool]
+    [addElement, paneId, paneTarget, setSelectedId, setActiveTool]
   );
 
   const handlePointerDown = useCallback(
@@ -678,8 +748,8 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
 
       if (activeTool === 'rect' && e.button === 0) {
         e.preventDefault();
-        clearSelection();
-        setEditingId(null);
+        clearSelection(paneId);
+        setEditingId(null, paneId);
         const initialDraft = {
           startX: coords.x,
           startY: coords.y,
@@ -729,7 +799,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           } else {
             arrowDraftRef.current = null;
             setArrowDraft(null);
-            useUiStore.getState().clearConnectorTargetPreview();
+            useUiStore.getState().clearConnectorTargetPreview(paneId);
           }
         }
         return;
@@ -755,7 +825,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       if (activeTool === 'select' && e.button === 0) {
         isMarqueeDraggingRef.current = true;
         marqueeShiftRef.current = e.shiftKey;
-        const ui = useUiStore.getState();
+        const ui = useUiStore.getState().getPaneUi(paneId);
         marqueeBaseIdsRef.current = e.shiftKey
           ? Array.from(new Set([...(ui.selectedId ? [ui.selectedId] : []), ...ui.selectedIds]))
           : [];
@@ -769,12 +839,13 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         setMarqueeBox(initialBox);
         e.currentTarget.setPointerCapture(e.pointerId);
 
-        if (!e.shiftKey) clearSelection();
+        if (!e.shiftKey) clearSelection(paneId);
       }
     },
     [
       activeTool,
       activeSection,
+      paneId,
       clearSelection,
       commitArrow,
       getCurrentViewport,
@@ -805,7 +876,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           zoom: vp.zoom,
           disableSnap: e.altKey,
         });
-        useUiStore.getState().setConnectorTargetPreview(snapTarget);
+        useUiStore.getState().setConnectorTargetPreview(snapTarget, paneId);
         if (arrowDraftRef.current) {
           const point = snapTarget ? snapTarget.point : coords;
           const endBinding = snapTarget ? snapTarget.binding : null;
@@ -834,7 +905,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         const boxMaxY = Math.max(updatedBox.startY, updatedBox.currentY);
 
         if (activeSection) {
-          const currentGroupId = useUiStore.getState().activeGroupId;
+          const currentGroupId = useUiStore.getState().getPaneUi(paneId).activeGroupId;
           const hittingIds: string[] = [];
           for (const item of activeSection.elements) {
             const b = measureElementBounds(item);
@@ -854,9 +925,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
               if (base.includes(id)) next.delete(id);
               else next.add(id);
             }
-            setSelectedIds(Array.from(next));
+            setSelectedIds(Array.from(next), paneId);
           } else {
-            setSelectedIds(expandedHitIds);
+            setSelectedIds(expandedHitIds, paneId);
           }
         }
         return;
@@ -867,8 +938,24 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         el.scrollTop = panStartRef.current.scrollTop - (e.clientY - panStartRef.current.clientY);
       }
     },
-    [activeSection, activeTool, getCurrentViewport, isPanning, setSelectedIds]
+    [activeSection, activeTool, getCurrentViewport, isPanning, paneId, setSelectedIds]
   );
+
+  const cancelCanvasGesture = () => {
+    if (isMarqueeDraggingRef.current) {
+      setSelectedIds(marqueeBaseIdsRef.current, paneId);
+    }
+    isMarqueeDraggingRef.current = false;
+    marqueeBoxRef.current = null;
+    setMarqueeBox(null);
+    arrowDraftRef.current = null;
+    setArrowDraft(null);
+    rectDraftRef.current = null;
+    setRectDraft(null);
+    panStartRef.current = null;
+    setIsPanning(false);
+    useUiStore.getState().clearConnectorTargetPreview(paneId);
+  };
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
@@ -961,8 +1048,8 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     if (e.target !== containerRef.current && !(e.target as HTMLElement)?.closest('[data-a4-sheet]')) {
       return;
     }
-    clearSelection();
-    setEditingId(null);
+    clearSelection(paneId);
+    setEditingId(null, paneId);
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
@@ -1003,10 +1090,10 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       const element = elementId
         ? activeSection?.elements.find((item) => item.id === elementId) ?? null
         : null;
-      if (element) selectElementAtScope(element);
+      if (element) selectElementAtScope(element, paneTarget);
       setContextMenu({ x: e.clientX, y: e.clientY, element, canvasX: coords.x, canvasY: coords.y });
     },
-    [activeSection, getCurrentViewport]
+    [activeSection, getCurrentViewport, paneTarget]
   );
 
   // Detect any elements extending outside printable margins or paper bounds
@@ -1050,38 +1137,40 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   }, [arrowDraft, pageRects, shapeDefaults.color]);
 
   return (
-    <div
-      ref={containerRef}
-      id="infinite-canvas-container"
-      tabIndex={-1}
-      onClick={handleCanvasClick}
-      onDoubleClick={handleDoubleClick}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
-      onContextMenu={handleContextMenu}
-      className={`relative w-full h-full overflow-auto select-none outline-none ${cursorClass} bg-[#eaeae9] dark:bg-[#14161a]`}
-    >
-      {/* Scroll spacer maintaining exact document dimensions at current zoom */}
+    <div className="relative w-full h-full overflow-hidden">
       <div
-        className="relative"
-        style={{
-          width: worldWidth,
-          height: worldHeight,
-        }}
+        ref={setContainerRef}
+        data-canvas-container="true"
+        tabIndex={-1}
+        onClick={handleCanvasClick}
+        onDoubleClick={handleDoubleClick}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={cancelCanvasGesture}
+        onContextMenu={handleContextMenu}
+        className={`relative w-full h-full overflow-auto select-none outline-none ${cursorClass} bg-[#eaeae9] dark:bg-[#14161a]`}
       >
-        {/* World coordinate space (origin centered horizontally at worldX, starting worldY from top) */}
+        {/* Scroll spacer maintaining exact document dimensions at current zoom */}
         <div
-          id="canvas-world-layer"
+          className="relative"
           style={{
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            transformOrigin: '0 0',
-            transform: `translate(${worldX}px, ${worldY}px) scale(${zoom})`,
+            width: worldWidth,
+            height: worldHeight,
           }}
         >
+          {/* World coordinate space (origin centered horizontally at worldX, starting worldY from top) */}
+          <div
+            data-world-layer="true"
+            className="canvas-world-layer"
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              transformOrigin: '0 0',
+              transform: `translate(${worldX}px, ${worldY}px) scale(${zoom})`,
+            }}
+          >
           {/* A4 Paper Sheets Layer */}
           {pageRects.map((rect, idx) => {
             const pageIsDark = isDarkColor(rect.backgroundColor);
@@ -1139,7 +1228,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
                         title="Page settings"
                         onClick={() => {
                           if (activeSection) {
-                            setSectionScrollState(activeSection.id, containerRef.current?.scrollTop ?? 0, rect.page.id);
+                            setPaneTabScrollState(paneId, tabId, containerRef.current?.scrollTop ?? 0, rect.page.id);
                           }
                           setActivePageIndex(idx);
                           onPageSettingsClick();
@@ -1149,52 +1238,52 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
                         <Settings size={11} />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      title="Insert blank page below"
-                      onClick={() => activeSection && insertA4Page(activeSection.id, idx)}
-                      className="p-1 rounded text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
-                    >
-                      <Plus size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      title="Duplicate page"
-                      onClick={() => activeSection && duplicateA4Page(activeSection.id, idx)}
-                      className="p-1 rounded text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
-                    >
-                      <CopyPlus size={11} />
-                    </button>
-                    {idx > 0 && (
                       <button
                         type="button"
-                        title="Move page up"
-                        onClick={() => activeSection && reorderA4Page(activeSection.id, idx, idx - 1)}
+                        title="Insert blank page below"
+                        onClick={() => activeSection && insertA4Page(activeSection.id, idx, undefined, paneTarget)}
                         className="p-1 rounded text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
                       >
-                        <ArrowUp size={11} />
+                        <Plus size={11} />
                       </button>
-                    )}
-                    {idx < pageRects.length - 1 && (
                       <button
                         type="button"
-                        title="Move page down"
-                        onClick={() => activeSection && reorderA4Page(activeSection.id, idx, idx + 1)}
+                        title="Duplicate page"
+                        onClick={() => activeSection && duplicateA4Page(activeSection.id, idx, paneTarget)}
                         className="p-1 rounded text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
                       >
-                        <ArrowDown size={11} />
+                        <CopyPlus size={11} />
                       </button>
-                    )}
-                    {pageRects.length > 1 && (
-                      <button
-                        type="button"
-                        title="Delete page"
-                        onClick={() => activeSection && deleteA4Page(activeSection.id, idx)}
-                        className="p-1 rounded text-neutral-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    )}
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          title="Move page up"
+                          onClick={() => activeSection && reorderA4Page(activeSection.id, idx, idx - 1, paneTarget)}
+                          className="p-1 rounded text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
+                        >
+                          <ArrowUp size={11} />
+                        </button>
+                      )}
+                      {idx < pageRects.length - 1 && (
+                        <button
+                          type="button"
+                          title="Move page down"
+                          onClick={() => activeSection && reorderA4Page(activeSection.id, idx, idx + 1, paneTarget)}
+                          className="p-1 rounded text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
+                        >
+                          <ArrowDown size={11} />
+                        </button>
+                      )}
+                      {pageRects.length > 1 && (
+                        <button
+                          type="button"
+                          title="Delete page"
+                          onClick={() => activeSection && deleteA4Page(activeSection.id, idx, paneTarget)}
+                          className="p-1 rounded text-neutral-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
                   </div>
                 </div>
 
@@ -1359,17 +1448,18 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            onClick={() => {
-              if (!activeSection) return;
-              insertA4Page(activeSection.id, pageRects.length - 1);
-            }}
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeSection) return;
+                insertA4Page(activeSection.id, pageRects.length - 1, undefined, paneTarget);
+              }}
             className="app-material h-9 px-4 rounded-xl flex items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white shadow-sm cursor-pointer transition"
           >
             <Plus size={14} />
             <span>Add Page</span>
           </button>
+          </div>
         </div>
       </div>
 
@@ -1381,19 +1471,19 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         onSelectPage={scrollToPage}
         onAddPage={(afterIdx) => {
           if (!activeSection) return;
-          insertA4Page(activeSection.id, afterIdx);
+          insertA4Page(activeSection.id, afterIdx, undefined, paneTarget);
         }}
         onDuplicatePage={(idx) => {
           if (!activeSection) return;
-          duplicateA4Page(activeSection.id, idx);
+          duplicateA4Page(activeSection.id, idx, paneTarget);
         }}
         onDeletePage={(idx) => {
           if (!activeSection) return;
-          deleteA4Page(activeSection.id, idx);
+          deleteA4Page(activeSection.id, idx, paneTarget);
         }}
         onReorderPage={(fromIdx, toIdx) => {
           if (!activeSection) return;
-          reorderA4Page(activeSection.id, fromIdx, toIdx);
+          reorderA4Page(activeSection.id, fromIdx, toIdx, paneTarget);
         }}
       />
 

@@ -124,7 +124,7 @@ export function PageSettingsDialog({
                 type="checkbox"
                 checked={config.showPageNumbers}
                 onChange={(e) => applyConfig({ showPageNumbers: e.target.checked })}
-                className="h-4 w-4 rounded accent-neutral-900 dark:accent-white cursor-pointer"
+                className="h-4 w-4 rounded accent-[var(--ui-accent)] cursor-pointer"
               />
             </label>
           </div>

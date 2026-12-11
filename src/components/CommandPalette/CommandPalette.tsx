@@ -25,6 +25,7 @@ import {
   type SearchItem,
   type ScoredSearchItem,
 } from '../../utils/fuzzySearch';
+import { getAllLeaves, resolveActiveSelection } from '../../utils/editorLayout';
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -43,6 +44,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
 
   const notebooks = useNotesStore((state) => state.notebooks);
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
+  const editorLayout = useNotesStore((state) => state.editorLayout);
   const setActiveNotebook = useNotesStore((state) => state.setActiveNotebook);
   const navigateToSection = useNotesStore((state) => state.navigateToSection);
 
@@ -60,12 +62,22 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
       return searchAndRankItems(items, effectiveQuery).slice(0, 60);
     }
     const commands: Array<[string, () => void]> = [['Open settings', onSettingsClick]];
-    if (activeNotebookId) {
+    const activeSelection = resolveActiveSelection(editorLayout);
+    const leaves = getAllLeaves(editorLayout.root);
+    const activePaneId = activeSelection.activePaneId ?? undefined;
+    const activeTarget = {
+      paneId: activePaneId,
+      tabId: activeSelection.activeTab?.id,
+      notebookId: activeSelection.activeNotebookId ?? activeNotebookId ?? undefined,
+      sectionId: activeSelection.activeSectionId ?? undefined,
+    };
+
+    if (activeNotebookId || activeSelection.activeNotebookId) {
       commands.push(
         ['New section', () => window.dispatchEvent(new CustomEvent('notebook-open-new-section'))],
         ['Return to library', () => (onGoToLibrary ? onGoToLibrary() : setActiveNotebook(null))],
         ['Toggle sidebar', () => useUiStore.getState().toggleSidebar()],
-        ['Reset canvas view', () => useNotesStore.getState().resetViewport()],
+        ['Reset canvas view', () => useNotesStore.getState().resetViewport(activeTarget)],
         [
           useSettingsStore.getState().snapToGrid ? 'Disable snap to grid' : 'Enable snap to grid',
           () => {
@@ -74,35 +86,56 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
           },
         ],
       );
-      const nb = notebooks.find((n) => n.id === activeNotebookId);
-      const sec = nb?.sections.find((s) => s.id === useNotesStore.getState().activeSectionId);
-      const ui = useUiStore.getState();
+      if (activeSelection.activeNotebookId && activeSelection.activeSectionId) {
+        const targetNbId = activeSelection.activeNotebookId;
+        const targetSecId = activeSelection.activeSectionId;
+        commands.push(
+          ['Split editor right', () => useNotesStore.getState().openSectionInSplit(targetNbId, targetSecId, 'right')],
+          ['Split editor down', () => useNotesStore.getState().openSectionInSplit(targetNbId, targetSecId, 'bottom')],
+        );
+      }
+      if (leaves.length > 1 && activePaneId) {
+        commands.push(
+          ['Focus next editor pane', () => useNotesStore.getState().focusRelativePane(1)],
+          ['Focus previous editor pane', () => useNotesStore.getState().focusRelativePane(-1)],
+          [
+            editorLayout.maximizedPaneId === activePaneId
+              ? 'Restore editor pane'
+              : 'Maximize editor pane',
+            () => useNotesStore.getState().toggleMaximizePane(),
+          ],
+          ['Close active editor pane', () => useNotesStore.getState().closePane(activePaneId)],
+        );
+      }
+      const nb = notebooks.find((n) => n.id === activeSelection.activeNotebookId);
+      const sec = nb?.sections.find((s) => s.id === activeSelection.activeSectionId);
+      const ui = useUiStore.getState().getPaneUi(activePaneId);
       if (sec) {
-        const selectedIds = getSelectedElements().map((el) => el.id);
+        const selectedIds = getSelectedElements(undefined, activeTarget).map((el) => el.id);
         if (canGroupSelection(sec.elements, selectedIds, ui.activeGroupId)) {
-          commands.push(['Group selection', () => groupSelection()]);
+          commands.push(['Group selection', () => groupSelection(undefined, activeTarget)]);
         }
         if (canUngroupSelection(sec.elements, selectedIds, ui.activeGroupId)) {
-          commands.push(['Ungroup selection', () => ungroupSelection()]);
+          commands.push(['Ungroup selection', () => ungroupSelection(undefined, activeTarget)]);
         }
         const units = buildSelectionUnits(sec.elements, selectedIds, ui.activeGroupId);
         if (units.length >= 2 && units.some((u) => u.hasUnlocked)) {
           commands.push(
-            ['Align left', () => alignSelection('left')],
-            ['Align center horizontally', () => alignSelection('centerX')],
-            ['Align right', () => alignSelection('right')],
-            ['Align top', () => alignSelection('top')],
-            ['Align middle vertically', () => alignSelection('centerY')],
-            ['Align bottom', () => alignSelection('bottom')],
+            ['Align left', () => alignSelection('left', undefined, activeTarget)],
+            ['Align center horizontally', () => alignSelection('centerX', undefined, activeTarget)],
+            ['Align right', () => alignSelection('right', undefined, activeTarget)],
+            ['Align top', () => alignSelection('top', undefined, activeTarget)],
+            ['Align middle vertically', () => alignSelection('centerY', undefined, activeTarget)],
+            ['Align bottom', () => alignSelection('bottom', undefined, activeTarget)],
           );
         }
         if (units.length >= 3 && units.some((u) => u.hasUnlocked)) {
           commands.push(
-            ['Distribute horizontally', () => distributeSelection('horizontal')],
-            ['Distribute vertically', () => distributeSelection('vertical')],
+            ['Distribute horizontally', () => distributeSelection('horizontal', undefined, activeTarget)],
+            ['Distribute vertically', () => distributeSelection('vertical', undefined, activeTarget)],
           );
         }
-        const selectedArrows = getSelectedElements().filter(
+        const selectedArrows = getSelectedElements(undefined, activeTarget).filter(
           (el): el is Extract<typeof sec.elements[number], { type: 'arrow' }> => el.type === 'arrow'
         );
         if (selectedArrows.length > 0) {
@@ -110,7 +143,8 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
             useUiStore.getState().setShapeDefaults(patch);
             useNotesStore.getState().updateElementsBatch(
               selectedArrows.map((a) => ({ id: a.id, patch })),
-              true
+              true,
+              activeTarget
             );
           };
           commands.push(
@@ -134,7 +168,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
       id: `command-${title}`, type: 'command', title, run,
       notebookId: '', notebookName: '', isCurrentNotebook: false, isCurrentNotebookSection: false,
     })), effectiveQuery);
-  }, [activeNotebookId, allSearchItems, commandMode, effectiveQuery, onGoToLibrary, onSettingsClick, setActiveNotebook]);
+  }, [activeNotebookId, allSearchItems, commandMode, editorLayout, effectiveQuery, notebooks, onGoToLibrary, onSettingsClick, setActiveNotebook]);
 
   // Reset state on open
   useEffect(() => {
@@ -165,9 +199,9 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
     if (item.run) {
       item.run();
     } else if (item.sectionId) {
+      navigateToSection(item.notebookId, item.sectionId);
       useUiStore.getState().setEditingId(null);
       useUiStore.getState().setSelectedId(item.elementId ?? null);
-      navigateToSection(item.notebookId, item.sectionId);
       if (item.elementId) useNotesStore.getState().resetViewport();
     } else if (item.type === 'notebook') {
       setActiveNotebook(item.notebookId);

@@ -1,7 +1,14 @@
 import { useId, type ComponentPropsWithoutRef } from 'react';
 import { Check, ChevronDown } from '../Common/Icons';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
-import { useSettingsStore, shortcutKeys, formatShortcut, defaultShortcuts, type ShortcutAction } from '../../store/useSettingsStore';
+import {
+  useSettingsStore,
+  shortcutKeys,
+  formatShortcut,
+  defaultShortcuts,
+  LIGHT_ACCENT_PRESETS,
+  type ShortcutAction,
+} from '../../store/useSettingsStore';
 import { useThemeStore, type ThemePreference } from '../../store/useThemeStore';
 import { useUiStore } from '../../store/useUiStore';
 
@@ -30,10 +37,14 @@ function AppearanceSketch({ tone, split = false }: { tone: 'light' | 'dark'; spl
 function AppearancePicker() {
   const name = useId();
   const grainDescriptionId = useId();
+  const accentDescriptionId = useId();
   const preference = useThemeStore((state) => state.preference);
   const setTheme = useThemeStore((state) => state.setTheme);
   const showPaperGrain = useSettingsStore((state) => state.showPaperGrain);
   const setShowPaperGrain = useSettingsStore((state) => state.setShowPaperGrain);
+  const lightAccentColor = useSettingsStore((state) => state.lightAccentColor);
+  const setLightAccentColor = useSettingsStore((state) => state.setLightAccentColor);
+  const isPresetAccent = LIGHT_ACCENT_PRESETS.some((p) => p.value === lightAccentColor);
 
   return (
     <fieldset className="settings-appearance">
@@ -58,7 +69,54 @@ function AppearancePicker() {
           </label>
         ))}
       </div>
-      <label className="settings-row mt-2">
+      <div className="settings-row mt-2">
+        <span>
+          Accent color
+          <span className="settings-description" id={accentDescriptionId}>
+            Applied across buttons, selection and focus in Light mode
+          </span>
+        </span>
+        <div
+          className="settings-accent-swatches"
+          role="radiogroup"
+          aria-label="Light mode accent color"
+          aria-describedby={accentDescriptionId}
+        >
+          {LIGHT_ACCENT_PRESETS.map((preset) => {
+            const active = lightAccentColor === preset.value;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={preset.label}
+                title={preset.label}
+                onClick={() => setLightAccentColor(preset.value)}
+                className="settings-accent-swatch"
+                style={{
+                  backgroundColor: preset.value,
+                  '--swatch-color': preset.value,
+                } as React.CSSProperties}
+              />
+            );
+          })}
+          <label
+            title="Custom accent color"
+            aria-label="Custom accent color"
+            className="settings-accent-swatch settings-accent-custom"
+            aria-checked={!isPresetAccent}
+            style={!isPresetAccent ? ({ '--swatch-color': lightAccentColor } as React.CSSProperties) : undefined}
+          >
+            <input
+              type="color"
+              value={lightAccentColor}
+              onChange={(e) => setLightAccentColor(e.target.value)}
+            />
+          </label>
+        </div>
+      </div>
+      <label className="settings-row">
         <span>
           Paper grain
           <span className="settings-description" id={grainDescriptionId}>Texture on the canvas and library in Light mode</span>
@@ -97,13 +155,11 @@ function SettingsSwitch({ checked, onChange, label, descriptionId }: {
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const {
     showCanvasGrid, setShowCanvasGrid, snapToGrid, setSnapToGrid,
-    fadeCanvasControls, setFadeCanvasControls,
     aiEnabled, setAiEnabled, shortcuts, setShortcut, resetShortcuts,
   } = useSettingsStore();
   const textDefaults = useUiStore((state) => state.textDefaults);
   const setTextDefaults = useUiStore((state) => state.setTextDefaults);
   const snapDescriptionId = useId();
-  const fadeDescriptionId = useId();
   const aiDescriptionId = useId();
   const snapBypassHint = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
     ? 'Hold ⌥ while dragging to bypass'
@@ -129,14 +185,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </span>
                 <SettingsSwitch checked={snapToGrid} onChange={setSnapToGrid}
                   label="Snap to grid" descriptionId={snapDescriptionId} />
-              </label>
-              <label className="settings-row">
-                <span>
-                  Fade canvas controls
-                  <span className="settings-description" id={fadeDescriptionId}>While panning or zooming</span>
-                </span>
-                <SettingsSwitch checked={fadeCanvasControls} onChange={setFadeCanvasControls}
-                  label="Fade canvas controls" descriptionId={fadeDescriptionId} />
               </label>
             </div>
           </section>

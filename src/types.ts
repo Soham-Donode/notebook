@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export interface Notebook {
   id: string;
@@ -181,6 +181,9 @@ export interface ImageElement extends BaseElement {
   height: number;
   imageKey: string;        // IndexedDB key — NOT a data URL. See §7.
   isLocked: boolean;
+  borderRadius?: number;
+  borderWidth?: number;
+  borderColor?: string;
 }
 
 export type ConnectorRouting = 'curved' | 'straight' | 'orthogonal';
@@ -269,6 +272,44 @@ export interface AiThread {
   imageWidth: number;
   imageHeight: number;
   messages: AiMessage[];
+}
+
+/** Split orientation in the editor tree: horizontal = side-by-side panes, vertical = stacked top/bottom panes. */
+export type SplitDirection = 'horizontal' | 'vertical';
+export type PaneDropZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
+
+export interface SectionTab {
+  id: string;
+  notebookId: string;
+  sectionId: string;
+  viewport: Viewport;
+  scrollTop?: number;
+  activePageId?: string;
+  fitMode?: A4DocumentConfig['fitMode'];
+}
+
+export interface EditorLeafNode {
+  type: 'leaf';
+  id: string;
+  tabs: SectionTab[];
+  activeTabId: string | null;
+}
+
+export interface EditorSplitNode {
+  type: 'split';
+  id: string;
+  direction: SplitDirection;
+  /** Normalized percentages summing to 100, aligned 1:1 with `children`. */
+  sizes: number[];
+  children: EditorNode[];
+}
+
+export type EditorNode = EditorLeafNode | EditorSplitNode;
+
+export interface EditorWorkspaceLayout {
+  root: EditorNode | null;
+  activePaneId: string | null;
+  maximizedPaneId: string | null;
 }
 
 /** Transient — never persisted */

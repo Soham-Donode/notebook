@@ -5,6 +5,7 @@ import {
   Plus, RotateCcw, Search, Settings, Star, Trash2,
 } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
+import { useUiStore } from '../../store/useUiStore';
 import { formatShortcut } from '../../store/useSettingsStore';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
@@ -241,7 +242,8 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
   }
 
   async function runImport(file?: File) {
-    if (isImporting) return;
+    if (useUiStore.getState().isImporting) return;
+    useUiStore.getState().setIsImporting(true);
     setIsImporting(true);
     try {
       const { importNotebookArchive } = await import('../../utils/notebookArchive');
@@ -254,6 +256,7 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
     } catch (error) {
       showToast(`Import failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
+      useUiStore.getState().setIsImporting(false);
       setIsImporting(false);
     }
   }
@@ -840,7 +843,7 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
                         <span
                           className={`flex size-4 shrink-0 items-center justify-center rounded border transition-colors ${
                             checked
-                              ? 'border-[#202023] bg-[#202023] text-white dark:border-[var(--primary-fill)] dark:bg-[var(--primary-fill)] dark:text-[var(--primary-ink)]'
+                              ? 'border-[var(--primary-fill)] bg-[var(--primary-fill)] text-[var(--primary-ink)]'
                               : 'border-[var(--ui-line)] bg-transparent'
                           }`}
                           aria-hidden="true"

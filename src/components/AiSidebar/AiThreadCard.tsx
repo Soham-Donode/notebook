@@ -1,4 +1,4 @@
-import { type FC, memo, useEffect, useRef, useState } from 'react';
+import { type FC, memo, useEffect, useRef } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -6,7 +6,7 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { Trash2 } from '../Common/Icons';
 import type { AiThread, AiMessage } from '../../types';
-import { getPageImageUrl } from '../../store/imageStore';
+import { usePageImageUrl } from '../../hooks/usePageImageUrl';
 import { useAiStore } from '../../store/aiStore';
 import { openExternalResourceUrl, parseExternalUrl } from '../../utils/resourceUrl';
 
@@ -23,21 +23,6 @@ function formatThreadDate(ts: number): string {
     return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
   }
   return date.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
-}
-
-/** Loads + memoises the object URL for a thread's screenshot. */
-function useThreadImageUrl(imageKey: string): string | null {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    getPageImageUrl(imageKey).then((value) => {
-      if (!cancelled) setUrl(value);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [imageKey]);
-  return url;
 }
 
 function TypingDots() {
@@ -104,7 +89,7 @@ function MessageBubble({ message }: { message: AiMessage }) {
 /** Inline block for one capture (image + its messages) rendered inside the unified feed. */
 const ThreadBlock: FC<{ thread: AiThread; isLast: boolean }> = ({ thread, isLast }) => {
   const removeThread = useAiStore((s) => s.removeThread);
-  const imageUrl = useThreadImageUrl(thread.imageKey);
+  const imageUrl = usePageImageUrl(thread.imageKey);
 
   return (
     <div className={`flex flex-col gap-3 ${!isLast ? 'pb-4 mb-2 border-b border-black/[0.06] dark:border-white/[0.06]' : ''}`}>
@@ -216,7 +201,7 @@ interface ThreadRowProps {
 /** Row shown in the history list for an inactive capture thread. */
 export const AiThreadRow: FC<ThreadRowProps> = ({ thread, onOpen }) => {
   const removeThread = useAiStore((s) => s.removeThread);
-  const imageUrl = useThreadImageUrl(thread.imageKey);
+  const imageUrl = usePageImageUrl(thread.imageKey);
 
   const firstUserMessage = thread.messages.find((m) => m.role === 'user');
   const replyCount = thread.messages.filter((m) => m.role === 'model' && m.text.trim()).length;

@@ -9,7 +9,29 @@ export function clamp(val: number, min: number, max: number): number {
 }
 
 /** The unobstructed workspace, measured relative to the full canvas. */
-export function getCanvasWorkArea() {
+export function getCanvasWorkArea(paneId?: string | null) {
+  if (paneId) {
+    const paneEl = document.querySelector<HTMLElement>(
+      `[data-pane-id="${CSS.escape(paneId)}"] [data-canvas-container="true"]`
+    );
+    if (paneEl) {
+      return {
+        left: 0,
+        width: paneEl.clientWidth || window.innerWidth,
+        height: paneEl.clientHeight || window.innerHeight,
+      };
+    }
+  }
+  const activePane = document.querySelector<HTMLElement>(
+    '[data-pane-active="true"] [data-canvas-container="true"]'
+  );
+  if (activePane) {
+    return {
+      left: 0,
+      width: activePane.clientWidth || window.innerWidth,
+      height: activePane.clientHeight || window.innerHeight,
+    };
+  }
   const controls = document.getElementById('canvas-work-area');
   return {
     left: controls?.offsetLeft ?? 0,
@@ -18,8 +40,8 @@ export function getCanvasWorkArea() {
   };
 }
 
-export function getCanvasCenter(viewport: Viewport) {
-  const { left, width, height } = getCanvasWorkArea();
+export function getCanvasCenter(viewport: Viewport, paneId?: string | null) {
+  const { left, width, height } = getCanvasWorkArea(paneId);
   return screenToCanvas(left + width / 2, height / 2, viewport, { left: 0, top: 0 });
 }
 

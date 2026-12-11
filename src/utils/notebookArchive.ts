@@ -20,19 +20,18 @@ import {
   type Zippable,
 } from 'fflate';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile, stat, writeFile } from '@tauri-apps/plugin-fs';
+import { readFile, stat } from '@tauri-apps/plugin-fs';
+import { writeExportFile } from '../services/exportFile';
 import { type CanvasElement, type Notebook, type NotebookResource, type Section, SCHEMA_VERSION } from '../types';
 import { normalizeA4PageStyle } from './a4Pages';
 import { cachePageImage, deleteCachedPageImage, getPageBlob } from '../store/imageStore';
 import { useNotesStore } from '../store/useNotesStore';
 import {
-  deleteImageFromDisk,
   findAvailableNotebookTarget,
   isTauriEnvironment,
   sanitizeFolderName,
   sanitizeKey,
-  saveImageToDisk,
-  saveNotebookToDisk,
+  saveImportedNotebook,
 } from '../services/storageService';
 import { isRecord, readCanvasElement } from './elementInput';
 import { parseExternalUrl } from './resourceUrl';
@@ -437,6 +436,8 @@ function regenerateNotebookIds(notebook: Notebook): {
   const sections = notebook.sections.map((section) => {
     const elementIdMap = new Map<string, string>();
     for (const element of section.elements) {
+      if (!element.id) continue;
+      if (elementIdMap.has(element.id)) throw new Error('The archive contains duplicate canvas item IDs.');
       elementIdMap.set(element.id, crypto.randomUUID());
     }
 
@@ -587,14 +588,18 @@ export async function exportNotebookArchive(notebook: Notebook): Promise<Noteboo
   const imagePaths = new Map<string, string>();
   const files: Zippable = {};
   let missingImages = 0;
+  let contentBytes = 0;
 
   for (const key of imageKeys) {
-    const blob = await getPageBlob(key).catch(() => null);
+    const blob = await getPageBlob(key, notebook.id).catch(() => null);
     if (!blob) {
       missingImages += 1;
       continue;
     }
 
+    if (blob.size > MAX_IMAGE_BYTES) throw new Error('An attachment exceeds the archive limit of 32 MiB.');
+    contentBytes += blob.size;
+    ensureArchiveSize(contentBytes);
     const path = createArchiveImagePath(key, usedPaths);
     imagePaths.set(key, path);
     files[path] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
@@ -608,16 +613,19 @@ export async function exportNotebookArchive(notebook: Notebook): Promise<Noteboo
     images: Object.fromEntries(imagePaths),
   };
 
-  files[MANIFEST_ENTRY] = [
-    strToU8(JSON.stringify(manifest, null, 2)),
-    { level: 6 },
-  ];
-  files[NOTEBOOK_ENTRY] = [
-    strToU8(JSON.stringify(exportedNotebook, null, 2)),
-    { level: 6 },
-  ];
-
+  const metadataEntries = [
+    [MANIFEST_ENTRY, strToU8(JSON.stringify(manifest, null, 2))],
+    [NOTEBOOK_ENTRY, strToU8(JSON.stringify(exportedNotebook, null, 2))],
+  ] as const;
+  for (const [path, content] of metadataEntries) {
+    if (content.byteLength > MAX_METADATA_BYTES) throw new Error('Notebook metadata exceeds the archive limit of 16 MiB.');
+    contentBytes += content.byteLength;
+    files[path] = [content, { level: 6 }];
+  }
+  ensureArchiveSize(contentBytes);
+  if (Object.keys(files).length > MAX_ARCHIVE_ENTRIES) throw new Error('The notebook contains too many assets to archive.');
   const bytes = await zipAsync(files);
+  ensureArchiveSize(bytes.byteLength);
 
   if (!tauri || !targetPath) {
     downloadArchive(bytes, filename);
@@ -628,7 +636,7 @@ export async function exportNotebookArchive(notebook: Notebook): Promise<Noteboo
     };
   }
 
-  await writeFile(targetPath, bytes);
+  await writeExportFile(targetPath, bytes);
   return {
     saved: true,
     imageCount: imagePaths.size,
@@ -703,10 +711,10 @@ export async function importNotebookArchive(
   const manifest = parseManifest(files);
   const notebookData = parseArchiveNotebook(files);
   const { notebook, imageKeyMap } = regenerateNotebookIds(notebookData);
-  const existingNotebooks = useNotesStore.getState().notebooks;
+  const { notebooks, trashedNotebooks } = useNotesStore.getState();
+  const existingNotebooks = [...notebooks, ...trashedNotebooks];
   const target = await findAvailableNotebookTarget(notebookData.name, existingNotebooks);
 
-  let imageCount = 0;
   let missingImages = 0;
   const blobs = new Map<string, Blob>();
 
@@ -738,37 +746,22 @@ export async function importNotebookArchive(
   const storedKeys: string[] = [];
   try {
     if (tauri) {
-      for (const [key, blob] of blobs) {
-        const written = await saveImageToDisk(key, blob, folder, importedNotebook.id);
-        if (!written) {
-          throw new Error('Could not write the notebook images to Documents.');
-        }
-        storedKeys.push(key);
-        imageCount += 1;
-      }
-
-      const saved = await saveNotebookToDisk(importedNotebook);
-      if (!saved) {
-        throw new Error('Could not write the notebook to Documents.');
-      }
+      await saveImportedNotebook(importedNotebook, blobs);
     } else {
       for (const [key, blob] of blobs) {
         await cachePageImage(key, blob);
         storedKeys.push(key);
       }
-      imageCount = blobs.size;
     }
   } catch (error) {
-    await Promise.allSettled(storedKeys.map((key) => tauri
-      ? deleteImageFromDisk(key, folder)
-      : deleteCachedPageImage(key)));
+    await Promise.allSettled(storedKeys.map(deleteCachedPageImage));
     throw new Error(`Import failed: ${safeMessage(error)}`);
   }
 
   return {
     notebook: importedNotebook,
     folder: tauri ? folder : null,
-    imageCount,
+    imageCount: blobs.size,
     missingImages,
   };
 }

@@ -59,10 +59,7 @@ export const A4PageThumbnailRail: FC<A4PageThumbnailRailProps> = ({
 
   return (
     <div
-      className="fixed bottom-4 left-4 z-40 flex flex-col items-start gap-2 pointer-events-auto no-drag"
-      style={{
-        marginLeft: 'var(--sidebar-offset, 0px)',
-      }}
+      className="absolute bottom-3.5 left-3.5 z-40 flex flex-col items-start gap-2 pointer-events-auto no-drag"
       onPointerDown={(e) => e.stopPropagation()}
     >
       {isOpen && (

@@ -77,6 +77,12 @@ function parseArgs(argv) {
   if (!['aarch64', 'x86_64', 'universal'].includes(options.arch)) {
     fail(`Unknown architecture "${options.arch}". Use aarch64, x86_64 or universal.`);
   }
+  if (options.bundles !== null && !/^[a-z0-9][a-z0-9-]*(?:,[a-z0-9][a-z0-9-]*)*$/i.test(options.bundles ?? '')) {
+    fail('--bundles requires a comma-separated list of bundle types.');
+  }
+  if (!/^\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$/i.test(NODE_VERSION)) {
+    fail('NODE_VERSION must be a numeric Node.js release version.');
+  }
   if (options.arch === 'universal' && options.target !== 'macos') {
     fail('--arch universal is only supported for macOS.');
   }
@@ -269,7 +275,6 @@ async function cleanOutDir(outDir) {
 }
 
 async function copyArtifacts(platform, bundleRoot, outDir, arch) {
-  await cleanOutDir(outDir);
   if (!existsSync(bundleRoot)) {
     fail(`Tauri did not produce a bundle directory at ${path.relative(ROOT, bundleRoot)}.`);
   }
@@ -283,6 +288,7 @@ async function copyArtifacts(platform, bundleRoot, outDir, arch) {
   if (files.length === 0) {
     fail(`No ${PLATFORM_LABEL[platform]} installers were produced in ${path.relative(ROOT, bundleRoot)}.`);
   }
+  await cleanOutDir(outDir);
   for (const file of files) {
     await copyFile(file, path.join(outDir, path.basename(file)));
     ok(`packaged ${path.basename(file)}`);

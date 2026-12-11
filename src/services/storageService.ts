@@ -8,16 +8,18 @@ import {
   rename,
   readDir,
 } from '@tauri-apps/plugin-fs';
-import { Notebook, WorkspaceFolder, WorkspaceTag } from '../types';
+import { EditorWorkspaceLayout, Notebook, WorkspaceFolder, WorkspaceTag } from '../types';
 
 const ROOT_DIR = 'Notebook';
 const IMAGES_DIR = 'Notebook/images';
 const WORKSPACE_PATH = `${ROOT_DIR}/workspace.json`;
+const IMPORT_STAGE_PREFIX = '.notebook-import-';
 
 export interface WorkspaceOrganization {
   folders: WorkspaceFolder[];
   tags: WorkspaceTag[];
   expandedGroups: Record<string, boolean>;
+  editorLayout?: EditorWorkspaceLayout;
 }
 
 async function replaceDocumentFile(path: string, bytes: Uint8Array): Promise<void> {
@@ -49,8 +51,9 @@ export function saveWorkspaceOrganization(data: WorkspaceOrganization): Promise<
 }
 
 async function writeWorkspaceOrganization(data: WorkspaceOrganization): Promise<boolean> {
-  if (savedOrganization?.folders === data.folders && savedOrganization.tags === data.tags &&
-      savedOrganization.expandedGroups === data.expandedGroups) return true;
+  if (savedOrganization?.folders === data.folders && savedOrganization?.tags === data.tags &&
+      savedOrganization?.expandedGroups === data.expandedGroups &&
+      savedOrganization?.editorLayout === data.editorLayout) return true;
   try {
     await replaceDocumentFile(WORKSPACE_PATH, new TextEncoder().encode(JSON.stringify(data, null, 2)));
     savedOrganization = data;
@@ -68,11 +71,20 @@ export async function loadWorkspaceOrganization(): Promise<WorkspaceOrganization
     if (!(await exists(WORKSPACE_PATH, { baseDir: BaseDirectory.Document }))) return null;
     const raw = new TextDecoder().decode(await readFile(WORKSPACE_PATH, { baseDir: BaseDirectory.Document }));
     const parsed = JSON.parse(raw) as Partial<WorkspaceOrganization>;
-    const organization = {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        (parsed.folders !== undefined && (!Array.isArray(parsed.folders) ||
+          parsed.folders.some((folder) => !folder || typeof folder.id !== 'string' || typeof folder.name !== 'string'))) ||
+        (parsed.tags !== undefined && (!Array.isArray(parsed.tags) ||
+          parsed.tags.some((tag) => !tag || typeof tag.id !== 'string' || typeof tag.name !== 'string')))) {
+      throw new Error('Invalid workspace organization metadata');
+    }
+    const organization: WorkspaceOrganization = {
       folders: Array.isArray(parsed.folders) ? parsed.folders : [],
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
       expandedGroups: parsed.expandedGroups && typeof parsed.expandedGroups === 'object'
         ? parsed.expandedGroups : {},
+      ...(parsed.editorLayout && typeof parsed.editorLayout === 'object'
+        ? { editorLayout: parsed.editorLayout } : {}),
     };
     savedOrganization = organization;
     return organization;
@@ -95,7 +107,7 @@ export function sanitizeFolderName(name: string): string {
 }
 
 function validFolderSegment(name: string): boolean {
-  return !!name && name !== '.' && name !== '..' && !/[/\\:\u0000]/.test(name);
+  return !!name && !/^\.{1,2} *$/.test(name) && !/[/\\:\u0000]/.test(name);
 }
 
 export function getNotebookFolderName(notebook: { name: string; folderName?: string }): string {
@@ -322,6 +334,10 @@ async function writeNotebookToDisk(notebook: Notebook): Promise<boolean> {
 }
 
 /** Preserve the notebook and its assets in place while changing its visibility. */
+export function allowNotebookWrites(id: string): void {
+  trashedNotebookIds.delete(id);
+}
+
 export async function setNotebookTrashed(notebook: Notebook): Promise<boolean> {
   if (!isTauriEnvironment()) return true;
   const { id, trashedAt } = notebook;
@@ -329,7 +345,7 @@ export async function setNotebookTrashed(notebook: Notebook): Promise<boolean> {
     const saved = await writeNotebookToDisk(notebook);
     if (saved) {
       if (trashedAt) trashedNotebookIds.add(id);
-      else trashedNotebookIds.delete(id);
+      else allowNotebookWrites(id);
     }
     return saved;
   });
@@ -374,7 +390,7 @@ async function scanNotebooksFromDisk(): Promise<Notebook[]> {
     const loadedNotebooks: Notebook[] = [];
 
     for (const entry of entries) {
-      if (!entry.isDirectory || entry.name === 'images') continue;
+      if (!entry.isDirectory || entry.name === 'images' || isImportStagingDirectory(entry.name)) continue;
 
       const nbMetaPath = `${ROOT_DIR}/${entry.name}/notebook.json`;
       try {
@@ -382,9 +398,12 @@ async function scanNotebooksFromDisk(): Promise<Notebook[]> {
           const bytes = await readFile(nbMetaPath, { baseDir: BaseDirectory.Document });
           const raw = new TextDecoder().decode(bytes);
           const nb = JSON.parse(raw) as Notebook;
-          if (!nb || typeof nb.id !== 'string' || typeof nb.name !== 'string' ||
+          if (!nb || typeof nb.id !== 'string' || !nb.id || typeof nb.name !== 'string' ||
               !Array.isArray(nb.sections) || !nb.sections.every((section) =>
-                section && typeof section.id === 'string' && Array.isArray(section.elements)
+                section && typeof section.id === 'string' && typeof section.name === 'string' &&
+                Array.isArray(section.elements) && section.elements.every((item) =>
+                  item && typeof item.id === 'string' && typeof item.type === 'string'
+                )
               )) {
             throw new Error('Invalid notebook metadata');
           }
@@ -463,6 +482,44 @@ async function removeNotebookDirectory(notebook: Notebook, onlyIfTrashed: boolea
   }
 }
 
+function isImportStagingDirectory(name: string): boolean {
+  return name.startsWith(IMPORT_STAGE_PREFIX) &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name.slice(IMPORT_STAGE_PREFIX.length));
+}
+
+/** Publish an archive only after all of its assets and metadata have been written. */
+export function saveImportedNotebook(notebook: Notebook, assets: ReadonlyMap<string, Blob>): Promise<void> {
+  const save = metadataWriteQueue.then(async () => {
+    if (!isTauriEnvironment() || !metadataWritesEnabled || !(await initDocumentsStorage())) {
+      throw new Error('Notebook storage is unavailable.');
+    }
+    const baseDir = BaseDirectory.Document;
+    const stagingFolder = IMPORT_STAGE_PREFIX + crypto.randomUUID();
+    const stagingPath = `${ROOT_DIR}/${stagingFolder}`;
+    const finalPath = `${ROOT_DIR}/${getNotebookFolderName(notebook)}`;
+    await mkdir(stagingPath, { baseDir });
+    try {
+      for (const [key, blob] of assets) {
+        if (!(await writeImageToDisk(key, blob, stagingFolder))) {
+          throw new Error('Could not write the notebook images to Documents.');
+        }
+      }
+      const data = new TextEncoder().encode(JSON.stringify(notebook, null, 2));
+      await replaceDocumentFile(`${stagingPath}/notebook.json`, data);
+      if (await exists(finalPath, { baseDir })) throw new Error('The notebook destination already exists.');
+      await rename(stagingPath, finalPath, { oldPathBaseDir: baseDir, newPathBaseDir: baseDir });
+      savedSnapshots.set(notebook.id, notebook);
+    } catch (error) {
+      await remove(stagingPath, { baseDir, recursive: true }).catch((cleanupError) => {
+        console.warn('[StorageService] Could not remove an incomplete import:', cleanupError);
+      });
+      throw error;
+    }
+  });
+  metadataWriteQueue = save.then(() => undefined, () => undefined);
+  return save;
+}
+
 /**
  * Saves an image/PDF page blob to ~/Documents/Notebook/<folder>/images/<key>.jpg
  */
@@ -525,7 +582,7 @@ export async function loadImageFromDisk(key: string, notebookFolderName?: string
     try {
       const entries = await readDir(ROOT_DIR, { baseDir: BaseDirectory.Document });
       for (const entry of entries) {
-        if (!entry.isDirectory || entry.name === 'images') continue;
+        if (!entry.isDirectory || entry.name === 'images' || isImportStagingDirectory(entry.name)) continue;
         const candidatePath = `${ROOT_DIR}/${entry.name}/images/${safeName}`;
         if (await exists(candidatePath, { baseDir: BaseDirectory.Document })) {
           const bytes = await readFile(candidatePath, { baseDir: BaseDirectory.Document });
@@ -563,18 +620,13 @@ export async function deleteImageFromDisk(key: string, notebookFolderName?: stri
       const targetPath = `${ROOT_DIR}/${notebookFolderName}/images/${safeName}`;
       if (await exists(targetPath, { baseDir: BaseDirectory.Document })) {
         await remove(targetPath, { baseDir: BaseDirectory.Document });
-        return;
       }
+      return;
     }
 
-    // Search and remove across folders
-    const entries = await readDir(ROOT_DIR, { baseDir: BaseDirectory.Document });
-    for (const entry of entries) {
-      if (!entry.isDirectory) continue;
-      const p = `${ROOT_DIR}/${entry.name}/images/${safeName}`;
-      if (await exists(p, { baseDir: BaseDirectory.Document })) {
-        await remove(p, { baseDir: BaseDirectory.Document });
-      }
+    const legacyPath = `${IMAGES_DIR}/${safeName}`;
+    if (await exists(legacyPath, { baseDir: BaseDirectory.Document })) {
+      await remove(legacyPath, { baseDir: BaseDirectory.Document });
     }
   } catch (err) {
     console.warn(`[StorageService] Failed to delete image ${key} from disk:`, err);

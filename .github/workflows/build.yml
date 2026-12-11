@@ -59,6 +59,12 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Test frontend
+        run: npm test
+
+      - name: Test native code
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
       - name: Build installers
         run: npm run build:${{ matrix.platform }} -- --ci ${{ matrix.args }}
 

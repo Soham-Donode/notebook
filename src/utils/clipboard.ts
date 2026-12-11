@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { readImage, readText as readNativeText } from '@tauri-apps/plugin-clipboard-manager';
 import { CanvasElement, ImageElement, TextElement } from '../types';
-import { useNotesStore } from '../store/useNotesStore';
+import { type StoreSectionTarget, useNotesStore } from '../store/useNotesStore';
 import { useUiStore } from '../store/useUiStore';
 import { deleteCachedPageImage, putPageImage } from '../store/imageStore';
 import { deleteImageFromDisk, getNotebookFolderName } from '../services/storageService';
@@ -170,15 +170,17 @@ async function readSystemClipboard(): Promise<ClipboardPayload> {
   return classifyText(text);
 }
 
-function getActiveSectionElements(): CanvasElement[] {
+function getTargetSectionElements(target?: StoreSectionTarget): CanvasElement[] {
   const state = useNotesStore.getState();
-  const notebook = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-  const section = notebook?.sections.find((sec) => sec.id === state.activeSectionId);
+  const notebookId = target?.notebookId ?? state.activeNotebookId;
+  const sectionId = target?.sectionId ?? state.activeSectionId;
+  const notebook = state.notebooks.find((nb) => nb.id === notebookId);
+  const section = notebook?.sections.find((sec) => sec.id === sectionId);
   return section?.elements ?? [];
 }
 
-function getNextZIndex(): number {
-  return getActiveSectionElements().reduce((max, el) => Math.max(max, el.zIndex), 100) + 1;
+function getNextZIndex(target?: StoreSectionTarget): number {
+  return getTargetSectionElements(target).reduce((max, el) => Math.max(max, el.zIndex), 100) + 1;
 }
 
 function getInsertionPoint(placement: PastePlacement): { x: number; y: number } {
@@ -209,7 +211,13 @@ function measureImage(blob: Blob): Promise<{ width: number; height: number }> {
   });
 }
 
-async function pasteImage(blob: Blob, placement: PastePlacement, notebookId: string, sectionId: string) {
+async function pasteImage(
+  blob: Blob,
+  placement: PastePlacement,
+  notebookId: string,
+  sectionId: string,
+  paneId?: string | null
+) {
   const notebook = useNotesStore.getState().notebooks.find((item) => item.id === notebookId);
   if (!notebook) return;
   const point = getInsertionPoint(placement);
@@ -237,12 +245,12 @@ async function pasteImage(blob: Blob, placement: PastePlacement, notebookId: str
     return;
   }
   if (state.activeNotebookId === notebookId && state.activeSectionId === sectionId) {
-    useUiStore.getState().setSelectedId(element.id);
+    useUiStore.getState().setSelectedId(element.id, paneId);
   }
   showToast('Pasted image from clipboard');
 }
 
-function pasteText(text: string, placement: PastePlacement) {
+function pasteText(text: string, placement: PastePlacement, target?: StoreSectionTarget) {
   const point = getInsertionPoint(placement);
   const { html, isRich } = clipboardTextToNoteHtml(text);
   const content = html || plainTextToHtml(text);
@@ -260,11 +268,11 @@ function pasteText(text: string, placement: PastePlacement) {
     fontSize: textDefaults.fontSize,
     color: textDefaults.color || undefined,
     isBold: textDefaults.isBold,
-    zIndex: getNextZIndex(),
+    zIndex: getNextZIndex(target),
   };
 
-  useNotesStore.getState().addElement(element);
-  useUiStore.getState().setSelectedId(element.id);
+  useNotesStore.getState().addElement(element, target);
+  useUiStore.getState().setSelectedId(element.id, target?.paneId);
   showToast('Pasted text note');
 }
 
@@ -290,14 +298,30 @@ export async function hasClipboardContent(): Promise<boolean> {
  * Single paste path for menu buttons. Always prefers the most recent system
  * clipboard contents, then falls back to the in-app clipboard.
  */
-export async function pasteFromClipboard(placement: PastePlacement = {}): Promise<void> {
-  const { activeNotebookId, activeSectionId } = useNotesStore.getState();
+export async function pasteFromClipboard(
+  placement: PastePlacement = {},
+  target?: StoreSectionTarget
+): Promise<void> {
+  const state = useNotesStore.getState();
+  const activeNotebookId = target?.notebookId ?? state.activeNotebookId;
+  const activeSectionId = target?.sectionId ?? state.activeSectionId;
+  const resolvedTarget: StoreSectionTarget = {
+    notebookId: activeNotebookId ?? undefined,
+    sectionId: activeSectionId ?? undefined,
+    paneId: target?.paneId ?? state.editorLayout.activePaneId ?? undefined,
+  };
   if (!activeNotebookId || !activeSectionId) return;
   const payload = await readSystemClipboard();
 
   if (payload.kind === 'image') {
     try {
-      await pasteImage(payload.image, placement, activeNotebookId, activeSectionId);
+      await pasteImage(
+        payload.image,
+        placement,
+        activeNotebookId,
+        activeSectionId,
+        resolvedTarget.paneId
+      );
     } catch (err) {
       console.error('Failed to paste image from clipboard:', err);
       showToast('Could not paste image');
@@ -306,19 +330,24 @@ export async function pasteFromClipboard(placement: PastePlacement = {}): Promis
   }
 
   const current = useNotesStore.getState();
-  if (current.activeNotebookId !== activeNotebookId || current.activeSectionId !== activeSectionId) return;
+  if (!target && (current.activeNotebookId !== activeNotebookId || current.activeSectionId !== activeSectionId)) return;
 
   if (payload.kind === 'elements') {
     if (placement.anchor) {
-      insertElementsNear(payload.elements, placement.anchor);
+      await insertElementsNear(payload.elements, placement.anchor, resolvedTarget);
     } else {
-      insertElementsAt(payload.elements, getInsertionPoint(placement).x, getInsertionPoint(placement).y);
+      await insertElementsAt(
+        payload.elements,
+        getInsertionPoint(placement).x,
+        getInsertionPoint(placement).y,
+        resolvedTarget
+      );
     }
     return;
   }
 
   if (payload.kind === 'text') {
-    pasteText(payload.text, placement);
+    pasteText(payload.text, placement, resolvedTarget);
     return;
   }
 
@@ -327,10 +356,10 @@ export async function pasteFromClipboard(placement: PastePlacement = {}): Promis
   const fallback = useUiStore.getState().clipboardElements;
   if ((payload.kind === 'placeholder' || payload.kind === 'unreadable') && fallback && fallback.length > 0) {
     if (placement.anchor) {
-      pasteClipboardNear(placement.anchor);
+      await pasteClipboardNear(placement.anchor, resolvedTarget);
     } else {
       const point = getInsertionPoint(placement);
-      pasteClipboardAt(point.x, point.y);
+      await pasteClipboardAt(point.x, point.y, resolvedTarget);
     }
     return;
   }

@@ -1,18 +1,14 @@
 import { type FC, memo } from 'react';
-import { useNotesStore } from '../../store/useNotesStore';
 import { useThemeStore } from '../../store/useThemeStore';
-import { useUiStore } from '../../store/useUiStore';
+import { usePaneUiSelector, usePaneViewport } from '../Workspace/PaneContext';
 
 /**
  * Renders temporary Figma-style alignment lines, intersection ticks, and
  * equal-spacing distance badges inside WorldLayer while dragging or resizing.
  */
 const AlignmentGuidesOverlayInner: FC = () => {
-  const guides = useUiStore((state) => state.alignmentGuides);
-  const zoom = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId)?.viewport.zoom ?? 1;
-  });
+  const guides = usePaneUiSelector((ui) => ui.alignmentGuides);
+  const zoom = usePaneViewport().zoom;
   const isDark = useThemeStore((state) => state.theme === 'dark');
 
   if (guides.length === 0) return null;

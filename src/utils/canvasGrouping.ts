@@ -23,7 +23,7 @@ const MIN_TEXT_WIDTH = 80;
 /** Default DOM reader returning unscaled canvas-space element height when mounted. */
 export function readMountedElementHeight(id: string): number | null {
   if (typeof document === 'undefined') return null;
-  const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
+  const node = document.querySelector<HTMLElement>(`[data-element-id="${CSS.escape(id)}"]`);
   if (!node) return null;
   const height = node.offsetHeight;
   return height > 0 ? height : null;

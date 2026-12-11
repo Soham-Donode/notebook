@@ -17,7 +17,7 @@ import type { Editor } from '@tiptap/core';
 import 'katex/dist/katex.min.css';
 import { GripHorizontal } from '../Common/Icons';
 import { TextElement } from '../../types';
-import { useNotesStore } from '../../store/useNotesStore';
+import { FLUSH_WORKSPACE_EDITS_EVENT, useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
@@ -31,7 +31,6 @@ import {
   markdownToNoteHtml,
 } from '../../utils/markdownNote';
 import { BlockMath, InlineMath } from './MathExtension';
-import { ElementQuickActions } from './ElementQuickActions';
 import {
   SlashCommandMenu,
   filterSlashCommands,
@@ -44,6 +43,13 @@ import {
   computeResizeSnap,
   createDragSnapSession,
 } from '../../utils/canvasAlignment';
+import {
+  getPaneSectionImperative,
+  getPaneViewportImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+} from '../Workspace/PaneContext';
 import {
   applyLiveDragTransforms,
   clearLiveDragTransforms,
@@ -67,11 +73,13 @@ interface SlashMenuState {
 }
 
 const TextCardInner: FC<TextCardProps> = ({ element }) => {
+  const { paneId, tabId, notebookId, sectionId, isActivePane } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
   const cardRef = useRef<HTMLDivElement>(null);
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
-  const editingId = useUiStore((state) => state.editingId);
+  const selectedId = usePaneUiSelector((state) => state.selectedId);
+  const selectedIds = usePaneUiSelector((state) => state.selectedIds);
+  const activeGroupId = usePaneUiSelector((state) => state.activeGroupId);
+  const editingId = usePaneUiSelector((state) => state.editingId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const setEditingId = useUiStore((state) => state.setEditingId);
@@ -83,7 +91,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
   const isMultiSelected = selectedIds.length > 1;
-  const isEditing = editingId === element.id;
+  const isEditing = isActivePane && editingId === element.id;
   const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
 
   // Track position using refs for 120fps hardware-accelerated drag without React re-render lag
@@ -199,18 +207,18 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       if (html === lastCommittedHtmlRef.current) return;
 
       const store = useNotesStore.getState();
-      const notebook = store.notebooks.find((nb) => nb.id === store.activeNotebookId);
-      const section = notebook?.sections.find((sec) => sec.id === store.activeSectionId);
+      const section = getPaneSectionImperative(notebookId, sectionId);
       // Never write into a different section than the one this note lives in.
       if (!section?.elements.some((el) => el.id === element.id)) return;
 
       lastCommittedHtmlRef.current = html;
-      store.updateElement(element.id, { content: html }, false);
+      const target = { paneId, tabId, notebookId, sectionId };
+      store.updateElement(element.id, { content: html }, false, target);
       if (element.height === null) {
-        requestAnimationFrame(() => useNotesStore.getState().reconcileConnectors());
+        requestAnimationFrame(() => useNotesStore.getState().reconcileConnectors(target));
       }
     },
-    [element.id, element.height]
+    [element.id, element.height, paneId, tabId, notebookId, sectionId]
   );
 
   const flushPending = useCallback(() => {
@@ -225,9 +233,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
   const exitEditing = useCallback(() => {
     flushPending();
-    useUiStore.getState().setEditingId(null);
+    useUiStore.getState().setEditingId(null, paneId);
     editorRef.current?.commands.blur();
-  }, [flushPending]);
+  }, [flushPending, paneId]);
 
   const exitEditingRef = useRef(exitEditing);
   exitEditingRef.current = exitEditing;
@@ -379,14 +387,14 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     },
     onUpdate: ({ editor: ed, transaction }) => {
       syncSlashTrigger(ed);
-      if (!transaction.docChanged) return;
+      if (!transaction.docChanged || !ed.isEditable) return;
       hasTypedRef.current = true;
 
       // The store still holds the pre-edit HTML here (content is committed on a
       // debounce), so this is the correct point to snapshot one undo step.
       if (!snapshotTakenRef.current) {
         snapshotTakenRef.current = true;
-        useNotesStore.getState().commitUndoSnapshot();
+        useNotesStore.getState().commitUndoSnapshot(undefined, { paneId, tabId, notebookId, sectionId });
       }
 
       pendingHtmlRef.current = ed.getHTML();
@@ -415,7 +423,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       pendingCaretRef.current = null;
 
       requestAnimationFrame(() => {
-        if (editor.isDestroyed) return;
+        const ui = useUiStore.getState();
+        if (editor.isDestroyed || ui.activePaneId !== paneId ||
+            ui.getPaneUi(paneId).editingId !== element.id) return;
         if (caret) {
           const pos = editor.view.posAtCoords({ left: caret.x, top: caret.y })?.pos;
           editor.commands.focus(pos ?? 'end', { scrollIntoView: false });
@@ -428,8 +438,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       slashStateRef.current = null;
       setSlashState(null);
       flushPending();
+      if (editor.isFocused) editor.commands.blur();
+      const ui = useUiStore.getState();
+      if (ui.getPaneUi(paneId).editingId === element.id) ui.setEditingId(null, paneId);
     }
-  }, [editor, isEditing, flushPending]);
+  }, [editor, isEditing, flushPending, paneId, element.id]);
 
   // Keep the editor in sync with external changes (undo/redo, imports, style).
   useEffect(() => {
@@ -442,7 +455,13 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   }, [editor, element.content]);
 
   // Flush anything still buffered when the card unmounts (e.g. culled).
-  useEffect(() => () => flushPending(), [flushPending]);
+  useEffect(() => {
+    window.addEventListener(FLUSH_WORKSPACE_EDITS_EVENT, flushPending);
+    return () => {
+      window.removeEventListener(FLUSH_WORKSPACE_EDITS_EVENT, flushPending);
+      flushPending();
+    };
+  }, [flushPending]);
 
   // Sync external position, width, and font size updates
   useEffect(() => {
@@ -478,7 +497,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   // is applied by the floating toolbar through element.color.
   useEffect(() => {
     const onSetColor = (e: Event) => {
-      if (!editor || !isEditing) return;
+      if (!editor || !isEditing || !isActivePane) return;
       const customEv = e as CustomEvent<{ id?: string; color?: string }>;
       if (customEv.detail?.id && customEv.detail.id !== element.id) return;
 
@@ -492,7 +511,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
     window.addEventListener('notebook-text-color', onSetColor);
     return () => window.removeEventListener('notebook-text-color', onSetColor);
-  }, [editor, element.id, isEditing]);
+  }, [editor, element.id, isEditing, isActivePane]);
 
   const handleBlur = useCallback(
     (e: React.FocusEvent<HTMLDivElement>) => {
@@ -504,10 +523,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
       window.setTimeout(() => {
         // Another note took over editing (or this one was explicitly exited).
-        const currentEditing = useUiStore.getState().editingId;
+        const paneUi = useUiStore.getState().getPaneUi(paneId);
+        const currentEditing = paneUi.editingId;
         if (currentEditing !== null && currentEditing !== element.id) return;
         if (isDraggingRef.current || isResizingRef.current) {
-          useUiStore.getState().setEditingId(null);
+          useUiStore.getState().setEditingId(null, paneId);
           return;
         }
 
@@ -520,20 +540,21 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
           )
         );
 
-        useUiStore.getState().setEditingId(null);
+        useUiStore.getState().setEditingId(null, paneId);
         if (movedToControl) return;
 
         // An untouched empty note just disappears, like a cancelled draft.
         const ed = editorRef.current;
         if (ed && ed.isEmpty && !hasTypedRef.current) {
-          useNotesStore.getState().deleteElement(element.id);
-          if (useUiStore.getState().selectedId === element.id) {
-            useUiStore.getState().setSelectedId(null);
+          const target = { paneId, tabId, notebookId, sectionId };
+          useNotesStore.getState().deleteElement(element.id, target);
+          if (useUiStore.getState().getPaneUi(paneId).selectedId === element.id) {
+            useUiStore.getState().setSelectedId(null, paneId);
           }
         }
       }, 0);
     },
-    [element.id, flushPending]
+    [element.id, flushPending, paneId, tabId, notebookId, sectionId]
   );
 
   // Smooth drag handling (supports dragging single or multiple selected elements)
@@ -542,7 +563,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     e.stopPropagation();
 
     if (e.shiftKey) {
-      toggleElementSelectionAtScope(element);
+      toggleElementSelectionAtScope(element, paneTarget);
       return;
     }
 
@@ -551,19 +572,17 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     let draggedIds: string[];
     if (deepLeaf) {
       const gids = getElementGroupIds(element);
-      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-      setSelectedId(element.id);
+      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+      setSelectedId(element.id, paneId);
       draggedIds = [element.id];
     } else {
-      draggedIds = prepareDragSelectionForElement(element);
+      draggedIds = prepareDragSelectionForElement(element, paneTarget);
     }
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isDraggingRef.current = true;
 
-    const state = useNotesStore.getState();
-    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
+    const activeSec = getPaneSectionImperative(notebookId, sectionId);
 
     const startPositions: Record<string, { type: string; x: number; y: number }> = {};
 
@@ -588,10 +607,8 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!isDraggingRef.current || !dragStartRef.current) return;
 
-    const state = useNotesStore.getState();
-    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-    const zoom = activeSec?.viewport.zoom ?? 1;
+    const activeSec = getPaneSectionImperative(notebookId, sectionId);
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
     const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -602,7 +619,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     });
     const dxCanvas = snap ? snap.dx : rawDx;
     const dyCanvas = snap ? snap.dy : rawDy;
-    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
+    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : [], paneId);
 
     const draggedIds = dragStartRef.current.draggedIds;
     const offsets = draggedIds
@@ -611,7 +628,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         return orig ? { id, type: orig.type as any, x: orig.x, y: orig.y } : null;
       })
       .filter((item): item is { id: string; type: any; x: number; y: number } => item !== null);
-    applyLiveDragTransforms(offsets, activeSec?.elements ?? [], dxCanvas, dyCanvas);
+    applyLiveDragTransforms(offsets, activeSec?.elements ?? [], dxCanvas, dyCanvas, paneId);
     const selfOrig = dragStartRef.current.startPositions[element.id];
     if (selfOrig) {
       posRef.current = { x: selfOrig.x + dxCanvas, y: selfOrig.y + dyCanvas };
@@ -619,7 +636,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (isDraggingRef.current && dragStartRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -628,10 +645,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       }
       isDraggingRef.current = false;
 
-      const state = useNotesStore.getState();
-      const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-      const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-      const zoom = activeSec?.viewport.zoom ?? 1;
+      const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
       const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
       const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -647,18 +661,20 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       dragStartRef.current = null;
 
       clearLiveDragTransforms(
-        draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' }))
+        draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' })),
+        paneId
       );
 
       if (draggedIds.length > 1) {
-        moveElements(draggedIds, dxCanvas, dyCanvas, true);
+        moveElements(draggedIds, dxCanvas, dyCanvas, true, paneTarget);
       } else {
         const startSelf = startPositions[element.id];
         moveElement(
           element.id,
           (startSelf ? startSelf.x : element.x) + dxCanvas,
           (startSelf ? startSelf.y : element.y) + dyCanvas,
-          true
+          true,
+          paneTarget
         );
       }
     }
@@ -675,9 +691,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     isResizingRef.current = true;
     resizeModeRef.current = mode;
 
-    const state = useNotesStore.getState();
-    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
+    const activeSec = getPaneSectionImperative(notebookId, sectionId);
 
     const currentHeight = cardRef.current?.offsetHeight ?? 60;
 
@@ -697,10 +711,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     if (!isResizingRef.current || !resizeStartRef.current) return;
     e.stopPropagation();
 
-    const state = useNotesStore.getState();
-    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-    const zoom = activeSec?.viewport.zoom ?? 1;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const start = resizeStartRef.current;
     const dxCanvas = (e.clientX - start.clientX) / zoom;
@@ -723,7 +734,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         start.neighbors,
         { zoom, disableSnap: e.altKey, snapToGrid, aspectRatio: aspect, minWidth: 100, minHeight: 24 }
       );
-      useUiStore.getState().setAlignmentGuides(snapped.guides);
+      useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
 
       const nextWidth = Math.max(100, Math.round(snapped.box.width));
       const nextFontSize = Math.max(10, Math.min(160, Math.round(startSize * (nextWidth / startW))));
@@ -746,7 +757,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         start.neighbors,
         { zoom, disableSnap: e.altKey, snapToGrid, minWidth: 140, minHeight: 24 }
       );
-      useUiStore.getState().setAlignmentGuides(snapped.guides);
+      useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
       const nextWidth = Math.max(140, Math.round(snapped.box.width));
       currentWidthRef.current = nextWidth;
       if (cardRef.current) {
@@ -756,7 +767,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (isResizingRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -771,10 +782,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         updateElement(
           element.id,
           { width: currentWidthRef.current, fontSize: currentFontSizeRef.current },
-          true
+          true,
+          paneTarget
         );
       } else {
-        updateElement(element.id, { width: currentWidthRef.current }, true);
+        updateElement(element.id, { width: currentWidthRef.current }, true, paneTarget);
       }
     }
   };
@@ -782,8 +794,8 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   /** Starts editing and remembers where the pointer landed so the caret follows it. */
   const beginEditingAt = (clientX: number, clientY: number) => {
     pendingCaretRef.current = { x: clientX, y: clientY };
-    setSelectedId(element.id);
-    setEditingId(element.id);
+    setSelectedId(element.id, paneId);
+    setEditingId(element.id, paneId);
   };
 
   const handleCardPointerDown = (e: React.PointerEvent) => {
@@ -795,16 +807,17 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     if (e.button !== 0) return;
 
     const ui = useUiStore.getState();
+    const paneUi = ui.getPaneUi(paneId);
     if (e.shiftKey) {
-      toggleElementSelectionAtScope(element);
+      toggleElementSelectionAtScope(element, paneTarget);
       return;
     }
 
-    if (ui.editingId === element.id) return;
+    if (paneUi.editingId === element.id) return;
 
     if (e.metaKey || e.ctrlKey) {
       const gids = getElementGroupIds(element);
-      ui.setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
+      ui.setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
       beginEditingAt(e.clientX, e.clientY);
       return;
     }
@@ -814,10 +827,10 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       return;
     }
 
-    const isPartOfMultiSelect = ui.selectedIds.includes(element.id) && ui.selectedIds.length > 1;
+    const isPartOfMultiSelect = paneUi.selectedIds.includes(element.id) && paneUi.selectedIds.length > 1;
     if (isPartOfMultiSelect) {
       // Collapse a multi-selection to this note; the next click starts editing.
-      setSelectedId(element.id);
+      setSelectedId(element.id, paneId);
       return;
     }
 
@@ -828,9 +841,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const handleCardDoubleClick = (e: React.MouseEvent) => {
     if (activeTool !== 'select') return;
     e.stopPropagation();
-    if (useUiStore.getState().editingId === element.id) return;
+    if (useUiStore.getState().getPaneUi(paneId).editingId === element.id) return;
     if (isGroupedAtScope) {
-      const result = enterGroupFromElement(element);
+      const result = enterGroupFromElement(element, paneTarget);
       if (result === 'leaf') {
         beginEditingAt(e.clientX, e.clientY);
       }
@@ -839,10 +852,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     beginEditingAt(e.clientX, e.clientY);
   };
 
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
+  const activeSection = usePaneSection();
   const appIsDark = useThemeStore((state) => state.theme === 'dark');
   const isA4LightPaper =
     activeSection?.kind === 'a4-pages' &&
@@ -878,21 +888,19 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         />
       )}
 
-      {/* Drag grip and selection actions */}
+      {/* Subtle drag grip above the note */}
       {!isMultiSelected && (
         <div
           onPointerDown={(e) => handlePointerDown(e, isGroupedAtScope ? false : true)}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className={`absolute -top-9 left-0 right-0 h-7 flex items-center justify-between px-1.5 cursor-grab active:cursor-grabbing transition-opacity rounded-t-lg ${
+          className={`absolute -top-8 left-0 h-7 w-fit flex items-center px-1.5 cursor-grab active:cursor-grabbing transition-opacity rounded-t-lg ${
             isSelected || isEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
           style={{ pointerEvents: 'auto' }}
         >
           <GripHorizontal size={16} aria-hidden="true" className="shrink-0 text-[var(--ui-muted)]" />
-
-          <ElementQuickActions element={element} />
         </div>
       )}
 

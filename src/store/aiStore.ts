@@ -166,13 +166,18 @@ export const useAiStore = create<AiStore>()(
           // Conversation history so far (errors excluded; the empty model
           // placeholder is filtered by the non-empty text check).
           const history = get().threads.find((t) => t.id === threadId)?.messages ?? [];
+          let attachScreenshot = true;
           const turns: GeminiTurn[] = history
             .filter((m) => (m.status ?? 'done') !== 'error' && m.text.trim().length > 0)
-            .map((m) =>
-              m.role === 'user'
-                ? { role: 'user' as const, text: m.text, imageBase64, imageMime }
-                : { role: 'model' as const, text: m.text }
-            );
+            .map((m) => {
+              const turn: GeminiTurn = { role: m.role, text: m.text };
+              if (attachScreenshot && m.role === 'user') {
+                turn.imageBase64 = imageBase64;
+                turn.imageMime = imageMime;
+                attachScreenshot = false;
+              }
+              return turn;
+            });
 
           if (controller.signal.aborted) {
             finalize(null);

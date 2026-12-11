@@ -1,5 +1,5 @@
 import { save } from '@tauri-apps/plugin-dialog';
-import { writeFile } from '@tauri-apps/plugin-fs';
+import { writeExportFile } from '../services/exportFile';
 import katex from 'katex';
 import { highlightCodeElementsInDom } from './codeHighlight';
 import { sanitizedNoteContent } from './noteHtml';
@@ -11,7 +11,7 @@ import {
   RectElement,
   TextElement,
 } from '../types';
-import { getPageImageUrl } from '../store/imageStore';
+import { acquirePageImageUrl } from '../store/imageStore';
 import { resolveShapeColor, withAlpha } from './color';
 import { computeConnectorGeometry, type ComputedConnectorGeometry } from './connectorGeometry';
 
@@ -612,7 +612,11 @@ function buildPageElement(
       const image = el as PdfPageElement | ImageElement;
       const wrapper = document.createElement('div');
       const isPdf = el.type === 'pdf-page';
-      const radius = isPdf ? 16 * scale : 0;
+      const maxRadius = Math.max(0, Math.min(image.width, image.height) / 2);
+      const rawRadius = isPdf
+        ? 16
+        : Math.max(0, Math.min((el as ImageElement).borderRadius ?? 0, maxRadius));
+      const radius = rawRadius * scale;
       wrapper.style.position = 'absolute';
       wrapper.style.left = `${left}px`;
       wrapper.style.top = `${top}px`;
@@ -620,7 +624,19 @@ function buildPageElement(
       wrapper.style.height = `${image.height * scale}px`;
       wrapper.style.borderRadius = `${radius}px`;
       wrapper.style.overflow = 'hidden';
+      wrapper.style.boxSizing = 'border-box';
       wrapper.style.zIndex = String(el.zIndex);
+      if (!isPdf) {
+        const imgEl = el as ImageElement;
+        const borderW = Math.max(0, imgEl.borderWidth ?? 0);
+        if (borderW > 0) {
+          const borderInk = resolveExportInk(
+            resolveShapeColor(imgEl.borderColor, false),
+            palette.isDark
+          );
+          wrapper.style.border = `${Math.max(1, borderW * scale)}px solid ${borderInk}`;
+        }
+      }
       if (isPdf) {
         wrapper.style.background = palette.placeholder;
         wrapper.style.boxShadow = `0 ${Math.max(1, scale)}px ${Math.max(
@@ -680,6 +696,7 @@ function buildPageElement(
 
 async function loadImageUrls(
   elements: CanvasElement[],
+  releases: Array<() => void>,
   signal?: AbortSignal
 ): Promise<Map<string, string>> {
   const keys = new Set<string>();
@@ -692,7 +709,9 @@ async function loadImageUrls(
 
   for (let i = 0; i < list.length; i++) {
     assertLive(signal);
-    const url = await getPageImageUrl(list[i]);
+    const image = acquirePageImageUrl(list[i]);
+    releases.push(image.release);
+    const url = await image.url;
     if (url) {
       map.set(list[i], url);
       try {
@@ -782,139 +801,145 @@ export async function exportSectionToPdf(
   });
   await nextFrame();
 
-  const imageUrls = await loadImageUrls(elements, signal);
+  const releases: Array<() => void> = [];
+  try {
+    const imageUrls = await loadImageUrls(elements, releases, signal);
 
-  const doc = new jsPDF({
-    orientation: layout.paperWidthMm >= layout.paperHeightMm ? 'landscape' : 'portrait',
-    unit: 'mm',
-    format: [layout.paperWidthMm, layout.paperHeightMm],
-    compress: true,
-  });
+    const doc = new jsPDF({
+      orientation: layout.paperWidthMm >= layout.paperHeightMm ? 'landscape' : 'portrait',
+      unit: 'mm',
+      format: [layout.paperWidthMm, layout.paperHeightMm],
+      compress: true,
+    });
 
-  doc.setProperties({
-    title: `${notebookName} — ${sectionName}`,
-    subject: `${layout.pages.length}-page export from Notebook`,
-    author: 'Notebook',
-    creator: 'Notebook',
-  });
+    doc.setProperties({
+      title: `${notebookName} — ${sectionName}`,
+      subject: `${layout.pages.length}-page export from Notebook`,
+      author: 'Notebook',
+      creator: 'Notebook',
+    });
 
-  const outputWidth = Math.round((layout.paperWidthMm / MM_PER_INCH) * OUTPUT_DPI);
-  const outputScale = outputWidth / layout.paperUnitsW;
-  const pageWidthMm = doc.internal.pageSize.getWidth();
-  const pageHeightMm = doc.internal.pageSize.getHeight();
+    const outputWidth = Math.round((layout.paperWidthMm / MM_PER_INCH) * OUTPUT_DPI);
+    const outputScale = outputWidth / layout.paperUnitsW;
+    const pageWidthMm = doc.internal.pageSize.getWidth();
+    const pageHeightMm = doc.internal.pageSize.getHeight();
 
-  for (let index = 0; index < layout.pages.length; index++) {
+    for (let index = 0; index < layout.pages.length; index++) {
+      assertLive(signal);
+
+      const page = layout.pages[index];
+      onProgress?.({
+        phase: 'rendering',
+        done: index,
+        total: layout.pages.length,
+        message: `Rendering page ${index + 1} of ${layout.pages.length}…`,
+      });
+      await nextFrame();
+      assertLive(signal);
+
+      const pageElement = buildPageElement(
+        page,
+        layout,
+        {
+          notebookName,
+          sectionName,
+          includeHeader,
+          includePageNumbers,
+          pageNumber: index + 1,
+          totalPages: layout.pages.length,
+        },
+        imageUrls,
+        palette
+      );
+
+      document.body.appendChild(pageElement);
+
+      try {
+        // Make sure every <img> has decoded before html2canvas snapshots the page.
+        const pending = Array.from(pageElement.querySelectorAll('img')).map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                img.onload = () => resolve();
+                img.onerror = () => resolve();
+              })
+        );
+        await Promise.all(pending);
+
+        const canvas = await html2canvas(pageElement, {
+          backgroundColor: palette.background,
+          scale: outputScale,
+          logging: false,
+          useCORS: true,
+          imageTimeout: 15_000,
+          onclone: (cloned) => {
+            // The export palette replaces the app theme, including in dark mode.
+            cloned.documentElement.classList.remove('dark');
+          },
+        });
+
+        const context = canvas.getContext('2d');
+        if (context) {
+          const ratio = canvas.width / layout.paperUnitsW;
+          context.save();
+          context.setTransform(ratio, 0, 0, ratio, 0, 0);
+          context.beginPath();
+          context.rect(
+            layout.marginUnits.left,
+            layout.marginUnits.top,
+            layout.contentUnits.width,
+            layout.contentUnits.height
+          );
+          context.clip();
+          const arrows = new Map<string, ArrowElement>();
+          for (const el of page.elements) {
+            if (el.type === 'arrow') arrows.set(el.id, el);
+          }
+          for (const arrow of arrows.values()) {
+            drawArrow(
+              context,
+              arrow,
+              page.region.left,
+              page.region.top,
+              page.scale,
+              palette.isDark,
+              palette.background
+            );
+          }
+          context.restore();
+        }
+
+        if (index > 0) doc.addPage();
+        const dataUrl = canvas.toDataURL('image/png');
+        doc.addImage(dataUrl, 'PNG', 0, 0, pageWidthMm, pageHeightMm, undefined, 'FAST');
+
+        // Release the large backing store as soon as the page is embedded.
+        canvas.width = 0;
+        canvas.height = 0;
+      } finally {
+        pageElement.remove();
+      }
+    }
+
     assertLive(signal);
-
-    const page = layout.pages[index];
     onProgress?.({
-      phase: 'rendering',
-      done: index,
+      phase: 'saving',
+      done: layout.pages.length,
       total: layout.pages.length,
-      message: `Rendering page ${index + 1} of ${layout.pages.length}…`,
+      message: 'Saving PDF…',
     });
     await nextFrame();
     assertLive(signal);
 
-    const pageElement = buildPageElement(
-      page,
-      layout,
-      {
-        notebookName,
-        sectionName,
-        includeHeader,
-        includePageNumbers,
-        pageNumber: index + 1,
-        totalPages: layout.pages.length,
-      },
-      imageUrls,
-      palette
-    );
-
-    document.body.appendChild(pageElement);
-
-    try {
-      // Make sure every <img> has decoded before html2canvas snapshots the page.
-      const pending = Array.from(pageElement.querySelectorAll('img')).map((img) =>
-        img.complete
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              img.onload = () => resolve();
-              img.onerror = () => resolve();
-            })
-      );
-      await Promise.all(pending);
-
-      const canvas = await html2canvas(pageElement, {
-        backgroundColor: palette.background,
-        scale: outputScale,
-        logging: false,
-        useCORS: true,
-        imageTimeout: 15_000,
-        onclone: (cloned) => {
-          // The export palette replaces the app theme, including in dark mode.
-          cloned.documentElement.classList.remove('dark');
-        },
-      });
-
-      const context = canvas.getContext('2d');
-      if (context) {
-        const ratio = canvas.width / layout.paperUnitsW;
-        context.save();
-        context.setTransform(ratio, 0, 0, ratio, 0, 0);
-        context.beginPath();
-        context.rect(
-          layout.marginUnits.left,
-          layout.marginUnits.top,
-          layout.contentUnits.width,
-          layout.contentUnits.height
-        );
-        context.clip();
-        const arrows = new Map<string, ArrowElement>();
-        for (const el of page.elements) {
-          if (el.type === 'arrow') arrows.set(el.id, el);
-        }
-        for (const arrow of arrows.values()) {
-          drawArrow(
-            context,
-            arrow,
-            page.region.left,
-            page.region.top,
-            page.scale,
-            palette.isDark,
-            palette.background
-          );
-        }
-        context.restore();
-      }
-
-      if (index > 0) doc.addPage();
-      const dataUrl = canvas.toDataURL('image/png');
-      doc.addImage(dataUrl, 'PNG', 0, 0, pageWidthMm, pageHeightMm, undefined, 'FAST');
-
-      // Release the large backing store as soon as the page is embedded.
-      canvas.width = 0;
-      canvas.height = 0;
-    } finally {
-      pageElement.remove();
+    if (isTauri && savePath) {
+      const buffer = doc.output('arraybuffer');
+      await writeExportFile(savePath, new Uint8Array(buffer));
+    } else {
+      doc.save(filename);
     }
+
+    return { saved: true, pages: layout.pages.length };
+  } finally {
+    releases.forEach((release) => release());
   }
-
-  assertLive(signal);
-  onProgress?.({
-    phase: 'saving',
-    done: layout.pages.length,
-    total: layout.pages.length,
-    message: 'Saving PDF…',
-  });
-  await nextFrame();
-
-  if (isTauri && savePath) {
-    const buffer = doc.output('arraybuffer');
-    await writeFile(savePath, new Uint8Array(buffer));
-  } else {
-    doc.save(filename);
-  }
-
-  return { saved: true, pages: layout.pages.length };
 }

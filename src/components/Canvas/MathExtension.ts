@@ -8,7 +8,10 @@ interface MathEditPopoverOptions {
   onSave: (nextLatex: string) => void;
   onDelete: () => void;
   onClose: () => void;
+  onDispose: () => void;
 }
+
+let disposeActivePopover: (() => void) | undefined;
 
 /**
  * Lightweight inline editor popover for editing KaTeX LaTeX expressions inside a note.
@@ -21,9 +24,9 @@ function openMathEditPopover({
   onSave,
   onDelete,
   onClose,
+  onDispose,
 }: MathEditPopoverOptions): () => void {
-  const existing = document.querySelectorAll('[data-math-popover]');
-  existing.forEach((el) => el.remove());
+  disposeActivePopover?.();
 
   const popover = document.createElement('div');
   popover.setAttribute('data-math-popover', 'true');
@@ -114,13 +117,14 @@ function openMathEditPopover({
   field.addEventListener('keydown', (e) => {
     e.stopPropagation();
     const event = e as KeyboardEvent;
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       cleanup();
       onClose();
       return;
     }
-    if (event.key === 'Enter' && (!displayMode || event.metaKey || event.ctrlKey || !event.shiftKey)) {
+    if (event.key === 'Enter' && (!displayMode || event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       commit();
     }
@@ -143,11 +147,15 @@ function openMathEditPopover({
     cleaned = true;
     window.removeEventListener('pointerdown', onOutsidePointerDown, true);
     popover.remove();
+    if (disposeActivePopover === cleanup) disposeActivePopover = undefined;
+    onDispose();
   };
 
+  disposeActivePopover = cleanup;
   anchor.appendChild(popover);
   window.addEventListener('pointerdown', onOutsidePointerDown, true);
   requestAnimationFrame(() => {
+    if (!field.isConnected) return;
     field.focus();
     field.select();
   });
@@ -224,21 +232,21 @@ export const InlineMath = Node.create({
           initialLatex: String(currentNode.attrs.latex ?? ''),
           displayMode: false,
           onSave: (nextLatex) => {
-            closePopover = null;
+            const pos = getPos();
+            if (typeof pos !== 'number' || view.isDestroyed) return;
             const tr = view.state.tr.setNodeMarkup(pos, undefined, { ...currentNode.attrs, latex: nextLatex });
             view.dispatch(tr);
             view.focus();
           },
           onDelete: () => {
-            closePopover = null;
+            const pos = getPos();
+            if (typeof pos !== 'number' || view.isDestroyed) return;
             const tr = view.state.tr.delete(pos, pos + currentNode.nodeSize);
             view.dispatch(tr);
             view.focus();
           },
-          onClose: () => {
-            closePopover = null;
-            view.focus();
-          },
+          onClose: () => { if (!view.isDestroyed) view.focus(); },
+          onDispose: () => { closePopover = null; },
         });
       };
 
@@ -346,21 +354,21 @@ export const BlockMath = Node.create({
           initialLatex: String(currentNode.attrs.latex ?? ''),
           displayMode: true,
           onSave: (nextLatex) => {
-            closePopover = null;
+            const pos = getPos();
+            if (typeof pos !== 'number' || view.isDestroyed) return;
             const tr = view.state.tr.setNodeMarkup(pos, undefined, { ...currentNode.attrs, latex: nextLatex });
             view.dispatch(tr);
             view.focus();
           },
           onDelete: () => {
-            closePopover = null;
+            const pos = getPos();
+            if (typeof pos !== 'number' || view.isDestroyed) return;
             const tr = view.state.tr.delete(pos, pos + currentNode.nodeSize);
             view.dispatch(tr);
             view.focus();
           },
-          onClose: () => {
-            closePopover = null;
-            view.focus();
-          },
+          onClose: () => { if (!view.isDestroyed) view.focus(); },
+          onDispose: () => { closePopover = null; },
         });
       });
 

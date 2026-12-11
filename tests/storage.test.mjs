@@ -12,7 +12,7 @@ function storageFixture() {
   let activeWrites = 0;
   let maxActiveWrites = 0;
   let writeCount = 0;
-  let failNextRename = false;
+  let failRenameTo = null;
   const fs = {
     BaseDirectory: { Document: 1 },
     exists: async (path) => files.has(path) || directories.has(path),
@@ -30,9 +30,24 @@ function storageFixture() {
       activeWrites--;
     },
     rename: async (source, destination) => {
-      if (failNextRename) {
-        failNextRename = false;
+      if (failRenameTo === true || failRenameTo === destination) {
+        failRenameTo = null;
         throw new Error('simulated rename failure');
+      }
+      if (directories.has(source)) {
+        for (const directory of [...directories]) {
+          if (directory === source || directory.startsWith(`${source}/`)) {
+            directories.delete(directory);
+            directories.add(destination + directory.slice(source.length));
+          }
+        }
+        for (const [file, bytes] of [...files]) {
+          if (file.startsWith(`${source}/`)) {
+            files.delete(file);
+            files.set(destination + file.slice(source.length), bytes);
+          }
+        }
+        return;
       }
       if (!files.has(source)) throw new Error('missing source file');
       files.set(destination, files.get(source));
@@ -57,7 +72,7 @@ function storageFixture() {
     storage: module.exports, files, directories,
     getMaxWrites: () => maxActiveWrites,
     getWriteCount: () => writeCount,
-    failReplacement: () => { failNextRename = true; },
+    failReplacement: (destination = true) => { failRenameTo = destination; },
   };
 }
 
@@ -186,4 +201,44 @@ test('workspace organization metadata is atomically saved and loaded', async () 
   assert.equal(await storage.saveWorkspaceOrganization(organization), true);
   assert.deepEqual(await storage.loadWorkspaceOrganization(), organization);
   assert.ok(files.has('Notebook/workspace.json'));
+});
+
+test('failed attachment cleanup stays inside the named notebook', async () => {
+  const { storage, files, directories } = storageFixture();
+  directories.add('Notebook/other');
+  files.set('Notebook/other/images/img_shared.jpg', Uint8Array.of(1));
+  await storage.deleteImageFromDisk('img:shared', 'missing');
+  assert.deepEqual(files.get('Notebook/other/images/img_shared.jpg'), Uint8Array.of(1));
+});
+
+test('desktop archive files are published together and failed imports leave no folder', async () => {
+  const { storage, files, directories, failReplacement } = storageFixture();
+  storage.setMetadataWritesEnabled(true);
+  const original = notebook('one', 'Original');
+  const assets = new Map([['img:one', new Blob(['image'])], ['pdftext:one', new Blob(['{}'])]]);
+  failReplacement();
+  await assert.rejects(storage.saveImportedNotebook(original, assets), /Could not write/);
+  assert.deepEqual([...directories], ['Notebook']);
+  assert.deepEqual([...files], []);
+  failReplacement('Notebook/folder');
+  await assert.rejects(storage.saveImportedNotebook(original, assets), /simulated rename failure/);
+  assert.deepEqual([...directories], ['Notebook']);
+  assert.deepEqual([...files], []);
+  await storage.saveImportedNotebook(original, assets);
+  assert.deepEqual([...files.keys()].sort(), [
+    'Notebook/folder/images/img_one.jpg',
+    'Notebook/folder/images/pdftext_one.json',
+    'Notebook/folder/notebook.json',
+  ]);
+  assert.equal((await storage.loadAllNotebooksFromDisk())[0].id, 'one');
+  await assert.rejects(storage.saveImportedNotebook(notebook('two', 'Collision'), assets), /already exists/);
+  assert.equal((await storage.loadAllNotebooksFromDisk())[0].id, 'one');
+});
+
+test('startup ignores metadata in an interrupted archive staging folder', async () => {
+  const { storage, files, directories } = storageFixture();
+  const stage = 'Notebook/.notebook-import-ea7fba01-4d4f-46ef-96dc-62bbfb458fe2';
+  directories.add(stage);
+  files.set(`${stage}/notebook.json`, new TextEncoder().encode(JSON.stringify(notebook('staged', 'Incomplete'))));
+  assert.deepEqual(await storage.loadAllNotebooksFromDisk(), []);
 });

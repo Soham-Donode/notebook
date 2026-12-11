@@ -43,7 +43,8 @@ export default defineConfig(async () => ({
   // Vite 8's Rolldown optimizer handles TLA natively, so it only needs to be
   // explicitly pre-bundled. (The old esbuildOptions override is deprecated.)
   optimizeDeps: {
-    include: ['pdfjs-dist'],
+    // Keep the PowerPoint text transform active while adapting its CommonJS dependencies.
+    include: ['pdfjs-dist', 'pptx-preview > jszip', 'pptx-preview > lodash'],
     exclude: ['pptx-preview'],
   },
   build: {

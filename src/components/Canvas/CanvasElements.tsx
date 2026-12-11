@@ -1,7 +1,10 @@
 import { memo, useCallback } from 'react';
-import { useNotesStore } from '../../store/useNotesStore';
 import { useVisibleElements } from '../../hooks/useVisibleElements';
 import { screenToCanvas } from '../../utils/canvasMath';
+import {
+  getPaneViewportImperative,
+  usePaneContext,
+} from '../Workspace/PaneContext';
 import { TextCard } from './TextCard';
 import { PdfPageCard } from './PdfPageCard';
 import { ImageCard } from './ImageCard';
@@ -15,32 +18,25 @@ interface CanvasElementsProps {
   onDoubleClickCanvas?: (canvasX: number, canvasY: number) => void;
 }
 
-/**
- * Memoized component that renders all visible canvas elements.
- * 
- * This component subscribes to elements via useVisibleElements (which has
- * built-in viewport culling and hysteresis), and is memo-wrapped so that
- * viewport-only changes in the parent Canvas component do NOT cause
- * re-renders of any element cards.
- */
 const CanvasElementsInner = ({ onDoubleClickCanvas }: CanvasElementsProps) => {
+  const { paneId, tabId, notebookId, sectionId, containerRef } = usePaneContext();
   const visibleElements = useVisibleElements();
 
   // Stable callback for locked PDF/Image double-click → create text at click point
   const handleDoubleClickLocked = useCallback(
     (clientX: number, clientY: number) => {
-      const state = useNotesStore.getState();
-      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-      const section = nb?.sections.find((s) => s.id === state.activeSectionId);
-      if (!section) return;
-
-      const rect = document.getElementById('infinite-canvas-container')?.getBoundingClientRect();
-      if (!rect) return;
-
-      const coords = screenToCanvas(clientX, clientY, section.viewport, rect);
+      const container =
+        containerRef.current ??
+        document.querySelector<HTMLElement>(
+          `[data-pane-id="${paneId}"] [data-canvas-container="true"]`
+        );
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const viewport = getPaneViewportImperative(paneId, tabId, notebookId, sectionId);
+      const coords = screenToCanvas(clientX, clientY, viewport, rect);
       onDoubleClickCanvas?.(coords.x, coords.y);
     },
-    [onDoubleClickCanvas]
+    [paneId, tabId, notebookId, sectionId, containerRef, onDoubleClickCanvas]
   );
 
   return (

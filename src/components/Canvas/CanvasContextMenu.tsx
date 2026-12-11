@@ -41,9 +41,15 @@ import {
   Star,
   Pin,
 } from '../Common/Icons';
-import { CanvasElement, ConnectorLineStyle, ConnectorRouting } from '../../types';
+import { CanvasElement, ConnectorLineStyle, ConnectorRouting, ImageElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
+import {
+  getPaneSectionImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+} from '../Workspace/PaneContext';
 import {
   alignSelection,
   bringElementsToFront,
@@ -157,14 +163,13 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
       cancelled = true;
     };
   }, []);
-  const activeSectionElements = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const sec = nb?.sections.find((s) => s.id === state.activeSectionId);
-    return sec?.elements ?? [];
-  });
+  const { paneId, tabId, notebookId, sectionId } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
+  const paneSection = usePaneSection();
+  const activeSectionElements = paneSection?.elements ?? [];
   const activeElementCount = activeSectionElements.length;
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
-  const selection = element ? getSelectedElements(element) : [];
+  const activeGroupId = usePaneUiSelector((ui) => ui.activeGroupId);
+  const selection = element ? getSelectedElements(element, paneTarget) : [];
   const selectionIds = selection.map((item) => item.id);
   const canGroup = canGroupSelection(activeSectionElements, selectionIds, activeGroupId);
   const canUngroup = canUngroupSelection(activeSectionElements, selectionIds, activeGroupId);
@@ -229,7 +234,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
 
   const handleCut = () => {
     copyElements(selection);
-    removeElements(selection);
+    removeElements(selection, paneTarget);
   };
 
   const lockableSelection = selection.filter(
@@ -243,7 +248,8 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     if (lockableSelection.length === 0) return;
     useNotesStore.getState().setElementsLocked(
       lockableSelection.map((item) => item.id),
-      isLocked
+      isLocked,
+      paneTarget
     );
   };
 
@@ -260,37 +266,35 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
   };
 
   const handleSelectAll = () => {
-    const state = useNotesStore.getState();
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const sec = nb?.sections.find((s) => s.id === state.activeSectionId);
+    const sec = getPaneSectionImperative(notebookId, sectionId);
     if (!sec) return;
-    useUiStore.getState().setSelectedIds(sec.elements.map((el) => el.id));
+    useUiStore.getState().setSelectedIds(sec.elements.map((el) => el.id), paneId);
   };
 
   const handleEdit = () => {
     if (!element || element.type !== 'text') return;
     const gids = getElementGroupIds(element);
     if (gids.length > 0) {
-      useUiStore.getState().setActiveGroupId(gids[gids.length - 1]);
+      useUiStore.getState().setActiveGroupId(gids[gids.length - 1], paneId);
     }
-    useUiStore.getState().setSelectedId(element.id);
-    useUiStore.getState().setEditingId(element.id);
+    useUiStore.getState().setSelectedId(element.id, paneId);
+    useUiStore.getState().setEditingId(element.id, paneId);
   };
 
   const handleExitGroup = () => {
     if (!activeGroupId) return;
     const parent = getParentGroupId(activeSectionElements, activeGroupId);
     const members = getGroupMemberElements(activeSectionElements, activeGroupId);
-    useUiStore.getState().setActiveGroupId(parent);
+    useUiStore.getState().setActiveGroupId(parent, paneId);
     if (members.length > 0) {
-      useUiStore.getState().setSelectedIds(members.map((m) => m.id));
+      useUiStore.getState().setSelectedIds(members.map((m) => m.id), paneId);
     }
   };
 
   const toggleNoteFlag = (flag: 'favorite' | 'pinned') => {
-    const { activeNotebookId, activeSectionId, toggleNoteFlag } = useNotesStore.getState();
-    if (element?.type !== 'text' || !activeNotebookId || !activeSectionId) return;
-    toggleNoteFlag(activeNotebookId, activeSectionId, element.id, flag);
+    const { toggleNoteFlag } = useNotesStore.getState();
+    if (element?.type !== 'text' || !notebookId || !sectionId) return;
+    toggleNoteFlag(notebookId, sectionId, element.id, flag);
   };
 
   const selectedArrows = selection.filter(
@@ -302,9 +306,38 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     useUiStore.getState().setShapeDefaults(patch);
     useNotesStore.getState().updateElementsBatch(
       selectedArrows.map((a) => ({ id: a.id, patch })),
-      true
+      true,
+      paneTarget
     );
   };
+
+  const selectedImages = selection.filter(
+    (item): item is ImageElement => item.type === 'image'
+  );
+
+  const updateSelectedImages = (
+    updater: Partial<ImageElement> | ((img: ImageElement) => Partial<ImageElement>)
+  ) => {
+    if (selectedImages.length === 0) return;
+    useNotesStore.getState().updateElementsBatch(
+      selectedImages.map((img) => ({
+        id: img.id,
+        patch: typeof updater === 'function' ? updater(img) : updater,
+      })),
+      true,
+      paneTarget
+    );
+  };
+
+  const imageBorderColors: Array<{ label: string; value: string | undefined }> = [
+    { label: 'Default', value: undefined },
+    { label: 'Red', value: '#EF4444' },
+    { label: 'Amber', value: '#F59E0B' },
+    { label: 'Green', value: '#10B981' },
+    { label: 'Blue', value: '#3B82F6' },
+    { label: 'Purple', value: '#8B5CF6' },
+    { label: 'Gray', value: '#6B7280' },
+  ];
 
   return (
     <div
@@ -347,8 +380,8 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                 icon={<Type size={14} />}
                 label={element.label ? 'Edit label' : 'Add label'}
                 onClick={run(() => {
-                  useUiStore.getState().setSelectedId(element.id);
-                  window.dispatchEvent(new CustomEvent('notebook-edit-arrow-label', { detail: { id: element.id } }));
+                  useUiStore.getState().setSelectedId(element.id, paneId);
+                  window.dispatchEvent(new CustomEvent('notebook-edit-arrow-label', { detail: { id: element.id, paneId } }));
                 })}
               />
               <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
@@ -409,6 +442,142 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             </>
           )}
 
+          {selectedImages.length > 0 && (() => {
+            const firstImage = selectedImages[0];
+            const activeRadius = Math.round(firstImage.borderRadius ?? 0);
+            const activeBorderWidth = firstImage.borderWidth ?? 0;
+            const activeBorderColor = firstImage.borderColor;
+            const customColorValue = activeBorderColor ?? '#3B82F6';
+            const radiusPresets: Array<{ label: string; value: number | 'full' }> = [
+              { label: '0', value: 0 },
+              { label: '12', value: 12 },
+              { label: '24', value: 24 },
+              { label: 'Full', value: 'full' },
+            ];
+            const widthPresets = [0, 2, 4, 8];
+
+            return (
+              <>
+                <div className="px-3 py-1.5" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                      Corner radius
+                    </span>
+                    <span className="text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                      {activeRadius}px
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 mb-2.5">
+                    {radiusPresets.map((preset) => {
+                      const targetForFirst =
+                        preset.value === 'full'
+                          ? Math.round(Math.min(firstImage.width, firstImage.height) / 2)
+                          : preset.value;
+                      const isActive = Math.abs(activeRadius - targetForFirst) <= 1;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            updateSelectedImages((img) => ({
+                              borderRadius:
+                                preset.value === 'full'
+                                  ? Math.round(Math.min(img.width, img.height) / 2)
+                                  : preset.value,
+                            }))
+                          }
+                          className={`px-1.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                            isActive
+                              ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                              : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                      Border
+                    </span>
+                    <span className="text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                      {activeBorderWidth > 0 ? `${activeBorderWidth}px` : 'None'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 mb-2">
+                    {widthPresets.map((w) => {
+                      const isActive = activeBorderWidth === w;
+                      return (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => updateSelectedImages({ borderWidth: w })}
+                          className={`px-1.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                            isActive
+                              ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                              : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                          }`}
+                        >
+                          {w === 0 ? 'None' : `${w}px`}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    {imageBorderColors.map((swatch) => {
+                      const isSelected =
+                        activeBorderWidth > 0 && activeBorderColor === swatch.value;
+                      return (
+                        <button
+                          key={swatch.label}
+                          type="button"
+                          title={swatch.label}
+                          onClick={() =>
+                            updateSelectedImages((img) => ({
+                              borderColor: swatch.value,
+                              borderWidth: img.borderWidth && img.borderWidth > 0 ? img.borderWidth : 2,
+                            }))
+                          }
+                          className={`w-5 h-5 rounded-full border transition-transform hover:scale-110 ${
+                            swatch.value === undefined
+                              ? 'bg-neutral-900 dark:bg-neutral-100 border-black/20 dark:border-white/25'
+                              : 'border-black/15 dark:border-white/20'
+                          } ${isSelected ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-neutral-900' : ''}`}
+                          style={swatch.value ? { backgroundColor: swatch.value } : undefined}
+                        />
+                      );
+                    })}
+                    <label
+                      title="Custom border color"
+                      className="relative w-5 h-5 rounded-full border border-black/15 dark:border-white/25 overflow-hidden cursor-pointer shrink-0"
+                      style={{
+                        background:
+                          'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ef4444)',
+                      }}
+                    >
+                      <input
+                        type="color"
+                        value={customColorValue}
+                        onChange={(e) => {
+                          const nextColor = e.target.value;
+                          updateSelectedImages((img) => ({
+                            borderColor: nextColor,
+                            borderWidth: img.borderWidth && img.borderWidth > 0 ? img.borderWidth : 2,
+                          }));
+                        }}
+                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <Separator />
+              </>
+            );
+          })()}
+
           <MenuItem icon={<Scissors size={14} />} label="Cut" shortcut="⌘X" onClick={run(handleCut)} />
           <MenuItem
             icon={<Copy size={14} />}
@@ -420,13 +589,13 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             icon={<ClipboardPaste size={14} />}
             label="Paste here"
             disabled={!hasClipboard}
-            onClick={run(() => void pasteFromClipboard({ anchor: element }))}
+            onClick={run(() => void pasteFromClipboard({ anchor: element }, paneTarget))}
           />
           <MenuItem
             icon={<CopyPlus size={14} />}
             label="Duplicate"
             shortcut="⌘D"
-            onClick={run(() => duplicateElements(selection))}
+            onClick={run(() => duplicateElements(selection, paneTarget))}
           />
 
           {(canGroup || canUngroup || selectedGroupId || activeGroupId) && (
@@ -437,7 +606,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                   icon={<Group size={14} />}
                   label="Group"
                   shortcut="⌘G"
-                  onClick={run(() => groupSelection(selection))}
+                  onClick={run(() => groupSelection(selection, paneTarget))}
                 />
               )}
               {canUngroup && (
@@ -445,7 +614,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                   icon={<Ungroup size={14} />}
                   label="Ungroup"
                   shortcut="⇧⌘G"
-                  onClick={run(() => ungroupSelection(selection))}
+                  onClick={run(() => ungroupSelection(selection, paneTarget))}
                 />
               )}
               {selectedGroupId && selectedGroupId !== activeGroupId && (
@@ -453,7 +622,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                   icon={<FolderOpen size={14} />}
                   label="Enter group"
                   shortcut="↵"
-                  onClick={run(() => enterGroupFromElement(element))}
+                  onClick={run(() => enterGroupFromElement(element, paneTarget))}
                 />
               )}
               {activeGroupId && (
@@ -481,7 +650,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                     type="button"
                     title={label}
                     aria-label={label}
-                    onClick={run(() => alignSelection(kind, selection))}
+                    onClick={run(() => alignSelection(kind, selection, paneTarget))}
                     className="h-7 rounded-md flex items-center justify-center text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition cursor-pointer"
                   >
                     <Icon size={13} />
@@ -493,12 +662,12 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                   <MenuItem
                     icon={<AlignHorizontalSpaceAround size={14} />}
                     label="Distribute horizontally"
-                    onClick={run(() => distributeSelection('horizontal', selection))}
+                    onClick={run(() => distributeSelection('horizontal', selection, paneTarget))}
                   />
                   <MenuItem
                     icon={<AlignVerticalSpaceAround size={14} />}
                     label="Distribute vertically"
-                    onClick={run(() => distributeSelection('vertical', selection))}
+                    onClick={run(() => distributeSelection('vertical', selection, paneTarget))}
                   />
                 </>
               )}
@@ -509,12 +678,12 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           <MenuItem
             icon={<CornerUpRight size={14} />}
             label="Bring to front"
-            onClick={run(() => bringElementsToFront(selection))}
+            onClick={run(() => bringElementsToFront(selection, paneTarget))}
           />
           <MenuItem
             icon={<CornerDownRight size={14} />}
             label="Send to back"
-            onClick={run(() => sendElementsToBack(selection))}
+            onClick={run(() => sendElementsToBack(selection, paneTarget))}
           />
 
           {lockableSelection.length > 0 && (
@@ -544,7 +713,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             label="Delete"
             shortcut="⌫"
             danger
-            onClick={run(() => removeElements(selection))}
+            onClick={run(() => removeElements(selection, paneTarget))}
           />
         </>
       ) : (
@@ -553,7 +722,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             icon={<ClipboardPaste size={14} />}
             label="Paste"
             disabled={!hasClipboard}
-            onClick={run(() => void pasteFromClipboard({ point: { x: canvasX, y: canvasY } }))}
+            onClick={run(() => void pasteFromClipboard({ point: { x: canvasX, y: canvasY } }, paneTarget))}
           />
           <MenuItem
             icon={<MousePointer2 size={14} />}
@@ -574,7 +743,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             icon={<RotateCcw size={14} />}
             label="Reset view"
             shortcut="⌘0"
-            onClick={run(() => useNotesStore.getState().resetViewport())}
+            onClick={run(() => useNotesStore.getState().resetViewport(paneTarget))}
           />
         </>
       )}

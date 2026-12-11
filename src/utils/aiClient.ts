@@ -122,6 +122,7 @@ export async function streamGemini(options: StreamGeminiOptions): Promise<string
   let full = '';
   let pending = '';
   let lastFlush = 0;
+  let responseLength = 0;
 
   const flush = (force = false) => {
     if (!pending) return;
@@ -151,7 +152,11 @@ export async function streamGemini(options: StreamGeminiOptions): Promise<string
     const parts = parsed?.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {
       for (const part of parts) {
-        if (typeof part?.text === 'string') pending += part.text;
+        if (typeof part?.text === 'string') {
+          responseLength += part.text.length;
+          if (responseLength > 2 * 1024 * 1024) throw new Error('The model response exceeded the streaming limit.');
+          pending += part.text;
+        }
       }
     }
     flush();

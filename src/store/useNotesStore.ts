@@ -6,10 +6,12 @@ import {
   type A4PageMeta,
   type A4PageStyle,
   type CanvasElement,
+  type EditorWorkspaceLayout,
   type FolderColor,
   type Notebook,
   type NotebookResource,
   type PageSettings,
+  type PaneDropZone,
   DEFAULT_A4_CONFIG,
   DEFAULT_PAGE_SETTINGS,
   SCHEMA_VERSION,
@@ -22,6 +24,26 @@ import {
 } from '../types.ts';
 import { calculateTargetZoom, getCanvasWorkArea } from '../utils/canvasMath.ts';
 import {
+  EMPTY_EDITOR_LAYOUT,
+  activateTabInLayout,
+  closeOtherTabsInLayout,
+  closePaneInLayout,
+  closeTabInLayout,
+  findLeaf,
+  getActiveLeaf,
+  getActiveTab,
+  getAllLeaves,
+  movePaneToSplitInLayout,
+  moveTabToPaneInLayout,
+  moveTabToSplitInLayout,
+  openSectionInPane,
+  reconcileEditorLayout,
+  resolveActiveSelection,
+  setSplitSizesInLayout,
+  splitPaneWithSection,
+  updateTabInLayout,
+} from '../utils/editorLayout.ts';
+import {
   saveNotebooksToDisk,
   saveNotebookToDisk,
   loadNotebooksFromDisk,
@@ -29,6 +51,7 @@ import {
   getNotebookFolderName,
   saveImageToDisk,
   setNotebookTrashed,
+  allowNotebookWrites,
   isTauriEnvironment,
   setMetadataWritesEnabled,
   sanitizeFolderName,
@@ -56,7 +79,13 @@ import {
 } from '../utils/a4Pages.ts';
 
 const MAX_UNDO_STEPS = 50;
+export const FLUSH_WORKSPACE_EDITS_EVENT = 'notebook-flush-workspace-edits';
+const notebooksBeingTrashed = new Set<string>();
 let trashOperationInProgress = false;
+
+export function notebookFileOperationInProgress(): boolean {
+  return trashOperationInProgress || notebooksBeingTrashed.size > 0;
+}
 
 type SectionUndoSnapshot =
   | CanvasElement[]
@@ -89,8 +118,99 @@ function applyUndoSnapshot(section: Section, entry: SectionUndoSnapshot): Sectio
   return {
     ...section,
     elements: entry.elements,
-    ...(entry.a4Pages !== undefined ? { a4Pages: entry.a4Pages } : {}),
-    ...(entry.a4Config !== undefined ? { a4Config: entry.a4Config } : {}),
+    a4Pages: entry.a4Pages,
+    a4Config: entry.a4Config,
+  };
+}
+
+export interface StoreSectionTarget {
+  notebookId?: string;
+  sectionId?: string;
+  paneId?: string;
+  tabId?: string;
+}
+
+function resolveSectionTarget(state: NotesState, target?: StoreSectionTarget): {
+  notebookId: string | null;
+  sectionId: string | null;
+  paneId: string | null;
+  tabId: string | null;
+} {
+  if (target?.paneId) {
+    const leaf = findLeaf(state.editorLayout.root, target.paneId);
+    const tab = target.tabId ? leaf?.tabs.find((t) => t.id === target.tabId) : getActiveTab(leaf);
+    if (tab && (!target.sectionId || tab.sectionId === target.sectionId) &&
+        (!target.notebookId || tab.notebookId === target.notebookId)) {
+      return {
+        notebookId: target.notebookId ?? tab.notebookId,
+        sectionId: target.sectionId ?? tab.sectionId,
+        paneId: leaf?.id ?? target.paneId,
+        tabId: tab.id,
+      };
+    }
+  }
+  if (target?.notebookId && target?.sectionId) {
+    const activeLeaf = getActiveLeaf(state.editorLayout);
+    const activeTab = getActiveTab(activeLeaf);
+    return {
+      notebookId: target.notebookId,
+      sectionId: target.sectionId,
+      paneId: target.paneId ?? activeLeaf?.id ?? null,
+      tabId:
+        target.tabId ??
+        (activeTab?.notebookId === target.notebookId && activeTab?.sectionId === target.sectionId
+          ? activeTab.id
+          : null),
+    };
+  }
+  if (target?.sectionId) {
+    const foundNb = state.notebooks.find((nb) =>
+      nb.sections.some((sec) => sec.id === target.sectionId)
+    );
+    return {
+      notebookId: target.notebookId ?? foundNb?.id ?? state.activeNotebookId,
+      sectionId: target.sectionId,
+      paneId: target.paneId ?? state.editorLayout.activePaneId,
+      tabId: target.tabId ?? null,
+    };
+  }
+  if (target?.paneId || target?.tabId || target?.notebookId) {
+    return { notebookId: null, sectionId: null, paneId: null, tabId: null };
+  }
+  const active = resolveActiveSelection(state.editorLayout);
+  if (active.activeNotebookId && active.activeSectionId) {
+    return {
+      notebookId: active.activeNotebookId,
+      sectionId: active.activeSectionId,
+      paneId: active.activePaneId,
+      tabId: active.activeTab?.id ?? null,
+    };
+  }
+  return {
+    notebookId: state.activeNotebookId,
+    sectionId: state.activeSectionId,
+    paneId: state.editorLayout.activePaneId,
+    tabId: null,
+  };
+}
+
+function syncLayoutUpdate(
+  nextLayout: EditorWorkspaceLayout,
+  keepWorkspaceClosed = false
+): {
+  editorLayout: EditorWorkspaceLayout;
+  activeNotebookId?: string | null;
+  activeSectionId?: string | null;
+} {
+  const resolved = resolveActiveSelection(nextLayout);
+  useUiStore.getState().syncActivePane(resolved.activePaneId);
+  if (keepWorkspaceClosed) {
+    return { editorLayout: nextLayout };
+  }
+  return {
+    editorLayout: nextLayout,
+    activeNotebookId: resolved.activeNotebookId,
+    activeSectionId: resolved.activeSectionId,
   };
 }
 
@@ -103,6 +223,7 @@ interface NotesState {
   expandedGroups: Record<string, boolean>;
   activeNotebookId: string | null;
   activeSectionId: string | null;
+  editorLayout: EditorWorkspaceLayout;
 
   // In-memory undo/redo stacks (not persisted)
   undoStacks: Record<string, SectionUndoSnapshot[]>;
@@ -129,14 +250,14 @@ interface NotesState {
     name?: string,
     options?: { kind?: SectionKind; orientation?: A4Orientation; pageStyle?: A4PageStyle }
   ) => Section;
-  setSectionScrollState: (sectionId: string, scrollTop: number, activePageId?: string) => void;
-  setSectionFitMode: (sectionId: string, fitMode: NonNullable<A4DocumentConfig['fitMode']>) => void;
+  setSectionScrollState: (sectionId: string, scrollTop: number, activePageId?: string, target?: StoreSectionTarget) => void;
+  setSectionFitMode: (sectionId: string, fitMode: NonNullable<A4DocumentConfig['fitMode']>, target?: StoreSectionTarget) => void;
   updateA4Config: (notebookId: string, sectionId: string, patch: Partial<A4DocumentConfig>) => void;
   updateA4PageMeta: (notebookId: string, sectionId: string, pageIndex: number, patch: Partial<A4PageMeta>) => void;
-  insertA4Page: (sectionId: string, afterIndex: number, meta?: Partial<A4PageMeta>) => string | null;
-  duplicateA4Page: (sectionId: string, pageIndex: number) => string | null;
-  deleteA4Page: (sectionId: string, pageIndex: number) => void;
-  reorderA4Page: (sectionId: string, fromIndex: number, toIndex: number) => void;
+  insertA4Page: (sectionId: string, afterIndex: number, meta?: Partial<A4PageMeta>, target?: StoreSectionTarget) => string | null;
+  duplicateA4Page: (sectionId: string, pageIndex: number, target?: StoreSectionTarget) => string | null;
+  deleteA4Page: (sectionId: string, pageIndex: number, target?: StoreSectionTarget) => void;
+  reorderA4Page: (sectionId: string, fromIndex: number, toIndex: number, target?: StoreSectionTarget) => void;
   importA4PagesWithElements: (
     target: { notebookId: string; sectionId: string },
     nextPages: A4PageMeta[],
@@ -153,29 +274,52 @@ interface NotesState {
   setPageSettings: (notebookId: string, sectionId: string, settings: Partial<PageSettings>) => void;
   navigateToSection: (notebookId: string, sectionId: string) => void;
 
-  setViewport: (viewport: Partial<Viewport>) => void;
-  resetViewport: () => void;
-  zoomIn: () => void;
-  zoomOut: () => void;
-  setZoomLevel: (zoom: number) => void;
+  // Split-view workspace layout actions
+  setActivePane: (paneId: string) => void;
+  activateTabInPane: (paneId: string, tabId: string) => void;
+  openSectionInActivePane: (notebookId: string, sectionId: string) => void;
+  openSectionInSplit: (
+    notebookId: string,
+    sectionId: string,
+    direction: 'left' | 'right' | 'top' | 'bottom',
+    targetPaneId?: string | null
+  ) => void;
+  closeTab: (paneId: string, tabId: string) => void;
+  closeOtherTabs: (paneId: string, tabId: string) => void;
+  closePane: (paneId: string) => void;
+  toggleMaximizePane: (paneId?: string | null) => void;
+  focusRelativePane: (delta: 1 | -1) => void;
+  moveTabToPane: (sourcePaneId: string, tabId: string, targetPaneId: string, targetIndex?: number) => void;
+  moveTabToSplit: (sourcePaneId: string, tabId: string, targetPaneId: string, zone: PaneDropZone) => void;
+  movePaneToSplit: (sourcePaneId: string, targetPaneId: string, zone: PaneDropZone) => void;
+  setSplitSizes: (splitId: string, sizes: number[]) => void;
+  setPaneTabViewport: (paneId: string, tabId: string, viewport: Partial<Viewport>) => void;
+  setPaneTabScrollState: (paneId: string, tabId: string, scrollTop: number, activePageId?: string) => void;
+  setPaneTabFitMode: (paneId: string, tabId: string, fitMode: NonNullable<A4DocumentConfig['fitMode']>) => void;
 
-  addElement: (element: CanvasElement) => void;
-  addElements: (elements: CanvasElement[], target?: { notebookId: string; sectionId: string }) => boolean;
-  updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo?: boolean) => void;
-  updateElementsBatch: (updates: Array<{ id: string; patch: Partial<CanvasElement> }>, commitUndo?: boolean) => void;
-  groupElements: (ids: string[], activeGroupId?: string | null) => string | null;
-  ungroupElements: (ids: string[], activeGroupId?: string | null) => string[];
-  setElementsLocked: (ids: string[], isLocked: boolean) => void;
-  moveElement: (id: string, x: number, y: number, commitUndo?: boolean) => void;
-  moveElements: (ids: string[], dx: number, dy: number, commitUndo?: boolean) => void;
-  reconcileConnectors: () => void;
-  deleteElement: (id: string) => Promise<void>;
-  deleteElements: (ids: string[]) => Promise<void>;
-  clearCanvas: () => Promise<void>;
+  setViewport: (viewport: Partial<Viewport>, target?: StoreSectionTarget) => void;
+  resetViewport: (target?: StoreSectionTarget) => void;
+  zoomIn: (target?: StoreSectionTarget) => void;
+  zoomOut: (target?: StoreSectionTarget) => void;
+  setZoomLevel: (zoom: number, target?: StoreSectionTarget) => void;
 
-  commitUndoSnapshot: (elementsSnapshot?: CanvasElement[]) => void;
-  undo: () => void;
-  redo: () => void;
+  addElement: (element: CanvasElement, target?: StoreSectionTarget) => void;
+  addElements: (elements: CanvasElement[], target?: StoreSectionTarget) => boolean;
+  updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo?: boolean, target?: StoreSectionTarget) => void;
+  updateElementsBatch: (updates: Array<{ id: string; patch: Partial<CanvasElement> }>, commitUndo?: boolean, target?: StoreSectionTarget) => void;
+  groupElements: (ids: string[], activeGroupId?: string | null, target?: StoreSectionTarget) => string | null;
+  ungroupElements: (ids: string[], activeGroupId?: string | null, target?: StoreSectionTarget) => string[];
+  setElementsLocked: (ids: string[], isLocked: boolean, target?: StoreSectionTarget) => void;
+  moveElement: (id: string, x: number, y: number, commitUndo?: boolean, target?: StoreSectionTarget) => void;
+  moveElements: (ids: string[], dx: number, dy: number, commitUndo?: boolean, target?: StoreSectionTarget) => void;
+  reconcileConnectors: (target?: StoreSectionTarget) => void;
+  deleteElement: (id: string, target?: StoreSectionTarget) => Promise<void>;
+  deleteElements: (ids: string[], target?: StoreSectionTarget) => Promise<void>;
+  clearCanvas: (target?: StoreSectionTarget) => Promise<void>;
+
+  commitUndoSnapshot: (elementsSnapshot?: CanvasElement[], target?: StoreSectionTarget) => void;
+  undo: (target?: StoreSectionTarget) => void;
+  redo: (target?: StoreSectionTarget) => void;
 
   // Import / Export helper
   setNotebooks: (notebooks: Notebook[]) => void;
@@ -187,11 +331,12 @@ interface NotesState {
 }
 
 type PersistedNotebookState = Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' | 'tags' |
-  'expandedGroups' | 'activeNotebookId' | 'activeSectionId'>;
+  'expandedGroups' | 'activeNotebookId' | 'activeSectionId' | 'editorLayout'>;
 
 let pendingBackup: { key: string; value: StorageValue<PersistedNotebookState> } | undefined;
 let backupTimer: ReturnType<typeof setTimeout> | undefined;
 let backupErrorReported = false;
+let backupReadFailed = false;
 
 function flushNotebookBackup(): void {
   clearTimeout(backupTimer);
@@ -216,9 +361,16 @@ function flushNotebookBackup(): void {
 const notebookBackup: PersistStorage<PersistedNotebookState> = {
   getItem: (key) => {
     const item = localStorage.getItem(key);
-    return item ? JSON.parse(item) : null;
+    if (!item) return null;
+    const parsed = JSON.parse(item) as StorageValue<PersistedNotebookState> | null;
+    if (!parsed?.state || !Array.isArray(parsed.state.notebooks) ||
+        (parsed.version !== undefined && parsed.version > SCHEMA_VERSION)) {
+      throw new Error('Invalid or unsupported browser notebook storage');
+    }
+    return parsed;
   },
   setItem: (key, value) => {
+    if (backupReadFailed) return;
     pendingBackup = { key, value };
     backupTimer ??= setTimeout(flushNotebookBackup, 350);
   },
@@ -230,7 +382,12 @@ const notebookBackup: PersistStorage<PersistedNotebookState> = {
   },
 };
 
-if (typeof window !== 'undefined') window.addEventListener('pagehide', flushNotebookBackup);
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+    flushNotebookBackup();
+  });
+}
 
 function notebookImageKeys(notebook: Notebook, state: NotesState): Set<string> {
   const keys = new Set<string>();
@@ -243,6 +400,7 @@ function notebookImageKeys(notebook: Notebook, state: NotesState): Set<string> {
     for (const elements of snapshots) {
       for (const element of elements) {
         if ((element.type === 'image' || element.type === 'pdf-page') && element.imageKey) keys.add(element.imageKey);
+        if (element.type === 'pdf-page' && element.textKey) keys.add(element.textKey);
       }
     }
   }
@@ -259,6 +417,7 @@ export const useNotesStore = create<NotesState>()(
       expandedGroups: { favorites: true },
       activeNotebookId: null,
       activeSectionId: null,
+      editorLayout: EMPTY_EDITOR_LAYOUT,
       undoStacks: {},
       redoStacks: {},
 
@@ -283,10 +442,15 @@ export const useNotesStore = create<NotesState>()(
         };
 
         const nextNbs = [newNotebook, ...get().notebooks];
+        const nextLayout = openSectionInPane(
+          get().editorLayout,
+          get().editorLayout.activePaneId,
+          newNotebook.id,
+          initialSection
+        );
         set({
           notebooks: nextNbs,
-          activeNotebookId: newNotebook.id,
-          activeSectionId: initialSection.id,
+          ...syncLayoutUpdate(nextLayout),
         });
 
         saveNotebookToDisk(newNotebook).catch(console.error);
@@ -295,37 +459,65 @@ export const useNotesStore = create<NotesState>()(
       },
 
       deleteNotebook: async (id: string) => {
-        const notebook = get().notebooks.find((nb) => nb.id === id);
+        if (notebooksBeingTrashed.has(id)) return;
+        window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+        let notebook = get().notebooks.find((nb) => nb.id === id);
         if (!notebook) return;
-        const trashed = { ...notebook, trashedAt: Date.now() };
-        if (!(await setNotebookTrashed(trashed))) return;
-
-        set((state) => {
-          if (!state.notebooks.some((nb) => nb.id === id)) return state;
-          const nextNotebooks = state.notebooks.filter((nb) => nb.id !== id);
-          let nextActiveNotebookId = state.activeNotebookId;
-          let nextActiveSectionId = state.activeSectionId;
-
-          if (state.activeNotebookId === id) {
-            if (nextNotebooks.length > 0) {
-              nextActiveNotebookId = nextNotebooks[0].id;
-              nextActiveSectionId = nextNotebooks[0].sections[0]?.id ?? null;
-            } else {
-              nextActiveNotebookId = null;
-              nextActiveSectionId = null;
+        const trashedAt = Date.now();
+        notebooksBeingTrashed.add(id);
+        try {
+          let trashed: Notebook;
+          // Edits and imports can finish while the disk write is pending.
+          // Commit the state change only after the latest snapshot is on disk.
+          for (;;) {
+            trashed = { ...notebook, trashedAt };
+            if (!(await setNotebookTrashed(trashed))) {
+              allowNotebookWrites(id);
+              scheduleAutosave();
+              return;
             }
+            window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+            const latest = get().notebooks.find((nb) => nb.id === id);
+            if (!latest) return;
+            if (notebook === latest) break;
+            notebook = latest;
           }
 
-          return {
-            notebooks: nextNotebooks,
-            trashedNotebooks: [trashed, ...state.trashedNotebooks],
-            activeNotebookId: nextActiveNotebookId,
-            activeSectionId: nextActiveSectionId,
-          };
-        });
-        window.dispatchEvent(new CustomEvent('notebook-toast', {
-          detail: `Moved “${notebook.name}” to Trash`,
-        }));
+          set((state) => {
+            if (!state.notebooks.some((nb) => nb.id === id)) return state;
+            const nextNotebooks = state.notebooks.filter((nb) => nb.id !== id);
+            let nextActiveNotebookId = state.activeNotebookId;
+            let nextActiveSectionId = state.activeSectionId;
+
+            if (state.activeNotebookId === id) {
+              if (nextNotebooks.length > 0) {
+                nextActiveNotebookId = nextNotebooks[0].id;
+                nextActiveSectionId = nextNotebooks[0].sections[0]?.id ?? null;
+              } else {
+                nextActiveNotebookId = null;
+                nextActiveSectionId = null;
+              }
+            }
+
+            const nextLayout = reconcileEditorLayout(
+              state.editorLayout,
+              nextNotebooks,
+              nextActiveNotebookId,
+              nextActiveSectionId
+            );
+
+            return {
+              notebooks: nextNotebooks,
+              trashedNotebooks: [trashed, ...state.trashedNotebooks],
+              ...syncLayoutUpdate(nextLayout, state.activeNotebookId === null && nextActiveNotebookId === null),
+            };
+          });
+          window.dispatchEvent(new CustomEvent('notebook-toast', {
+            detail: `Moved “${notebook.name}” to Trash`,
+          }));
+        } finally {
+          notebooksBeingTrashed.delete(id);
+        }
       },
 
       restoreNotebook: async (id) => {
@@ -351,14 +543,17 @@ export const useNotesStore = create<NotesState>()(
         trashOperationInProgress = true;
         try {
           const state = get();
-          const orphanedKeys = notebookImageKeys(notebook, state);
+          const sourceKeys = notebookImageKeys(notebook, state);
+          const orphanedKeys = new Set(sourceKeys);
           for (const other of [...state.notebooks, ...state.trashedNotebooks]) {
             if (other.id === id) continue;
             for (const key of notebookImageKeys(other, state)) {
-              if (!orphanedKeys.delete(key) || !isTauriEnvironment()) continue;
+              if (!sourceKeys.has(key)) continue;
+              orphanedKeys.delete(key);
+              if (!isTauriEnvironment()) continue;
               // A pasted image may still have its only disk copy in the folder being removed.
               const blob = await getPageBlob(key);
-              if (blob && !(await saveImageToDisk(key, blob, getNotebookFolderName(other)))) return false;
+              if (!blob || !(await saveImageToDisk(key, blob, getNotebookFolderName(other)))) return false;
             }
           }
           if (!(await deleteNotebookFromDisk(notebook, { onlyIfTrashed: true }))) return false;
@@ -397,11 +592,44 @@ export const useNotesStore = create<NotesState>()(
         try {
           localStorage.setItem('notebook_last_opened_notebook', id);
         } catch (_) {}
-        const notebook = get().notebooks.find((nb) => nb.id === id);
-        set({
-          activeNotebookId: id,
-          activeSectionId: notebook?.sections[0]?.id ?? null,
-        });
+        const state = get();
+        const notebook = state.notebooks.find((nb) => nb.id === id);
+        if (!notebook) return;
+
+        const reconciled = reconcileEditorLayout(
+          state.editorLayout,
+          state.notebooks,
+          id,
+          notebook.sections[0]?.id ?? null
+        );
+        const activeLeaf = getActiveLeaf(reconciled);
+        const activeTab = getActiveTab(activeLeaf);
+        if (activeTab && activeTab.notebookId === id) {
+          set(syncLayoutUpdate(reconciled));
+          return;
+        }
+        // Check if any pane already has a tab for this notebook
+        const leaves = getAllLeaves(reconciled.root);
+        for (const leaf of leaves) {
+          const match = leaf.tabs.find((t) => t.notebookId === id);
+          if (match) {
+            const focused = activateTabInLayout(reconciled, leaf.id, match.id);
+            set(syncLayoutUpdate(focused));
+            return;
+          }
+        }
+        const firstSection = notebook.sections[0];
+        if (!firstSection) {
+          set({ activeNotebookId: id, activeSectionId: null });
+          return;
+        }
+        const nextLayout = openSectionInPane(
+          reconciled,
+          reconciled.activePaneId,
+          id,
+          firstSection
+        );
+        set(syncLayoutUpdate(nextLayout));
       },
 
       renameNotebook: (id: string, name: string) => {
@@ -583,8 +811,8 @@ export const useNotesStore = create<NotesState>()(
           elements: [],
         };
 
-        set((state) => ({
-          notebooks: state.notebooks.map((nb) =>
+        set((state) => {
+          const nextNotebooks = state.notebooks.map((nb) =>
             nb.id === notebookId
               ? {
                   ...nb,
@@ -592,19 +820,38 @@ export const useNotesStore = create<NotesState>()(
                   sections: [...nb.sections, newSection],
                 }
               : nb
-          ),
-          activeSectionId: newSection.id,
-        }));
+          );
+          const nextLayout = openSectionInPane(
+            state.editorLayout,
+            state.editorLayout.activePaneId,
+            notebookId,
+            newSection
+          );
+          return {
+            notebooks: nextNotebooks,
+            ...syncLayoutUpdate(nextLayout),
+          };
+        });
 
         return newSection;
       },
 
-      setSectionScrollState: (sectionId, scrollTop, activePageId) => {
-        const { activeNotebookId } = get();
-        if (!activeNotebookId) return;
+      setSectionScrollState: (sectionId, scrollTop, activePageId, target) => {
+        const resolved = resolveSectionTarget(get(), { ...target, sectionId });
+        const notebookId = resolved.notebookId;
+        if (!notebookId) return;
         set((state) => ({
+          ...(resolved.paneId && resolved.tabId
+            ? {
+                editorLayout: updateTabInLayout(state.editorLayout, resolved.paneId, resolved.tabId, (tab) => ({
+                  ...tab,
+                  scrollTop,
+                  ...(activePageId !== undefined ? { activePageId } : {}),
+                })),
+              }
+            : {}),
           notebooks: state.notebooks.map((nb) =>
-            nb.id !== activeNotebookId
+            nb.id !== notebookId
               ? nb
               : {
                   ...nb,
@@ -622,12 +869,21 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      setSectionFitMode: (sectionId, fitMode) => {
-        const { activeNotebookId } = get();
-        if (!activeNotebookId) return;
+      setSectionFitMode: (sectionId, fitMode, target) => {
+        const resolved = resolveSectionTarget(get(), { ...target, sectionId });
+        const notebookId = resolved.notebookId;
+        if (!notebookId) return;
         set((state) => ({
+          ...(resolved.paneId && resolved.tabId
+            ? {
+                editorLayout: updateTabInLayout(state.editorLayout, resolved.paneId, resolved.tabId, (tab) => ({
+                  ...tab,
+                  fitMode,
+                })),
+              }
+            : {}),
           notebooks: state.notebooks.map((nb) =>
-            nb.id !== activeNotebookId
+            nb.id !== notebookId
               ? nb
               : {
                   ...nb,
@@ -723,10 +979,13 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      insertA4Page: (sectionId, afterIndex, meta) => {
-        const { activeNotebookId, notebooks, undoStacks } = get();
-        if (!activeNotebookId) return null;
-        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+      insertA4Page: (sectionId, afterIndex, meta, target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, { ...target, sectionId });
+        const notebookId = resolved.notebookId;
+        if (!notebookId) return null;
+        const { notebooks, undoStacks } = state;
+        const section = notebooks.find((n) => n.id === notebookId)?.sections.find((s) => s.id === sectionId);
         if (!section || section.kind !== 'a4-pages') return null;
 
         const config = getResolvedA4Config(section);
@@ -742,11 +1001,11 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[sectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [sectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
-            nb.id !== activeNotebookId
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [sectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
+            nb.id !== notebookId
               ? nb
               : {
                   ...nb,
@@ -762,10 +1021,13 @@ export const useNotesStore = create<NotesState>()(
         return insertedPage.id;
       },
 
-      duplicateA4Page: (sectionId, pageIndex) => {
-        const { activeNotebookId, notebooks, undoStacks } = get();
-        if (!activeNotebookId) return null;
-        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+      duplicateA4Page: (sectionId, pageIndex, target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, { ...target, sectionId });
+        const notebookId = resolved.notebookId;
+        if (!notebookId) return null;
+        const { notebooks, undoStacks } = state;
+        const section = notebooks.find((n) => n.id === notebookId)?.sections.find((s) => s.id === sectionId);
         if (!section || section.kind !== 'a4-pages') return null;
 
         const config = getResolvedA4Config(section);
@@ -780,11 +1042,11 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[sectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [sectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
-            nb.id !== activeNotebookId
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [sectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
+            nb.id !== notebookId
               ? nb
               : {
                   ...nb,
@@ -800,10 +1062,13 @@ export const useNotesStore = create<NotesState>()(
         return duplicatedPage.id;
       },
 
-      deleteA4Page: (sectionId, pageIndex) => {
-        const { activeNotebookId, notebooks, undoStacks } = get();
-        if (!activeNotebookId) return;
-        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+      deleteA4Page: (sectionId, pageIndex, target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, { ...target, sectionId });
+        const notebookId = resolved.notebookId;
+        if (!notebookId) return;
+        const { notebooks, undoStacks } = state;
+        const section = notebooks.find((n) => n.id === notebookId)?.sections.find((s) => s.id === sectionId);
         if (!section || section.kind !== 'a4-pages') return;
 
         const config = getResolvedA4Config(section);
@@ -819,11 +1084,11 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[sectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [sectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
-            nb.id !== activeNotebookId
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [sectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
+            nb.id !== notebookId
               ? nb
               : {
                   ...nb,
@@ -841,13 +1106,16 @@ export const useNotesStore = create<NotesState>()(
                 }
           ),
         }));
-        useUiStore.getState().clearSelection();
+        useUiStore.getState().clearSelection(resolved.paneId);
       },
 
-      reorderA4Page: (sectionId, fromIndex, toIndex) => {
-        const { activeNotebookId, notebooks, undoStacks } = get();
-        if (!activeNotebookId) return;
-        const section = notebooks.find((n) => n.id === activeNotebookId)?.sections.find((s) => s.id === sectionId);
+      reorderA4Page: (sectionId, fromIndex, toIndex, target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, { ...target, sectionId });
+        const notebookId = resolved.notebookId;
+        if (!notebookId) return;
+        const { notebooks, undoStacks } = state;
+        const section = notebooks.find((n) => n.id === notebookId)?.sections.find((s) => s.id === sectionId);
         if (!section || section.kind !== 'a4-pages') return;
 
         const config = getResolvedA4Config(section);
@@ -864,11 +1132,11 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[sectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [sectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [sectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
-            nb.id !== activeNotebookId
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [sectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [sectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
+            nb.id !== notebookId
               ? nb
               : {
                   ...nb,
@@ -886,7 +1154,7 @@ export const useNotesStore = create<NotesState>()(
         const section = notebooks
           .find((n) => n.id === target.notebookId)
           ?.sections.find((s) => s.id === target.sectionId);
-        if (!section) return false;
+        if (section?.kind !== 'a4-pages') return false;
 
         const currentStack = undoStacks[target.sectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
@@ -1020,18 +1288,42 @@ export const useNotesStore = create<NotesState>()(
             nextActiveSectionId = currentNb?.sections[0]?.id ?? null;
           }
 
+          const nextLayout = reconcileEditorLayout(
+            state.editorLayout,
+            nextNotebooks,
+            state.activeNotebookId,
+            nextActiveSectionId
+          );
+
           return {
             notebooks: nextNotebooks,
-            activeSectionId: nextActiveSectionId,
+            ...syncLayoutUpdate(nextLayout, state.activeNotebookId === null),
           };
         });
       },
 
       setActiveSection: (sectionId: string | null) => {
-        useUiStore.getState().setActiveGroupId(null);
-        useUiStore.getState().clearSelection();
-        useUiStore.getState().setEditingId(null);
-        set({ activeSectionId: sectionId });
+        const state = get();
+        useUiStore.getState().setActiveGroupId(null, state.editorLayout.activePaneId);
+        useUiStore.getState().clearSelection(state.editorLayout.activePaneId);
+        useUiStore.getState().setEditingId(null, state.editorLayout.activePaneId);
+        if (!sectionId || !state.activeNotebookId) {
+          set({ activeSectionId: sectionId });
+          return;
+        }
+        const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+        const sec = nb?.sections.find((s) => s.id === sectionId);
+        if (!sec) {
+          set({ activeSectionId: sectionId });
+          return;
+        }
+        const nextLayout = openSectionInPane(
+          state.editorLayout,
+          state.editorLayout.activePaneId,
+          state.activeNotebookId,
+          sec
+        );
+        set(syncLayoutUpdate(nextLayout));
       },
 
       setPageSettings: (notebookId, sectionId, settings) => set((state) => ({
@@ -1045,27 +1337,326 @@ export const useNotesStore = create<NotesState>()(
       })),
 
       navigateToSection: (notebookId: string, sectionId: string) => {
-        useUiStore.getState().setActiveGroupId(null);
+        const state = get();
+        useUiStore.getState().setActiveGroupId(null, state.editorLayout.activePaneId);
         try {
           localStorage.setItem('notebook_last_opened_notebook', notebookId);
         } catch (_) {}
-        set({
-          activeNotebookId: notebookId,
-          activeSectionId: sectionId,
+        const nb = state.notebooks.find((n) => n.id === notebookId);
+        const sec = nb?.sections.find((s) => s.id === sectionId);
+        if (!sec) {
+          set({
+            activeNotebookId: notebookId,
+            activeSectionId: sectionId,
+          });
+          return;
+        }
+        const nextLayout = openSectionInPane(
+          state.editorLayout,
+          state.editorLayout.activePaneId,
+          notebookId,
+          sec
+        );
+        set(syncLayoutUpdate(nextLayout));
+      },
+
+      setActivePane: (paneId) => {
+        const state = get();
+        if (state.editorLayout.activePaneId === paneId) return;
+        const leaf = findLeaf(state.editorLayout.root, paneId);
+        if (!leaf) return;
+        const nextLayout = { ...state.editorLayout, activePaneId: paneId };
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      activateTabInPane: (paneId, tabId) => {
+        const state = get();
+        const nextLayout = activateTabInLayout(state.editorLayout, paneId, tabId);
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      openSectionInActivePane: (notebookId, sectionId) => {
+        const state = get();
+        const sec = state.notebooks
+          .find((n) => n.id === notebookId)
+          ?.sections.find((s) => s.id === sectionId);
+        if (!sec) return;
+        try {
+          localStorage.setItem('notebook_last_opened_notebook', notebookId);
+        } catch (_) {}
+        const nextLayout = openSectionInPane(
+          state.editorLayout,
+          state.editorLayout.activePaneId,
+          notebookId,
+          sec
+        );
+        set(syncLayoutUpdate(nextLayout));
+      },
+
+      openSectionInSplit: (notebookId, sectionId, direction, targetPaneId) => {
+        const state = get();
+        const sec = state.notebooks
+          .find((n) => n.id === notebookId)
+          ?.sections.find((s) => s.id === sectionId);
+        if (!sec) return;
+        const paneId = targetPaneId ?? state.editorLayout.activePaneId;
+        const targetLeaf = findLeaf(state.editorLayout.root, paneId);
+        const sourceTab = targetLeaf?.tabs.find(
+          (t) => t.notebookId === notebookId && t.sectionId === sectionId
+        );
+        const { layout: nextLayout } = splitPaneWithSection(
+          state.editorLayout,
+          paneId,
+          direction,
+          notebookId,
+          sec,
+          sourceTab
+            ? {
+                viewport: sourceTab.viewport,
+                scrollTop: sourceTab.scrollTop,
+                activePageId: sourceTab.activePageId,
+                fitMode: sourceTab.fitMode,
+              }
+            : undefined
+        );
+        try {
+          localStorage.setItem('notebook_last_opened_notebook', notebookId);
+        } catch (_) {}
+        set(syncLayoutUpdate(nextLayout));
+      },
+
+      closeTab: (paneId, tabId) => {
+        const state = get();
+        const prevLeaf = findLeaf(state.editorLayout.root, paneId);
+        const nextLayout = closeTabInLayout(state.editorLayout, paneId, tabId);
+        if (nextLayout === state.editorLayout) return;
+        if (prevLeaf && prevLeaf.tabs.length <= 1 && !findLeaf(nextLayout.root, paneId)) {
+          useUiStore.getState().cleanupPaneUi(paneId);
+        }
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      closeOtherTabs: (paneId, tabId) => {
+        const state = get();
+        const nextLayout = closeOtherTabsInLayout(state.editorLayout, paneId, tabId);
+        if (nextLayout === state.editorLayout) return;
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      closePane: (paneId) => {
+        const state = get();
+        const nextLayout = closePaneInLayout(state.editorLayout, paneId);
+        if (nextLayout === state.editorLayout) return;
+        useUiStore.getState().cleanupPaneUi(paneId);
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      toggleMaximizePane: (paneId) => {
+        const state = get();
+        const leaves = getAllLeaves(state.editorLayout.root);
+        if (leaves.length <= 1) return;
+        const targetId = paneId ?? state.editorLayout.activePaneId;
+        if (!targetId || !leaves.some((l) => l.id === targetId)) return;
+        const nextMaximized =
+          state.editorLayout.maximizedPaneId === targetId ? null : targetId;
+        const nextLayout = {
+          ...state.editorLayout,
+          activePaneId: targetId,
+          maximizedPaneId: nextMaximized,
+        };
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      focusRelativePane: (delta) => {
+        const state = get();
+        const leaves = getAllLeaves(state.editorLayout.root);
+        if (leaves.length <= 1) return;
+        const idx = leaves.findIndex((l) => l.id === state.editorLayout.activePaneId);
+        const nextIdx = ((idx === -1 ? 0 : idx) + delta + leaves.length) % leaves.length;
+        const nextPane = leaves[nextIdx];
+        if (!nextPane) return;
+        const nextLayout = {
+          ...state.editorLayout,
+          activePaneId: nextPane.id,
+          ...(state.editorLayout.maximizedPaneId ? { maximizedPaneId: nextPane.id } : {}),
+        };
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      moveTabToPane: (sourcePaneId, tabId, targetPaneId, targetIndex) => {
+        const state = get();
+        const nextLayout = moveTabToPaneInLayout(
+          state.editorLayout,
+          sourcePaneId,
+          tabId,
+          targetPaneId,
+          targetIndex
+        );
+        if (nextLayout === state.editorLayout) return;
+        if (!findLeaf(nextLayout.root, sourcePaneId)) {
+          useUiStore.getState().cleanupPaneUi(sourcePaneId);
+        }
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      moveTabToSplit: (sourcePaneId, tabId, targetPaneId, zone) => {
+        const state = get();
+        const nextLayout = moveTabToSplitInLayout(
+          state.editorLayout,
+          sourcePaneId,
+          tabId,
+          targetPaneId,
+          zone
+        );
+        if (nextLayout === state.editorLayout) return;
+        if (!findLeaf(nextLayout.root, sourcePaneId)) {
+          useUiStore.getState().cleanupPaneUi(sourcePaneId);
+        }
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      movePaneToSplit: (sourcePaneId, targetPaneId, zone) => {
+        const state = get();
+        const nextLayout = movePaneToSplitInLayout(
+          state.editorLayout,
+          sourcePaneId,
+          targetPaneId,
+          zone
+        );
+        if (nextLayout === state.editorLayout) return;
+        set(syncLayoutUpdate(nextLayout, state.activeNotebookId === null));
+      },
+
+      setSplitSizes: (splitId, sizes) => {
+        const state = get();
+        const nextLayout = setSplitSizesInLayout(state.editorLayout, splitId, sizes);
+        if (nextLayout !== state.editorLayout) {
+          set({ editorLayout: nextLayout });
+        }
+      },
+
+      setPaneTabViewport: (paneId, tabId, viewport) => {
+        set((state) => {
+          const leaf = findLeaf(state.editorLayout.root, paneId);
+          const tab = leaf?.tabs.find((t) => t.id === tabId);
+          if (!tab) return state;
+
+          const nextVp = { ...tab.viewport, ...viewport };
+          if (tab.viewport.x === nextVp.x && tab.viewport.y === nextVp.y && tab.viewport.zoom === nextVp.zoom) return state;
+          const nextLayout = updateTabInLayout(state.editorLayout, paneId, tabId, (cur) => ({
+            ...cur,
+            viewport: nextVp,
+          }));
+          const isActivePaneTab =
+            state.editorLayout.activePaneId === paneId && leaf?.activeTabId === tabId;
+
+          if (!isActivePaneTab) {
+            return { editorLayout: nextLayout };
+          }
+          return {
+            editorLayout: nextLayout,
+            notebooks: state.notebooks.map((nb) =>
+              nb.id === tab.notebookId
+                ? {
+                    ...nb,
+                    sections: nb.sections.map((sec) =>
+                      sec.id === tab.sectionId ? { ...sec, viewport: nextVp } : sec
+                    ),
+                  }
+                : nb
+            ),
+          };
         });
       },
 
-      setViewport: (viewport: Partial<Viewport>) => {
-        const { activeNotebookId, activeSectionId } = get();
-        if (!activeNotebookId || !activeSectionId) return;
+      setPaneTabScrollState: (paneId, tabId, scrollTop, activePageId) => {
+        set((state) => {
+          const leaf = findLeaf(state.editorLayout.root, paneId);
+          const tab = leaf?.tabs.find((t) => t.id === tabId);
+          if (!tab || (tab.scrollTop === scrollTop &&
+              (activePageId === undefined || tab.activePageId === activePageId))) return state;
+          const nextLayout = updateTabInLayout(state.editorLayout, paneId, tabId, (cur) => ({
+            ...cur,
+            scrollTop,
+            ...(activePageId !== undefined ? { activePageId } : {}),
+          }));
+          const isActivePaneTab =
+            state.editorLayout.activePaneId === paneId && leaf?.activeTabId === tabId;
+          if (!isActivePaneTab) return { editorLayout: nextLayout };
+          return {
+            editorLayout: nextLayout,
+            notebooks: state.notebooks.map((nb) =>
+              nb.id === tab.notebookId
+                ? {
+                    ...nb,
+                    sections: nb.sections.map((sec) =>
+                      sec.id === tab.sectionId
+                        ? {
+                            ...sec,
+                            scrollTop,
+                            ...(activePageId !== undefined ? { activePageId } : {}),
+                          }
+                        : sec
+                    ),
+                  }
+                : nb
+            ),
+          };
+        });
+      },
+
+      setPaneTabFitMode: (paneId, tabId, fitMode) => {
+        set((state) => {
+          const leaf = findLeaf(state.editorLayout.root, paneId);
+          const tab = leaf?.tabs.find((t) => t.id === tabId);
+          if (!tab) return state;
+          const nextLayout = updateTabInLayout(state.editorLayout, paneId, tabId, (cur) => ({
+            ...cur,
+            fitMode,
+          }));
+          const isActivePaneTab =
+            state.editorLayout.activePaneId === paneId && leaf?.activeTabId === tabId;
+          if (!isActivePaneTab) return { editorLayout: nextLayout };
+          return {
+            editorLayout: nextLayout,
+            notebooks: state.notebooks.map((nb) =>
+              nb.id === tab.notebookId
+                ? {
+                    ...nb,
+                    sections: nb.sections.map((sec) =>
+                      sec.id === tab.sectionId
+                        ? {
+                            ...sec,
+                            a4Config: {
+                              ...getResolvedA4Config(sec),
+                              fitMode,
+                            },
+                          }
+                        : sec
+                    ),
+                  }
+                : nb
+            ),
+          };
+        });
+      },
+
+      setViewport: (viewport: Partial<Viewport>, target) => {
+        const resolved = resolveSectionTarget(get(), target);
+        if (resolved.paneId && resolved.tabId) {
+          get().setPaneTabViewport(resolved.paneId, resolved.tabId, viewport);
+          return;
+        }
+        const { notebookId, sectionId } = resolved;
+        if (!notebookId || !sectionId) return;
 
         set((state) => ({
           notebooks: state.notebooks.map((nb) =>
-            nb.id === activeNotebookId
+            nb.id === notebookId
               ? {
                   ...nb,
                   sections: nb.sections.map((sec) =>
-                    sec.id === activeSectionId
+                    sec.id === sectionId
                       ? { ...sec, viewport: { ...sec.viewport, ...viewport } }
                       : sec
                   ),
@@ -1075,23 +1666,31 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      resetViewport: () => {
-        const { activeNotebookId, activeSectionId, notebooks } = get();
-        const section = notebooks
-          .find((n) => n.id === activeNotebookId)
-          ?.sections.find((s) => s.id === activeSectionId);
+      resetViewport: (target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, target);
+        const { notebookId, sectionId, paneId, tabId } = resolved;
+        const section = state.notebooks
+          .find((n) => n.id === notebookId)
+          ?.sections.find((s) => s.id === sectionId);
 
-        const SIDE_PADDING = getCanvasWorkArea().left + 60;
-        const toolbarHeight = document.getElementById('board-toolbar')?.offsetHeight ?? 0;
-        const TOP_PADDING = Math.max(90, toolbarHeight + 16);
+        const SIDE_PADDING = 60;
+        const TOP_PADDING = 60;
 
         if (!section || section.elements.length === 0) {
-          get().setViewport({ x: SIDE_PADDING, y: TOP_PADDING, zoom: 1 });
+          get().setViewport(
+            { x: SIDE_PADDING, y: TOP_PADDING, zoom: 1 },
+            {
+              notebookId: notebookId ?? undefined,
+              sectionId: sectionId ?? undefined,
+              paneId: paneId ?? undefined,
+              tabId: tabId ?? undefined,
+            }
+          );
           return;
         }
 
-        // Check if an item is currently selected in useUiStore
-        const { selectedId, selectedIds } = useUiStore.getState();
+        const { selectedId, selectedIds } = useUiStore.getState().getPaneUi(paneId);
         const activeSelectedId = selectedId || selectedIds[0];
         let targetElement: CanvasElement | undefined;
         if (activeSelectedId) {
@@ -1126,69 +1725,91 @@ export const useNotesStore = create<NotesState>()(
           targetY = 0;
         }
 
-        // Align viewport so the top-left corner of the item matches the top-left corner of the viewport with padding
         const targetViewportX = Math.round(SIDE_PADDING - targetX);
         const targetViewportY = Math.round(TOP_PADDING - targetY);
 
-        get().setViewport({ x: targetViewportX, y: targetViewportY, zoom: 1 });
+        get().setViewport({ x: targetViewportX, y: targetViewportY, zoom: 1 }, { notebookId: notebookId ?? undefined, sectionId: sectionId ?? undefined, paneId: paneId ?? undefined, tabId: tabId ?? undefined });
       },
 
-      zoomIn: () => {
-        const { activeNotebookId, activeSectionId, notebooks } = get();
-        if (!activeNotebookId || !activeSectionId) return;
-        const section = notebooks
-          .find((n) => n.id === activeNotebookId)
-          ?.sections.find((s) => s.id === activeSectionId);
+      zoomIn: (target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, target);
+        const { notebookId, sectionId, paneId, tabId } = resolved;
+        if (!notebookId || !sectionId) return;
+        const section = state.notebooks
+          .find((n) => n.id === notebookId)
+          ?.sections.find((s) => s.id === sectionId);
         if (!section) return;
+        const tabVp =
+          paneId && tabId
+            ? findLeaf(state.editorLayout.root, paneId)?.tabs.find((t) => t.id === tabId)?.viewport
+            : undefined;
+        const currentVp = tabVp ?? section.viewport;
 
-        const { left, width, height } = getCanvasWorkArea();
+        const { left, width, height } = getCanvasWorkArea(paneId);
         const next = calculateTargetZoom(
           left + width / 2,
           height / 2,
-          section.viewport.zoom * 1.2,
-          section.viewport
+          currentVp.zoom * 1.2,
+          currentVp
         );
-        get().setViewport(next);
+        get().setViewport(next, { notebookId, sectionId, paneId: paneId ?? undefined, tabId: tabId ?? undefined });
       },
 
-      zoomOut: () => {
-        const { activeNotebookId, activeSectionId, notebooks } = get();
-        if (!activeNotebookId || !activeSectionId) return;
-        const section = notebooks
-          .find((n) => n.id === activeNotebookId)
-          ?.sections.find((s) => s.id === activeSectionId);
+      zoomOut: (target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, target);
+        const { notebookId, sectionId, paneId, tabId } = resolved;
+        if (!notebookId || !sectionId) return;
+        const section = state.notebooks
+          .find((n) => n.id === notebookId)
+          ?.sections.find((s) => s.id === sectionId);
         if (!section) return;
+        const tabVp =
+          paneId && tabId
+            ? findLeaf(state.editorLayout.root, paneId)?.tabs.find((t) => t.id === tabId)?.viewport
+            : undefined;
+        const currentVp = tabVp ?? section.viewport;
 
-        const { left, width, height } = getCanvasWorkArea();
+        const { left, width, height } = getCanvasWorkArea(paneId);
         const next = calculateTargetZoom(
           left + width / 2,
           height / 2,
-          section.viewport.zoom / 1.2,
-          section.viewport
+          currentVp.zoom / 1.2,
+          currentVp
         );
-        get().setViewport(next);
+        get().setViewport(next, { notebookId, sectionId, paneId: paneId ?? undefined, tabId: tabId ?? undefined });
       },
 
-      setZoomLevel: (targetZoom: number) => {
-        const { activeNotebookId, activeSectionId, notebooks } = get();
-        if (!activeNotebookId || !activeSectionId) return;
-        const section = notebooks
-          .find((n) => n.id === activeNotebookId)
-          ?.sections.find((s) => s.id === activeSectionId);
+      setZoomLevel: (targetZoom: number, target) => {
+        const state = get();
+        const resolved = resolveSectionTarget(state, target);
+        const { notebookId, sectionId, paneId, tabId } = resolved;
+        if (!notebookId || !sectionId) return;
+        const section = state.notebooks
+          .find((n) => n.id === notebookId)
+          ?.sections.find((s) => s.id === sectionId);
         if (!section) return;
+        const tabVp =
+          paneId && tabId
+            ? findLeaf(state.editorLayout.root, paneId)?.tabs.find((t) => t.id === tabId)?.viewport
+            : undefined;
+        const currentVp = tabVp ?? section.viewport;
 
-        const { left, width, height } = getCanvasWorkArea();
+        const { left, width, height } = getCanvasWorkArea(paneId);
         const next = calculateTargetZoom(
           left + width / 2,
           height / 2,
           targetZoom,
-          section.viewport
+          currentVp
         );
-        get().setViewport(next);
+        get().setViewport(next, { notebookId, sectionId, paneId: paneId ?? undefined, tabId: tabId ?? undefined });
       },
 
-      addElement: (element: CanvasElement) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      addElement: (element: CanvasElement, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId) return;
 
         const currentSection = notebooks
@@ -1200,10 +1821,10 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[activeSectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1218,9 +1839,11 @@ export const useNotesStore = create<NotesState>()(
       },
 
       addElements: (elements, target) => {
-        const { notebooks, undoStacks } = get();
-        const activeNotebookId = target?.notebookId ?? get().activeNotebookId;
-        const activeSectionId = target?.sectionId ?? get().activeSectionId;
+        const state = get();
+        const { notebooks, undoStacks } = state;
+        const resolved = resolveSectionTarget(state, target);
+        const activeNotebookId = resolved.notebookId;
+        const activeSectionId = resolved.sectionId;
         if (!activeNotebookId || !activeSectionId || elements.length === 0) return false;
 
         const currentSection = notebooks
@@ -1232,10 +1855,10 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[activeSectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1252,8 +1875,10 @@ export const useNotesStore = create<NotesState>()(
         return true;
       },
 
-      updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo = true) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo = true, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId) return;
 
         const currentSection = notebooks
@@ -1263,7 +1888,7 @@ export const useNotesStore = create<NotesState>()(
         if (!currentSection) return;
 
         let nextUndoStacks = undoStacks;
-        let nextRedoStacks = get().redoStacks;
+        let nextRedoStacks = state.redoStacks;
 
         if (commitUndo) {
           const currentStack = undoStacks[activeSectionId] || [];
@@ -1274,10 +1899,10 @@ export const useNotesStore = create<NotesState>()(
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
 
-        set((state) => ({
+        set((cur) => ({
           undoStacks: nextUndoStacks,
           redoStacks: nextRedoStacks,
-          notebooks: state.notebooks.map((nb) =>
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1300,8 +1925,10 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      updateElementsBatch: (updates, commitUndo = false) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      updateElementsBatch: (updates, commitUndo = false, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId || updates.length === 0) return;
 
         const currentSection = notebooks
@@ -1311,7 +1938,7 @@ export const useNotesStore = create<NotesState>()(
 
         const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
         let nextUndoStacks = undoStacks;
-        let nextRedoStacks = get().redoStacks;
+        let nextRedoStacks = state.redoStacks;
 
         if (commitUndo) {
           const currentStack = undoStacks[activeSectionId] || [];
@@ -1322,10 +1949,10 @@ export const useNotesStore = create<NotesState>()(
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
 
-        set((state) => ({
+        set((cur) => ({
           undoStacks: nextUndoStacks,
           redoStacks: nextRedoStacks,
-          notebooks: state.notebooks.map((nb) =>
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1349,8 +1976,10 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      groupElements: (ids, activeGroupId = null) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      groupElements: (ids, activeGroupId = null, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId || ids.length < 2) return null;
 
         const currentSection = notebooks
@@ -1371,10 +2000,10 @@ export const useNotesStore = create<NotesState>()(
           [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
         };
 
-        set((state) => ({
+        set((cur) => ({
           undoStacks: nextUndoStacks,
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1389,8 +2018,10 @@ export const useNotesStore = create<NotesState>()(
         return groupId;
       },
 
-      ungroupElements: (ids, activeGroupId = null) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      ungroupElements: (ids, activeGroupId = null, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId || ids.length === 0) return [];
 
         const currentSection = notebooks
@@ -1411,10 +2042,10 @@ export const useNotesStore = create<NotesState>()(
           [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
         };
 
-        set((state) => ({
+        set((cur) => ({
           undoStacks: nextUndoStacks,
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1429,8 +2060,10 @@ export const useNotesStore = create<NotesState>()(
         return ungroupedGroupIds;
       },
 
-      setElementsLocked: (ids: string[], isLocked: boolean) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      setElementsLocked: (ids: string[], isLocked: boolean, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId || ids.length === 0) return;
 
         const currentSection = notebooks
@@ -1451,10 +2084,10 @@ export const useNotesStore = create<NotesState>()(
           [activeSectionId]: [...currentStack, currentSection.elements].slice(-MAX_UNDO_STEPS),
         };
 
-        set((state) => ({
+        set((cur) => ({
           undoStacks: nextUndoStacks,
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1477,23 +2110,26 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      moveElement: (id: string, x: number, y: number, commitUndo = false) => {
-        const { activeNotebookId, activeSectionId, notebooks } = get();
-        const currentSection = notebooks
+      moveElement: (id: string, x: number, y: number, commitUndo = false, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const currentSection = state.notebooks
           .find((nb) => nb.id === activeNotebookId)
           ?.sections.find((sec) => sec.id === activeSectionId);
         const el = currentSection?.elements.find((item) => item.id === id);
         if (el?.type === 'arrow') {
           const dx = x - el.x;
           const dy = y - el.y;
-          get().moveElements([id], dx, dy, commitUndo);
+          get().moveElements([id], dx, dy, commitUndo, target);
           return;
         }
-        get().updateElement(id, { x, y } as Partial<CanvasElement>, commitUndo);
+        get().updateElement(id, { x, y } as Partial<CanvasElement>, commitUndo, target);
       },
 
-      moveElements: (ids: string[], dx: number, dy: number, commitUndo = false) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      moveElements: (ids: string[], dx: number, dy: number, commitUndo = false, target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId || ids.length === 0 || (dx === 0 && dy === 0)) return;
 
         const currentSection = notebooks
@@ -1504,7 +2140,7 @@ export const useNotesStore = create<NotesState>()(
 
         const idSet = new Set(ids);
         let nextUndoStacks = undoStacks;
-        let nextRedoStacks = get().redoStacks;
+        let nextRedoStacks = state.redoStacks;
 
         if (commitUndo) {
           const currentStack = undoStacks[activeSectionId] || [];
@@ -1515,10 +2151,10 @@ export const useNotesStore = create<NotesState>()(
           nextRedoStacks = { ...nextRedoStacks, [activeSectionId]: [] };
         }
 
-        set((state) => ({
+        set((cur) => ({
           undoStacks: nextUndoStacks,
           redoStacks: nextRedoStacks,
-          notebooks: state.notebooks.map((nb) =>
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1574,8 +2210,10 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      reconcileConnectors: () => {
-        const { activeNotebookId, activeSectionId, notebooks } = get();
+      reconcileConnectors: (target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks } = state;
         if (!activeNotebookId || !activeSectionId) return;
         const currentSection = notebooks
           .find((nb) => nb.id === activeNotebookId)
@@ -1584,8 +2222,8 @@ export const useNotesStore = create<NotesState>()(
         const reconciled = reconcileSectionConnectors(currentSection.elements);
         if (reconciled === currentSection.elements) return;
 
-        set((state) => ({
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1598,8 +2236,10 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      deleteElements: async (ids: string[]) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      deleteElements: async (ids: string[], target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId, paneId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId || ids.length === 0) return;
 
         const currentSection = notebooks
@@ -1621,10 +2261,10 @@ export const useNotesStore = create<NotesState>()(
           )
         );
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1642,18 +2282,20 @@ export const useNotesStore = create<NotesState>()(
           ),
         }));
 
-        const { activeGroupId, setActiveGroupId } = useUiStore.getState();
+        const { activeGroupId } = useUiStore.getState().getPaneUi(paneId);
         if (activeGroupId && !remaining.some((el) => isElementInGroup(el, activeGroupId))) {
-          setActiveGroupId(null);
+          useUiStore.getState().setActiveGroupId(null, paneId);
         }
       },
 
-      deleteElement: async (id: string) => {
-        await get().deleteElements([id]);
+      deleteElement: async (id: string, target) => {
+        await get().deleteElements([id], target);
       },
 
-      clearCanvas: async () => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      clearCanvas: async (target) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId, paneId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId) return;
 
         const currentSection = notebooks
@@ -1669,10 +2311,10 @@ export const useNotesStore = create<NotesState>()(
         const currentStack = undoStacks[activeSectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1692,12 +2334,14 @@ export const useNotesStore = create<NotesState>()(
               : nb
           ),
         }));
-        useUiStore.getState().setActiveGroupId(null);
-        useUiStore.getState().clearSelection();
+        useUiStore.getState().setActiveGroupId(null, paneId);
+        useUiStore.getState().clearSelection(paneId);
       },
 
-      commitUndoSnapshot: (elementsSnapshot?: CanvasElement[]) => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks } = get();
+      commitUndoSnapshot: (elementsSnapshot?: CanvasElement[], target?: StoreSectionTarget) => {
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks } = state;
         if (!activeNotebookId || !activeSectionId) return;
 
         const currentSection = notebooks
@@ -1712,14 +2356,17 @@ export const useNotesStore = create<NotesState>()(
           createUndoSnapshot(currentSection, elementsSnapshot),
         ].slice(-MAX_UNDO_STEPS);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: [] },
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: [] },
         }));
       },
 
-      undo: () => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks, redoStacks } = get();
+      undo: (target) => {
+        window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId, paneId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks, redoStacks } = state;
         if (!activeNotebookId || !activeSectionId) return;
 
         const stack = undoStacks[activeSectionId];
@@ -1738,10 +2385,10 @@ export const useNotesStore = create<NotesState>()(
         const nextRedoStack = [...currentRedoStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
         const restoredElements = snapshotElements(previousEntry);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextUndoStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: nextRedoStack },
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextUndoStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: nextRedoStack },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1753,14 +2400,17 @@ export const useNotesStore = create<NotesState>()(
               : nb
           ),
         }));
-        const { activeGroupId, setActiveGroupId } = useUiStore.getState();
+        const { activeGroupId } = useUiStore.getState().getPaneUi(paneId);
         if (activeGroupId && !restoredElements.some((el) => isElementInGroup(el, activeGroupId))) {
-          setActiveGroupId(null);
+          useUiStore.getState().setActiveGroupId(null, paneId);
         }
       },
 
-      redo: () => {
-        const { activeNotebookId, activeSectionId, notebooks, undoStacks, redoStacks } = get();
+      redo: (target) => {
+        window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+        const state = get();
+        const { notebookId: activeNotebookId, sectionId: activeSectionId, paneId } = resolveSectionTarget(state, target);
+        const { notebooks, undoStacks, redoStacks } = state;
         if (!activeNotebookId || !activeSectionId) return;
 
         const stack = redoStacks[activeSectionId];
@@ -1779,10 +2429,10 @@ export const useNotesStore = create<NotesState>()(
         const nextUndoStack = [...currentUndoStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
         const restoredElements = snapshotElements(nextEntry);
 
-        set((state) => ({
-          undoStacks: { ...state.undoStacks, [activeSectionId]: nextUndoStack },
-          redoStacks: { ...state.redoStacks, [activeSectionId]: nextRedoStack },
-          notebooks: state.notebooks.map((nb) =>
+        set((cur) => ({
+          undoStacks: { ...cur.undoStacks, [activeSectionId]: nextUndoStack },
+          redoStacks: { ...cur.redoStacks, [activeSectionId]: nextRedoStack },
+          notebooks: cur.notebooks.map((nb) =>
             nb.id === activeNotebookId
               ? {
                   ...nb,
@@ -1794,17 +2444,22 @@ export const useNotesStore = create<NotesState>()(
               : nb
           ),
         }));
-        const { activeGroupId, setActiveGroupId } = useUiStore.getState();
+        const { activeGroupId } = useUiStore.getState().getPaneUi(paneId);
         if (activeGroupId && !restoredElements.some((el) => isElementInGroup(el, activeGroupId))) {
-          setActiveGroupId(null);
+          useUiStore.getState().setActiveGroupId(null, paneId);
         }
       },
 
       setNotebooks: (notebooks: Notebook[]) => {
+        const nextLayout = reconcileEditorLayout(
+          EMPTY_EDITOR_LAYOUT,
+          notebooks,
+          notebooks[0]?.id ?? null,
+          notebooks[0]?.sections[0]?.id ?? null
+        );
         set({
           notebooks,
-          activeNotebookId: notebooks[0]?.id ?? null,
-          activeSectionId: notebooks[0]?.sections[0]?.id ?? null,
+          ...syncLayoutUpdate(nextLayout),
         });
       },
 
@@ -1814,10 +2469,15 @@ export const useNotesStore = create<NotesState>()(
         try {
           localStorage.setItem('notebook_last_opened_notebook', notebook.id);
         } catch (_) {}
+        const firstSection = notebook.sections[0];
+        const nextLayout = firstSection
+          ? openSectionInPane(get().editorLayout, get().editorLayout.activePaneId, notebook.id, firstSection)
+          : get().editorLayout;
         set({
           notebooks: nextNotebooks,
-          activeNotebookId: notebook.id,
-          activeSectionId: notebook.sections[0]?.id ?? null,
+          ...(firstSection
+            ? syncLayoutUpdate(nextLayout)
+            : { activeNotebookId: notebook.id, activeSectionId: null }),
         });
         saveNotebookToDisk(notebook).catch(console.error);
       },
@@ -1825,7 +2485,10 @@ export const useNotesStore = create<NotesState>()(
       hydrateFromDisk: async () => {
         // Browser mode has no Documents directory; localStorage is its only
         // notebook metadata store and must not be replaced by an empty scan.
-        if (!isTauriEnvironment()) return true;
+        if (!isTauriEnvironment()) {
+          if (backupReadFailed) await useNotesStore.persist.rehydrate();
+          return !backupReadFailed;
+        }
         try {
           const diskNotebooks = await loadNotebooksFromDisk();
           const organization = await loadWorkspaceOrganization();
@@ -1862,6 +2525,17 @@ export const useNotesStore = create<NotesState>()(
               ? get().activeSectionId
               : (activeNb?.sections[0]?.id ?? null);
 
+          const rawLayout = organization?.editorLayout ?? get().editorLayout;
+          const reconciledLayout = reconcileEditorLayout(
+            rawLayout,
+            notebooksToLoad,
+            nextActiveId,
+            activeSecId
+          );
+          const resolved = resolveActiveSelection(reconciledLayout);
+          useUiStore.getState().syncActivePane(resolved.activePaneId);
+
+          backupReadFailed = false;
           setMetadataWritesEnabled(true);
           set({
             notebooks: notebooksToLoad,
@@ -1869,8 +2543,9 @@ export const useNotesStore = create<NotesState>()(
             folders: organization?.folders ?? [],
             tags: organization?.tags ?? [],
             expandedGroups: organization?.expandedGroups ?? get().expandedGroups,
-            activeNotebookId: nextActiveId,
-            activeSectionId: activeSecId,
+            editorLayout: reconciledLayout,
+            activeNotebookId: resolved.activeNotebookId ?? nextActiveId,
+            activeSectionId: resolved.activeSectionId ?? activeSecId,
           });
           return true;
         } catch (err) {
@@ -1892,10 +2567,11 @@ export const useNotesStore = create<NotesState>()(
         expandedGroups: s.expandedGroups,
         activeNotebookId: s.activeNotebookId,
         activeSectionId: s.activeSectionId,
+        editorLayout: s.editorLayout,
       }),
       migrate: (persisted) => {
         const state = persisted as Partial<Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' |
-          'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId'>> | undefined;
+          'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId' | 'editorLayout'>> | undefined;
         return {
           notebooks: [],
           activeNotebookId: null,
@@ -1904,10 +2580,12 @@ export const useNotesStore = create<NotesState>()(
           folders: [],
           tags: [],
           expandedGroups: { favorites: true },
+          editorLayout: EMPTY_EDITOR_LAYOUT,
           ...state,
         };
       },
       onRehydrateStorage: () => (state, error) => {
+        backupReadFailed = Boolean(error);
         if (error) {
           console.error('[STORAGE] Persist rehydration error:', error);
           return;
@@ -1934,36 +2612,74 @@ export const useNotesStore = create<NotesState>()(
               state.activeSectionId = currentNb.sections[0].id;
             }
           }
+          const reconciled = reconcileEditorLayout(
+            state.editorLayout,
+            state.notebooks,
+            state.activeNotebookId,
+            state.activeSectionId
+          );
+          state.editorLayout = reconciled;
+          const resolved = resolveActiveSelection(reconciled);
+          if (state.activeNotebookId !== null && resolved.activeNotebookId && resolved.activeSectionId) {
+            state.activeNotebookId = resolved.activeNotebookId;
+            state.activeSectionId = resolved.activeSectionId;
+          }
+          useUiStore.getState().syncActivePane(resolved.activePaneId);
         }
       },
     }
   )
 );
 
-// Debounce writes while editing or moving the canvas.
+// Coalesce edits while writes are in flight, with a bounded wait during
+// continuous input. A close request drains the latest snapshot.
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let savingSnapshot: Promise<{ state: NotesState; saved: boolean }> | undefined;
+
+function sameDiskSnapshot(a: NotesState, b: NotesState): boolean {
+  return a.notebooks === b.notebooks && a.folders === b.folders && a.tags === b.tags &&
+    a.expandedGroups === b.expandedGroups && a.editorLayout === b.editorLayout;
+}
 
 export async function flushNotebookStorage(): Promise<boolean> {
-  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  while (true) {
+    window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+    const result = await saveNotebookSnapshot();
+    if (!result.saved) return false;
+    // Flush changes buffered by editors while the previous IPC writes finished.
+    window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+    if (sameDiskSnapshot(result.state, useNotesStore.getState())) return true;
+  }
+}
+
+function saveNotebookSnapshot(): Promise<{ state: NotesState; saved: boolean }> {
+  if (savingSnapshot) return savingSnapshot;
+  if (autoSaveTimer !== null) clearTimeout(autoSaveTimer);
   autoSaveTimer = null;
   flushNotebookBackup();
-  if (!isTauriEnvironment()) return true;
-  const { notebooks, folders, tags, expandedGroups } = useNotesStore.getState();
-  const results = await Promise.all([
+  const state = useNotesStore.getState();
+  const { notebooks, folders, tags, expandedGroups, editorLayout } = state;
+  if (!isTauriEnvironment()) return Promise.resolve({ state, saved: !pendingBackup });
+
+  savingSnapshot = Promise.all([
     saveNotebooksToDisk(notebooks),
-    saveWorkspaceOrganization({ folders, tags, expandedGroups }),
-  ]);
-  return results.every(Boolean);
+    saveWorkspaceOrganization({ folders, tags, expandedGroups, editorLayout }),
+  ]).then((results) => ({ state, saved: results.every(Boolean) })).finally(() => {
+    savingSnapshot = undefined;
+    if (!sameDiskSnapshot(state, useNotesStore.getState())) scheduleAutosave();
+  });
+  return savingSnapshot;
+}
+
+function scheduleAutosave() {
+  if (autoSaveTimer !== null || savingSnapshot) return;
+  autoSaveTimer = setTimeout(() => {
+    void saveNotebookSnapshot().catch((error) => console.warn('[STORAGE] Autosave failed:', error));
+  }, 350);
 }
 
 useNotesStore.subscribe((state, previous) => {
-  if (!isTauriEnvironment()) return;
-  if (state.folders === previous.folders && state.tags === previous.tags &&
-      state.expandedGroups === previous.expandedGroups && state.notebooks === previous.notebooks) return;
-  if (autoSaveTimer) clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(() => {
-    void flushNotebookStorage().catch((error) => console.warn('[STORAGE] Autosave failed:', error));
-  }, 350);
+  if (isTauriEnvironment() && !sameDiskSnapshot(state, previous)) scheduleAutosave();
 });
 
 // Selector helpers

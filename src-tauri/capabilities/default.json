@@ -4,12 +4,14 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-close",
     "core:window:allow-destroy",
     { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }, { "url": "http://*" }] },
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-read-image",
     "dialog:allow-open",
     "dialog:allow-save",
+    "allow-write-export",
     "fs:allow-read-file",
     "fs:allow-write-file",
     "fs:allow-remove",
@@ -19,6 +21,14 @@
     "fs:allow-exists",
     "fs:allow-stat",
     "fs:deny-default",
-    { "identifier": "fs:scope", "allow": [{ "path": "$DOCUMENT/Notebook" }, { "path": "$DOCUMENT/Notebook/**" }] }
+    {
+      "identifier": "fs:scope",
+      "allow": [
+        { "path": "$DOCUMENT/Notebook" },
+        { "path": "$DOCUMENT/Notebook/**" },
+        { "path": "$DOCUMENT/Notebook/.notebook-import-*" },
+        { "path": "$DOCUMENT/Notebook/.notebook-import-*/**" }
+      ]
+    }
   ]
 }

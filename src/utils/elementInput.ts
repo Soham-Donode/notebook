@@ -127,11 +127,28 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
       const image = { ...base, ...dimensions, imageKey, isLocked: value.isLocked === true };
       const rawTextKey = string(value.textKey);
       const textKey = /^pdftext:[\w:-]{1,200}$/.test(rawTextKey) ? rawTextKey : undefined;
-      return value.type === 'image'
-        ? { ...image, type: 'image', name: string(value.name, 'Image') }
-        : { ...image, type: 'pdf-page', pdfId: string(value.pdfId), pdfName: string(value.pdfName, 'Document'),
-            pageNumber: positive(value.pageNumber, 1), totalPages: positive(value.totalPages, 1),
-            ...(textKey ? { textKey } : {}) };
+      if (value.type === 'image') {
+        const borderRadius =
+          typeof value.borderRadius === 'number' && Number.isFinite(value.borderRadius)
+            ? Math.max(0, value.borderRadius)
+            : undefined;
+        const borderWidth =
+          typeof value.borderWidth === 'number' && Number.isFinite(value.borderWidth)
+            ? Math.max(0, value.borderWidth)
+            : undefined;
+        const borderColor = typeof value.borderColor === 'string' ? value.borderColor.slice(0, 64) : undefined;
+        return {
+          ...image,
+          type: 'image',
+          name: string(value.name, 'Image'),
+          ...(borderRadius !== undefined ? { borderRadius } : {}),
+          ...(borderWidth !== undefined ? { borderWidth } : {}),
+          ...(borderColor !== undefined ? { borderColor } : {}),
+        };
+      }
+      return { ...image, type: 'pdf-page', pdfId: string(value.pdfId), pdfName: string(value.pdfName, 'Document'),
+          pageNumber: positive(value.pageNumber, 1), totalPages: positive(value.totalPages, 1),
+          ...(textKey ? { textKey } : {}) };
     }
     default:
       return null;
@@ -143,8 +160,15 @@ export function parseClipboardElements(raw: string): CanvasElement[] | null {
   try {
     const data: unknown = JSON.parse(raw);
     if (!Array.isArray(data) || !data.length || data.length > 10_000) return null;
-    const elements = data.map(readCanvasElement);
-    return elements.every((element) => element !== null) ? elements : null;
+    const ids = new Set<string>();
+    const elements: CanvasElement[] = [];
+    for (const entry of data) {
+      const element = readCanvasElement(entry);
+      if (!element?.id || ids.has(element.id)) return null;
+      ids.add(element.id);
+      elements.push(element);
+    }
+    return elements;
   } catch {
     return null;
   }

@@ -6,13 +6,12 @@ import {
   useRef,
   useCallback,
 } from 'react';
-import { GripHorizontal } from '../Common/Icons';
 import { PdfPageElement, PdfPageTextLayer } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
-import { getPageImageUrl, getPageText } from '../../store/imageStore';
-import { ElementQuickActions } from './ElementQuickActions';
+import { getPageText } from '../../store/imageStore';
+import { usePageImageUrl } from '../../hooks/usePageImageUrl';
 import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
   type DragSnapSession,
@@ -20,6 +19,12 @@ import {
   computeResizeSnap,
   createDragSnapSession,
 } from '../../utils/canvasAlignment';
+import {
+  getPaneSectionImperative,
+  getPaneViewportImperative,
+  usePaneContext,
+  usePaneUiSelector,
+} from '../Workspace/PaneContext';
 import {
   applyLiveDragTransforms,
   clearLiveDragTransforms,
@@ -35,9 +40,11 @@ interface PdfPageCardProps {
 }
 
 const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }) => {
+  const { paneId, tabId, notebookId, sectionId } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
   const cardRef = useRef<HTMLDivElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const imageUrl = usePageImageUrl(element.imageKey, notebookId);
   const [textLayer, setTextLayer] = useState<PdfPageTextLayer | null>(null);
 
   // Ref-based drag state — zero React re-renders during drag
@@ -74,9 +81,9 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
   const updateElement = useNotesStore((state) => state.updateElement);
 
   // UI state
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
+  const selectedId = usePaneUiSelector((state) => state.selectedId);
+  const selectedIds = usePaneUiSelector((state) => state.selectedIds);
+  const activeGroupId = usePaneUiSelector((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const activeTool = useUiStore((state) => state.activeTool);
@@ -105,18 +112,6 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     }
   }, [element.width, element.height]);
 
-  // Fetch memoized object URL from IDB (§7)
-  useEffect(() => {
-    let isCancelled = false;
-    getPageImageUrl(element.imageKey).then((url) => {
-      if (!isCancelled && url) {
-        setImageUrl(url);
-      }
-    });
-    return () => {
-      isCancelled = true;
-    };
-  }, [element.imageKey]);
 
   // Fetch optional extracted PDF text layer sidecar
   useEffect(() => {
@@ -125,7 +120,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       setTextLayer(null);
       return;
     }
-    getPageText(element.textKey).then((layer) => {
+    getPageText(element.textKey, notebookId).then((layer) => {
       if (!isCancelled) {
         setTextLayer(layer);
       }
@@ -133,14 +128,13 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     return () => {
       isCancelled = true;
     };
-  }, [element.textKey]);
+  }, [element.textKey, notebookId]);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
       const target = e.target as HTMLElement;
       if (
         target.closest('button') ||
-        target.closest('[data-control-bar]') ||
         target.closest('[data-lock-badge]') ||
         target.closest('[data-resize-handle]')
       ) {
@@ -157,13 +151,13 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         if (!e.shiftKey) {
           if (e.metaKey || e.ctrlKey) {
             const gids = getElementGroupIds(element);
-            setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-            setSelectedId(element.id);
+            setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+            setSelectedId(element.id, paneId);
           } else {
-            const { selectedIds: curIds, selectedId: curId } = useUiStore.getState();
+            const { selectedIds: curIds, selectedId: curId } = useUiStore.getState().getPaneUi(paneId);
             const alreadyPart = curIds.includes(element.id) && curIds.length > 1;
             if (!alreadyPart && curId !== element.id) {
-              selectElementAtScope(element);
+              selectElementAtScope(element, paneTarget);
             }
           }
         }
@@ -176,20 +170,18 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       let draggedIds: string[];
       if (e.metaKey || e.ctrlKey) {
         const gids = getElementGroupIds(element);
-        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-        setSelectedId(element.id);
+        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+        setSelectedId(element.id, paneId);
         draggedIds = [element.id];
       } else {
-        draggedIds = prepareDragSelectionForElement(element);
+        draggedIds = prepareDragSelectionForElement(element, paneTarget);
       }
 
       e.currentTarget.setPointerCapture(e.pointerId);
       isDraggingRef.current = true;
       didDragRef.current = false;
 
-      const state = useNotesStore.getState();
-      const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-      const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
+      const activeSec = getPaneSectionImperative(notebookId, sectionId);
 
       const startPositions: Record<string, { type: string; x: number; y: number }> = {};
 
@@ -210,16 +202,14 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         snapSession: activeSec ? createDragSnapSession(activeSec.elements, draggedIds) : null,
       };
     },
-    [element, activeTool, setSelectedId, setActiveGroupId]
+    [element, activeTool, setSelectedId, setActiveGroupId, paneId, tabId, notebookId, sectionId]
   );
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!isDraggingRef.current || !dragStartRef.current || element.isLocked) return;
 
-    const state = useNotesStore.getState();
-    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-    const zoom = activeSec?.viewport.zoom ?? 1;
+    const activeSec = getPaneSectionImperative(notebookId, sectionId);
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
     const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -233,7 +223,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     });
     const dxCanvas = snap ? snap.dx : rawDx;
     const dyCanvas = snap ? snap.dy : rawDy;
-    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
+    useUiStore.getState().setAlignmentGuides(snap ? snap.guides : [], paneId);
 
     const draggedIds = dragStartRef.current.draggedIds;
     const offsets = draggedIds
@@ -242,7 +232,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         return orig ? { id, type: orig.type as any, x: orig.x, y: orig.y } : null;
       })
       .filter((item): item is { id: string; type: any; x: number; y: number } => item !== null);
-    applyLiveDragTransforms(offsets, activeSec?.elements ?? [], dxCanvas, dyCanvas);
+    applyLiveDragTransforms(offsets, activeSec?.elements ?? [], dxCanvas, dyCanvas, paneId);
     const selfOrig = dragStartRef.current.startPositions[element.id];
     if (selfOrig) {
       posRef.current = { x: selfOrig.x + dxCanvas, y: selfOrig.y + dyCanvas };
@@ -250,7 +240,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (isDraggingRef.current && dragStartRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -259,10 +249,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       }
       isDraggingRef.current = false;
 
-      const state = useNotesStore.getState();
-      const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-      const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-      const zoom = activeSec?.viewport.zoom ?? 1;
+      const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
       const rawDx = (e.clientX - dragStartRef.current.clientX) / zoom;
       const rawDy = (e.clientY - dragStartRef.current.clientY) / zoom;
@@ -278,18 +265,20 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       dragStartRef.current = null;
 
       clearLiveDragTransforms(
-        draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' }))
+        draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' })),
+        paneId
       );
 
       if (draggedIds.length > 1) {
-        moveElements(draggedIds, dxCanvas, dyCanvas, true);
+        moveElements(draggedIds, dxCanvas, dyCanvas, true, paneTarget);
       } else {
         const startSelf = startPositions[element.id];
         moveElement(
           element.id,
           (startSelf ? startSelf.x : element.x) + dxCanvas,
           (startSelf ? startSelf.y : element.y) + dyCanvas,
-          true
+          true,
+          paneTarget
         );
       }
     }
@@ -302,10 +291,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     e.preventDefault();
     if (e.button !== 0) return;
 
-    const state = useNotesStore.getState();
-    const activeSec = state.notebooks
-      .find((n) => n.id === state.activeNotebookId)
-      ?.sections.find((s) => s.id === state.activeSectionId);
+    const activeSec = getPaneSectionImperative(notebookId, sectionId);
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isResizingRef.current = true;
@@ -325,10 +311,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
     if (!isResizingRef.current || !resizeStartRef.current) return;
     e.stopPropagation();
 
-    const state = useNotesStore.getState();
-    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const activeSec = activeNb?.sections.find((s) => s.id === state.activeSectionId);
-    const zoom = activeSec?.viewport.zoom ?? 1;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const start = resizeStartRef.current;
     const dx = (e.clientX - start.clientX) / zoom;
@@ -360,7 +343,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         minHeight: 120,
       }
     );
-    useUiStore.getState().setAlignmentGuides(snapped.guides);
+    useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
 
     const finalX = Math.round(snapped.box.x);
     const finalW = Math.max(160, Math.round(snapped.box.width));
@@ -382,7 +365,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (isResizingRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -394,7 +377,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       resizeStartRef.current = null;
 
       if (start && start.handle === 'sw') {
-        moveElement(element.id, posRef.current.x, posRef.current.y, false);
+        moveElement(element.id, posRef.current.x, posRef.current.y, false, paneTarget);
       }
 
       updateElement(
@@ -403,7 +386,8 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
           width: currentDimensionsRef.current.width,
           height: currentDimensionsRef.current.height,
         },
-        true
+        true,
+        paneTarget
       );
     }
   };
@@ -427,24 +411,24 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       return;
     }
     if (e.shiftKey) {
-      toggleElementSelectionAtScope(element);
+      toggleElementSelectionAtScope(element, paneTarget);
       return;
     }
     if (e.metaKey || e.ctrlKey) {
       const gids = getElementGroupIds(element);
-      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-      setSelectedId(element.id);
+      setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+      setSelectedId(element.id, paneId);
       return;
     }
     if (hasActiveTextSelectionInCard()) return;
-    selectElementAtScope(element);
+    selectElementAtScope(element, paneTarget);
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
     if (activeTool !== 'select') return;
     if (isGroupedAtScope) {
       e.stopPropagation();
-      enterGroupFromElement(element);
+      enterGroupFromElement(element, paneTarget);
       return;
     }
     if (element.isLocked) {
@@ -490,30 +474,6 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         zIndex: element.zIndex,
       }}
     >
-      {/* Floating Control Bar (ONLY shows when single-selected) */}
-      {isSelected && !isMultiSelected && (
-        <div
-          data-control-bar="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          className="absolute -top-10 left-0 right-0 h-8 flex items-center justify-between px-2.5 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.1)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] z-40 animate-fade-in"
-          style={{ pointerEvents: 'auto' }}
-        >
-          <div className="flex items-center gap-2 min-w-0 pr-2">
-            <GripHorizontal size={14} className="text-gray-400 shrink-0" />
-            <span className="px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10 text-[10px] font-semibold text-gray-700 dark:text-gray-300">
-              p. {element.pageNumber} of {element.totalPages}
-            </span>
-            <span className="text-[11px] font-medium text-gray-600 dark:text-gray-400 truncate max-w-[140px]">
-              {element.pdfName}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <ElementQuickActions element={element} showLock />
-          </div>
-        </div>
-      )}
-
       {/* Page image layer */}
       <div
         className={`w-full h-full relative bg-white rounded-2xl overflow-hidden pointer-events-auto ${

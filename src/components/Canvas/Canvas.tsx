@@ -30,7 +30,6 @@ import {
 import {
   duplicateElements,
   groupSelection,
-  rememberCopiedPlainText,
   selectElementAtScope,
   ungroupSelection,
 } from '../../utils/elementActions';
@@ -44,6 +43,13 @@ import {
 import { resolveShapeColor, withAlpha } from '../../utils/color';
 import { WorldLayer } from './WorldLayer';
 import { CanvasContextMenu } from './CanvasContextMenu';
+import {
+  getPaneSectionImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+  usePaneViewport,
+} from '../Workspace/PaneContext';
 
 interface CanvasProps {
   children?: ReactNode;
@@ -56,19 +62,25 @@ const MIN_RECT_SIZE = 16;
 const DEFAULT_RECT_RADIUS = 14;
 /** Drag distance below which a rectangle click counts as a cancel. */
 const MIN_RECT_DRAG = 4;
-const CANVAS_CONTROLS_RETURN_DELAY_MS = 600;
 
 export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const { paneId, tabId, notebookId, sectionId, isActivePane, containerRef: paneContainerRef } =
+    usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const setContainerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      containerRef.current = node;
+      paneContainerRef.current = node;
+    },
+    [paneContainerRef]
+  );
 
   // Active section & viewport
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
+  const activeSection = usePaneSection();
 
   const addElement = useNotesStore((state) => state.addElement);
-  const setViewport = useNotesStore((state) => state.setViewport);
+  const setPaneTabViewport = useNotesStore((state) => state.setPaneTabViewport);
   const resetViewport = useNotesStore((state) => state.resetViewport);
   const zoomIn = useNotesStore((state) => state.zoomIn);
   const zoomOut = useNotesStore((state) => state.zoomOut);
@@ -76,10 +88,10 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const redo = useNotesStore((state) => state.redo);
   const deleteElements = useNotesStore((state) => state.deleteElements);
 
-  // UI state
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const editingId = useUiStore((state) => state.editingId);
+  // UI state (per-pane selection/editing + shared tool)
+  const selectedId = usePaneUiSelector((state) => state.selectedId);
+  const selectedIds = usePaneUiSelector((state) => state.selectedIds);
+  const editingId = usePaneUiSelector((state) => state.editingId);
   const activeTool = useUiStore((state) => state.activeTool);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setSelectedIds = useUiStore((state) => state.setSelectedIds);
@@ -95,34 +107,22 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const aiEnabled = useSettingsStore((state) => state.aiEnabled);
   const isDark = theme === 'dark';
 
-  // Fallback viewport
-  const viewport = activeSection?.viewport ?? { x: 0, y: 0, zoom: 1 };
+  // Per-pane tab viewport
+  const viewport = usePaneViewport();
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+
+  const setViewport = useCallback(
+    (next: Partial<Viewport>) => {
+      setPaneTabViewport(paneId, tabId, next);
+    },
+    [setPaneTabViewport, paneId, tabId]
+  );
 
   // Pan interaction state
   const [isPanning, setIsPanning] = useState(false);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const panStartRef = useRef<{ clientX: number; clientY: number; startX: number; startY: number } | null>(null);
-
-  useEffect(() => {
-    const workspace = containerRef.current?.closest('.workspace-shell');
-    if (!workspace) return;
-    if (isPanning) {
-      workspace.setAttribute('data-canvas-dragging', '');
-      return;
-    }
-    if (!workspace.hasAttribute('data-canvas-dragging')) return;
-    const returnTimer = setTimeout(() => {
-      workspace.removeAttribute('data-canvas-dragging');
-    }, CANVAS_CONTROLS_RETURN_DELAY_MS);
-    return () => clearTimeout(returnTimer);
-  }, [isPanning]);
-
-  useEffect(() => {
-    const workspace = containerRef.current?.closest('.workspace-shell');
-    return () => workspace?.removeAttribute('data-canvas-dragging');
-  }, []);
 
   // Marquee (Drag-to-select rectangle) State
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -196,7 +196,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     if (activeTool !== 'arrow') {
       setArrowDraft(null);
       arrowDraftRef.current = null;
-      useUiStore.getState().clearConnectorTargetPreview();
+      useUiStore.getState().clearConnectorTargetPreview(paneId);
     }
     if (activeTool !== 'rect') {
       setRectDraft(null);
@@ -206,10 +206,11 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       setAiCaptureDraft(null);
       aiCaptureDraftRef.current = null;
     }
-  }, [activeTool]);
+  }, [activeTool, paneId]);
 
   // Listen for toolbar trigger to flip arrow curve during draft
   useEffect(() => {
+    if (!isActivePane) return;
     const handleFlipEvent = () => {
       if (arrowDraftRef.current) {
         const nextFlipped = !arrowDraftRef.current.isFlipped;
@@ -222,7 +223,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     };
     window.addEventListener('notebook-flip-arrow-draft', handleFlipEvent);
     return () => window.removeEventListener('notebook-flip-arrow-draft', handleFlipEvent);
-  }, []);
+  }, [isActivePane]);
 
   const commitArrow = useCallback(
     (
@@ -260,19 +261,20 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         zIndex: 500,
       };
 
-      useUiStore.getState().clearConnectorTargetPreview();
-      addElement(newArrow);
-      setSelectedId(newArrow.id);
+      useUiStore.getState().clearConnectorTargetPreview(paneId);
+      addElement(newArrow, { paneId, tabId, notebookId, sectionId });
+      setSelectedId(newArrow.id, paneId);
       justCommittedArrowRef.current = true;
       arrowDraftRef.current = null;
       setArrowDraft(null);
       setActiveTool('select');
     },
-    [addElement, setSelectedId, setActiveTool]
+    [addElement, setSelectedId, setActiveTool, paneId, tabId, notebookId, sectionId]
   );
 
   const commitRect = useCallback(
-    (startX: number, startY: number, endX: number, endY: number) => {      const x = Math.min(startX, endX);
+    (startX: number, startY: number, endX: number, endY: number) => {
+      const x = Math.min(startX, endX);
       const y = Math.min(startY, endY);
       const width = Math.abs(endX - startX);
       const height = Math.abs(endY - startY);
@@ -291,21 +293,21 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         zIndex: 150,
       };
 
-      addElement(newRect);
-      setSelectedId(newRect.id);
+      addElement(newRect, { paneId, tabId, notebookId, sectionId });
+      setSelectedId(newRect.id, paneId);
       justCommittedRectRef.current = true;
       rectDraftRef.current = null;
       setRectDraft(null);
       setActiveTool('select');
     },
-    [addElement, setSelectedId, setActiveTool]
+    [addElement, setSelectedId, setActiveTool, paneId, tabId, notebookId, sectionId]
   );
 
   /** Sends the current selection (or context-menu target) to the AI sidebar. */
   const handleAskSelection = useCallback(() => {
     if (!useSettingsStore.getState().aiEnabled) return;
     if (aiCaptureBusyRef.current) return;
-    const ui = useUiStore.getState();
+    const ui = useUiStore.getState().getPaneUi(paneId);
     const ids = new Set<string>([
       ...(ui.selectedId ? [ui.selectedId] : []),
       ...ui.selectedIds,
@@ -356,18 +358,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     const el = containerRef.current;
     if (!el) return;
 
-    const workspace = el.closest('.workspace-shell');
-    let scrollIdleTimer: ReturnType<typeof setTimeout> | undefined;
     let gestureEndTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const markCanvasScrolling = () => {
-      if (scrollIdleTimer === undefined) workspace?.setAttribute('data-canvas-scrolling', '');
-      clearTimeout(scrollIdleTimer);
-      scrollIdleTimer = setTimeout(() => {
-        workspace?.removeAttribute('data-canvas-scrolling');
-        scrollIdleTimer = undefined;
-      }, CANVAS_CONTROLS_RETURN_DELAY_MS);
-    };
 
     const onMouseMove = (e: MouseEvent) => {
       mousePosRef.current = { clientX: e.clientX, clientY: e.clientY };
@@ -382,7 +373,6 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       e.preventDefault();
       // If WebKit GestureEvent is actively controlling pinch zoom, avoid clashing
       if (isGesturingRef.current) return;
-      if (e.deltaX !== 0 || e.deltaY !== 0) markCanvasScrolling();
 
       const rect = el.getBoundingClientRect();
       const current = viewportRef.current;
@@ -409,9 +399,22 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     let gestureAnchorX = 0;
     let gestureAnchorY = 0;
 
+    const isPointerInsideContainer = (target: HTMLElement | null) => {
+      if (target?.closest('#sidebar-container')) return false;
+      const rect = el.getBoundingClientRect();
+      const mouseX = mousePosRef.current.clientX;
+      const mouseY = mousePosRef.current.clientY;
+      return (
+        mouseX >= rect.left &&
+        mouseX <= rect.right &&
+        mouseY >= rect.top &&
+        mouseY <= rect.bottom
+      );
+    };
+
     const onGestureStart = (e: Event) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('#sidebar-container')) return;
+      if (!isPointerInsideContainer(target)) return;
 
       const wasPrevented = e.defaultPrevented;
       e.preventDefault();
@@ -425,21 +428,12 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
       const mouseX = mousePosRef.current.clientX;
       const mouseY = mousePosRef.current.clientY;
-      if (
-        mouseX >= rect.left &&
-        mouseX <= rect.right &&
-        mouseY >= rect.top &&
-        mouseY <= rect.bottom
-      ) {
-        gestureAnchorX = mouseX - rect.left;
-        gestureAnchorY = mouseY - rect.top;
-      } else {
-        gestureAnchorX = rect.width / 2;
-        gestureAnchorY = rect.height / 2;
-      }
+      gestureAnchorX = mouseX - rect.left;
+      gestureAnchorY = mouseY - rect.top;
     };
 
     const onGestureChange = (e: Event) => {
+      if (!isGesturingRef.current) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('#sidebar-container')) return;
 
@@ -450,7 +444,6 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       const ge = e as unknown as { scale: number };
       if (typeof ge.scale !== 'number' || isNaN(ge.scale) || ge.scale <= 0) return;
 
-      markCanvasScrolling();
       const targetZoom = clamp(gestureStartZoom * ge.scale, MIN_ZOOM, MAX_ZOOM);
       const k = targetZoom / gestureStartZoom;
       setViewport({
@@ -461,6 +454,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     };
 
     const onGestureEnd = (e: Event) => {
+      if (!isGesturingRef.current) return;
       if (e.defaultPrevented) return;
       e.preventDefault();
       clearTimeout(gestureEndTimer);
@@ -481,10 +475,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     window.addEventListener('gestureend', onGestureEnd, { passive: false });
 
     return () => {
-      clearTimeout(scrollIdleTimer);
       clearTimeout(gestureEndTimer);
       isGesturingRef.current = false;
-      workspace?.removeAttribute('data-canvas-scrolling');
       window.removeEventListener('mousemove', onMouseMove);
       el.removeEventListener('wheel', onWheel);
       document.removeEventListener('gesturestart', onGestureStart);
@@ -496,77 +488,17 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     };
   }, [setViewport]);
 
-  // Global clipboard copy listener for canvas elements
+  // Space key and Tool/Zoom keyboard shortcuts (active pane only)
   useEffect(() => {
-    const handleCopy = (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const activeEl = document.activeElement as HTMLElement | null;
-      const isInput =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.isContentEditable ||
-        Boolean(target?.closest?.('.ProseMirror')) ||
-        activeEl?.tagName === 'INPUT' ||
-        activeEl?.tagName === 'TEXTAREA' ||
-        activeEl?.isContentEditable ||
-        Boolean(activeEl?.closest('.ProseMirror'));
-
-      if (isInput || editingId) return;
-
-      const domSelection = window.getSelection();
-      if (
-        domSelection &&
-        !domSelection.isCollapsed &&
-        domSelection.toString().length > 0 &&
-        containerRef.current?.contains(domSelection.anchorNode)
-      ) {
-        return;
-      }
-
-      const state = useNotesStore.getState();
-      const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-      const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-      if (!currentSec) return;
-
-      const currentSelectedId = useUiStore.getState().selectedId;
-      const currentSelectedIds = useUiStore.getState().selectedIds;
-      const selectedSet = new Set([
-        ...(currentSelectedId ? [currentSelectedId] : []),
-        ...currentSelectedIds,
-      ]);
-      const elementsToCopy = currentSec.elements.filter((el) => selectedSet.has(el.id));
-      if (elementsToCopy.length === 0) return;
-
-      e.preventDefault();
-      useUiStore.getState().setClipboardElements(elementsToCopy);
-      const serialized = JSON.stringify(elementsToCopy);
-      e.clipboardData?.setData('application/x-notebook-elements', serialized);
-
-      let plainText: string;
-      if (elementsToCopy.length === 1 && elementsToCopy[0].type === 'text') {
-        const temp = document.createElement('template');
-        temp.innerHTML = elementsToCopy[0].content;
-        plainText = temp.content.textContent || '';
-      } else {
-        plainText = `[Notebook Elements (${elementsToCopy.length} items)]`;
-      }
-      e.clipboardData?.setData('text/plain', plainText);
-      rememberCopiedPlainText(plainText);
-
-      window.dispatchEvent(
-        new CustomEvent('notebook-toast', {
-          detail: `Copied ${elementsToCopy.length} item${elementsToCopy.length > 1 ? 's' : ''}`,
-        })
-      );
-    };
-
-    window.addEventListener('copy', handleCopy);
-    return () => window.removeEventListener('copy', handleCopy);
-  }, [editingId]);
-
-  // Space key and Tool/Zoom keyboard shortcuts
-  useEffect(() => {
+    if (!isActivePane) {
+      setIsSpacePressed(false);
+      return;
+    }
+    const targetPane = { paneId, tabId, notebookId, sectionId };
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+          useUiStore.getState().activePaneId !== paneId || document.querySelector('dialog[open]')) return;
+      if (e.repeat && !e.metaKey && !e.ctrlKey && /^[a-z]$/i.test(e.key)) return;
       const target = e.target as HTMLElement | null;
       const activeEl = document.activeElement as HTMLElement | null;
       const isInput =
@@ -577,7 +509,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         activeEl?.tagName === 'INPUT' ||
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.isContentEditable ||
-        Boolean(activeEl?.closest('.ProseMirror'));
+        Boolean(activeEl?.closest('select, .ProseMirror'));
 
       if (e.code === 'Space' && !isInput && !e.repeat) {
         setIsSpacePressed(true);
@@ -631,7 +563,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           e.preventDefault();
           const container = containerRef.current;
           if (container && onDoubleClickCanvas) {
-            const { x, y } = getCanvasCenter(viewportRef.current);
+            const { x, y } = getCanvasCenter(viewportRef.current, paneId);
             onDoubleClickCanvas(x, y);
           }
         }
@@ -644,19 +576,19 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         if (isInput) return;
         e.preventDefault();
         if (e.shiftKey) {
-          redo();
+          redo(targetPane);
         } else {
-          undo();
+          undo(targetPane);
         }
       } else if ((e.metaKey || e.ctrlKey) && (e.code === 'Equal' || e.key === '=' || e.key === '+')) {
         e.preventDefault();
-        zoomIn();
+        zoomIn(targetPane);
       } else if ((e.metaKey || e.ctrlKey) && (e.code === 'Minus' || e.key === '-')) {
         e.preventDefault();
-        zoomOut();
+        zoomOut(targetPane);
       } else if ((e.metaKey || e.ctrlKey) && e.code === 'Digit0') {
         e.preventDefault();
-        resetViewport();
+        resetViewport(targetPane);
       } else if (
         (e.metaKey || e.ctrlKey) &&
         e.code === 'KeyG' &&
@@ -665,9 +597,9 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       ) {
         e.preventDefault();
         if (e.shiftKey) {
-          ungroupSelection();
+          ungroupSelection(undefined, targetPane);
         } else {
-          groupSelection();
+          groupSelection(undefined, targetPane);
         }
       } else if (
         (e.metaKey || e.ctrlKey) &&
@@ -677,15 +609,13 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       ) {
         // Cmd+A / Ctrl+A: Select all canvas elements in active group scope (or section)
         e.preventDefault();
-        const state = useNotesStore.getState();
-        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-        const currentGroupId = useUiStore.getState().activeGroupId;
+        const currentSec = getPaneSectionImperative(notebookId, sectionId);
+        const currentGroupId = useUiStore.getState().getPaneUi(paneId).activeGroupId;
         const scopedElements = (currentSec?.elements || []).filter(
           (el) => !currentGroupId || isElementInGroup(el, currentGroupId)
         );
         if (scopedElements.length > 0) {
-          setSelectedIds(scopedElements.map((el) => el.id));
+          setSelectedIds(scopedElements.map((el) => el.id), paneId);
         }
       } else if (
         (e.metaKey || e.ctrlKey) &&
@@ -695,20 +625,17 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       ) {
         // Cmd+D / Ctrl+D: Duplicate selected element(s)
         e.preventDefault();
-        const state = useNotesStore.getState();
-        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+        const currentSec = getPaneSectionImperative(notebookId, sectionId);
         if (!currentSec) return;
 
-        const currentSelectedId = useUiStore.getState().selectedId;
-        const currentSelectedIds = useUiStore.getState().selectedIds;
+        const paneUi = useUiStore.getState().getPaneUi(paneId);
         const selectedSet = new Set([
-          ...(currentSelectedId ? [currentSelectedId] : []),
-          ...currentSelectedIds,
+          ...(paneUi.selectedId ? [paneUi.selectedId] : []),
+          ...paneUi.selectedIds,
         ]);
         const elementsToDuplicate = currentSec.elements.filter((el) => selectedSet.has(el.id));
         if (elementsToDuplicate.length === 0) return;
-        duplicateElements(elementsToDuplicate);
+        duplicateElements(elementsToDuplicate, targetPane);
       } else if (
         e.key === 'Enter' &&
         !e.metaKey &&
@@ -717,16 +644,14 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         !isInput &&
         !editingId
       ) {
-        const state = useNotesStore.getState();
-        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-        const ui = useUiStore.getState();
+        const currentSec = getPaneSectionImperative(notebookId, sectionId);
+        const ui = useUiStore.getState().getPaneUi(paneId);
         const groupId = currentSec
           ? getSelectedGroupId(currentSec.elements, ui.selectedIds, ui.selectedId)
           : null;
         if (groupId && currentSec) {
           e.preventDefault();
-          setActiveGroupId(groupId);
+          setActiveGroupId(groupId, paneId);
           const members = getGroupMemberElements(currentSec.elements, groupId);
           if (members.length > 0) {
             const firstUnit = expandSelectionWithGroups(
@@ -734,13 +659,13 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
               [members[0].id],
               groupId
             );
-            if (firstUnit.length === 1) setSelectedId(firstUnit[0]);
-            else setSelectedIds(firstUnit);
+            if (firstUnit.length === 1) setSelectedId(firstUnit[0], paneId);
+            else setSelectedIds(firstUnit, paneId);
           }
         }
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        const currentGroupId = useUiStore.getState().activeGroupId;
+        const currentGroupId = useUiStore.getState().getPaneUi(paneId).activeGroupId;
         if (aiCaptureDraftRef.current) {
           aiCaptureDraftRef.current = null;
           setAiCaptureDraft(null);
@@ -749,7 +674,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         } else if (arrowDraftRef.current) {
           arrowDraftRef.current = null;
           setArrowDraft(null);
-          useUiStore.getState().clearConnectorTargetPreview();
+          useUiStore.getState().clearConnectorTargetPreview(paneId);
         } else if (rectDraftRef.current) {
           rectDraftRef.current = null;
           setRectDraft(null);
@@ -758,21 +683,19 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           marqueeBoxRef.current = null;
           setMarqueeBox(null);
         } else if (editingId) {
-          setEditingId(null);
+          setEditingId(null, paneId);
         } else if (selectedId || selectedIds.length > 0) {
-          clearSelection();
+          clearSelection(paneId);
         } else if (currentGroupId) {
-          const state = useNotesStore.getState();
-          const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-          const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+          const currentSec = getPaneSectionImperative(notebookId, sectionId);
           const parentGroup = currentSec
             ? getParentGroupId(currentSec.elements, currentGroupId)
             : null;
-          setActiveGroupId(parentGroup);
+          setActiveGroupId(parentGroup, paneId);
           if (currentSec) {
             const members = getGroupMemberElements(currentSec.elements, currentGroupId);
             if (members.length > 0) {
-              setSelectedIds(members.map((el) => el.id));
+              setSelectedIds(members.map((el) => el.id), paneId);
             }
           }
         }
@@ -790,8 +713,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           ])
         );
         if (idsToDelete.length > 0) {
-          deleteElements(idsToDelete);
-          clearSelection();
+          deleteElements(idsToDelete, targetPane);
+          clearSelection(paneId);
         }
       } else if (
         e.key === 'Escape' &&
@@ -812,13 +735,21 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       }
     };
 
+    const resetSpace = () => setIsSpacePressed(false);
+    window.addEventListener('blur', resetSpace);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     return () => {
+      window.removeEventListener('blur', resetSpace);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [
+    isActivePane,
+    paneId,
+    tabId,
+    notebookId,
+    sectionId,
     editingId,
     selectedId,
     selectedIds,
@@ -851,8 +782,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         const rect = container.getBoundingClientRect();
         const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
 
-        clearSelection();
-        setEditingId(null);
+        clearSelection(paneId);
+        setEditingId(null, paneId);
 
         const initialDraft = {
           startX: coords.x,
@@ -874,8 +805,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         const rect = container.getBoundingClientRect();
         const coords = screenToCanvas(e.clientX, e.clientY, viewportRef.current, rect);
 
-        clearSelection();
-        setEditingId(null);
+        clearSelection(paneId);
+        setEditingId(null, paneId);
 
         const initialDraft = {
           startX: coords.x,
@@ -933,7 +864,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           } else {
             arrowDraftRef.current = null;
             setArrowDraft(null);
-            useUiStore.getState().clearConnectorTargetPreview();
+            useUiStore.getState().clearConnectorTargetPreview(paneId);
           }
         }
         return;
@@ -965,7 +896,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
         isMarqueeDraggingRef.current = true;
         marqueeShiftRef.current = e.shiftKey;
-        const ui = useUiStore.getState();
+        const ui = useUiStore.getState().getPaneUi(paneId);
         marqueeBaseIdsRef.current = e.shiftKey
           ? Array.from(new Set([...(ui.selectedId ? [ui.selectedId] : []), ...ui.selectedIds]))
           : [];
@@ -980,11 +911,11 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         e.currentTarget.setPointerCapture(e.pointerId);
 
         if (!e.shiftKey) {
-          clearSelection();
+          clearSelection(paneId);
         }
       }
     },
-    [isSpacePressed, activeTool, activeSection, commitArrow, clearSelection, setEditingId]
+    [isSpacePressed, activeTool, activeSection, commitArrow, clearSelection, setEditingId, paneId]
   );
 
   const handlePointerMove = useCallback(
@@ -1028,7 +959,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
             zoom: viewportRef.current.zoom,
             disableSnap: e.altKey,
           });
-          useUiStore.getState().setConnectorTargetPreview(snapTarget);
+          useUiStore.getState().setConnectorTargetPreview(snapTarget, paneId);
 
           if (arrowDraftRef.current) {
             const point = snapTarget ? snapTarget.point : coords;
@@ -1113,7 +1044,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
             }
           }
 
-          const currentGroupId = useUiStore.getState().activeGroupId;
+          const currentGroupId = useUiStore.getState().getPaneUi(paneId).activeGroupId;
           const expandedIds = expandSelectionWithGroups(
             activeSection.elements,
             matchedIds,
@@ -1122,7 +1053,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           const nextIds = marqueeShiftRef.current
             ? Array.from(new Set([...marqueeBaseIdsRef.current, ...expandedIds]))
             : expandedIds;
-          setSelectedIds(nextIds);
+          setSelectedIds(nextIds, paneId);
         }
         return;
       }
@@ -1135,8 +1066,26 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         y: panStartRef.current.startY + dy,
       });
     },
-    [activeTool, isPanning, setViewport, activeSection, setSelectedIds]
+    [activeTool, isPanning, setViewport, activeSection, setSelectedIds, paneId]
   );
+
+  const cancelCanvasGesture = () => {
+    if (isMarqueeDraggingRef.current) {
+      setSelectedIds(marqueeBaseIdsRef.current, paneId);
+    }
+    isMarqueeDraggingRef.current = false;
+    marqueeBoxRef.current = null;
+    setMarqueeBox(null);
+    arrowDraftRef.current = null;
+    setArrowDraft(null);
+    rectDraftRef.current = null;
+    setRectDraft(null);
+    panStartRef.current = null;
+    setIsPanning(false);
+    useUiStore.getState().clearConnectorTargetPreview(paneId);
+    aiCaptureDraftRef.current = null;
+    setAiCaptureDraft(null);
+  };
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
@@ -1299,10 +1248,10 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       return;
     }
     if (activeTool === 'arrow' || activeTool === 'rect' || activeTool === 'ai-capture') return;
-    if (e.target === containerRef.current || (e.target as HTMLElement).id === 'canvas-world-layer') {
-      clearSelection();
-      setActiveGroupId(null);
-      setEditingId(null);
+    if (e.target === containerRef.current || Boolean((e.target as HTMLElement).dataset?.worldLayer)) {
+      clearSelection(paneId);
+      setActiveGroupId(null, paneId);
+      setEditingId(null, paneId);
     }
   };
 
@@ -1312,7 +1261,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
     if (
       e.target === containerRef.current ||
-      (e.target as HTMLElement).id === 'canvas-world-layer'
+      Boolean((e.target as HTMLElement).dataset?.worldLayer)
     ) {
       if (!containerRef.current) return;
       const rect = containerRef.current.getBoundingClientRect();
@@ -1330,27 +1279,25 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
     const target = e.target as HTMLElement;
     const node = target.closest<HTMLElement>('[data-element-id]');
-    const state = useNotesStore.getState();
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const sec = nb?.sections.find((s) => s.id === state.activeSectionId);
+    const sec = getPaneSectionImperative(notebookId, sectionId);
     const element =
       node?.dataset.elementId != null
         ? sec?.elements.find((el) => el.id === node.dataset.elementId) ?? null
         : null;
 
     if (element) {
-      const ui = useUiStore.getState();
+      const ui = useUiStore.getState().getPaneUi(paneId);
       if (ui.selectedId !== element.id && !ui.selectedIds.includes(element.id)) {
-        selectElementAtScope(element);
+        selectElementAtScope(element, paneTarget);
       }
     } else if (
       target === container ||
-      target.id === 'canvas-world-layer'
+      Boolean(target.dataset?.worldLayer)
     ) {
       // Empty canvas: clear any current selection and group scope.
-      useUiStore.getState().clearSelection();
-      useUiStore.getState().setActiveGroupId(null);
-      useUiStore.getState().setEditingId(null);
+      useUiStore.getState().clearSelection(paneId);
+      useUiStore.getState().setActiveGroupId(null, paneId);
+      useUiStore.getState().setEditingId(null, paneId);
     }
 
     const rect = container.getBoundingClientRect();
@@ -1390,15 +1337,15 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
   return (
     <div
-      ref={containerRef}
-      id="infinite-canvas-container"
+      ref={setContainerRef}
+      data-canvas-container="true"
       tabIndex={-1}
       onClick={handleCanvasClick}
       onDoubleClick={handleDoubleClick}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerCancel={cancelCanvasGesture}
       onLostPointerCapture={() => {
         if (!panStartRef.current) return;
         panStartRef.current = null;

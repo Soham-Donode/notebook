@@ -1,5 +1,13 @@
 import { create } from 'zustand';
-import { CanvasElement, ShapeDefaults, TextDefaults, ToolMode, UiState } from '../types';
+import {
+  CanvasElement,
+  PaneDropZone,
+  SectionKind,
+  ShapeDefaults,
+  TextDefaults,
+  ToolMode,
+  UiState,
+} from '../types';
 import type { AlignmentGuide } from '../utils/canvasAlignment';
 import type { ConnectorTargetMatch } from '../utils/connectorGeometry';
 
@@ -9,24 +17,69 @@ export interface LiveDragOffset {
   dy: number;
 }
 
+export interface PaneUiState {
+  selectedId: string | null;
+  selectedIds: string[];
+  activeGroupId: string | null;
+  editingId: string | null;
+  alignmentGuides: AlignmentGuide[];
+  connectorTargetPreview: ConnectorTargetMatch | null;
+  liveDragOffset: LiveDragOffset | null;
+}
+
+export const DEFAULT_PANE_UI: PaneUiState = {
+  selectedId: null,
+  selectedIds: [],
+  activeGroupId: null,
+  editingId: null,
+  alignmentGuides: [],
+  connectorTargetPreview: null,
+  liveDragOffset: null,
+};
+
+export interface EditorDragState {
+  kind: 'tab' | 'pane';
+  sourcePaneId: string;
+  tabId?: string;
+  label: string;
+  sectionKind?: SectionKind;
+  notebookName?: string;
+  pointerId: number;
+  initialX: number;
+  initialY: number;
+  targetPaneId: string | null;
+  dropZone: PaneDropZone | null;
+  tabBarTargetPaneId: string | null;
+  tabBarInsertIndex: number | null;
+}
+
 interface UiStore extends UiState {
+  activePaneId: string | null;
+  paneStates: Record<string, PaneUiState>;
+  editorDrag: EditorDragState | null;
   resourceSidebarWidth: number;
   alignmentGuides: AlignmentGuide[];
-  setAlignmentGuides: (guides: AlignmentGuide[]) => void;
-  clearAlignmentGuides: () => void;
   connectorTargetPreview: ConnectorTargetMatch | null;
-  setConnectorTargetPreview: (preview: ConnectorTargetMatch | null) => void;
-  clearConnectorTargetPreview: () => void;
   liveDragOffset: LiveDragOffset | null;
-  setLiveDragOffset: (offset: LiveDragOffset | null) => void;
-  clearLiveDragOffset: () => void;
+
+  getPaneUi: (paneId?: string | null) => PaneUiState;
+  syncActivePane: (paneId: string | null) => void;
+  cleanupPaneUi: (paneId: string) => void;
+  setEditorDrag: (drag: EditorDragState | null) => void;
+
+  setAlignmentGuides: (guides: AlignmentGuide[], paneId?: string | null) => void;
+  clearAlignmentGuides: (paneId?: string | null) => void;
+  setConnectorTargetPreview: (preview: ConnectorTargetMatch | null, paneId?: string | null) => void;
+  clearConnectorTargetPreview: (paneId?: string | null) => void;
+  setLiveDragOffset: (offset: LiveDragOffset | null, paneId?: string | null) => void;
+  clearLiveDragOffset: (paneId?: string | null) => void;
   setResourceSidebarWidth: (width: number) => void;
-  setSelectedId: (id: string | null) => void;
-  setSelectedIds: (ids: string[]) => void;
-  toggleSelectedId: (id: string) => void;
-  clearSelection: () => void;
-  setActiveGroupId: (groupId: string | null) => void;
-  setEditingId: (id: string | null) => void;
+  setSelectedId: (id: string | null, paneId?: string | null) => void;
+  setSelectedIds: (ids: string[], paneId?: string | null) => void;
+  toggleSelectedId: (id: string, paneId?: string | null) => void;
+  clearSelection: (paneId?: string | null) => void;
+  setActiveGroupId: (groupId: string | null, paneId?: string | null) => void;
+  setEditingId: (id: string | null, paneId?: string | null) => void;
   setSidebarOpen: (isOpen: boolean) => void;
   toggleSidebar: () => void;
   setAiSidebarOpen: (isOpen: boolean) => void;
@@ -46,6 +99,7 @@ interface UiStore extends UiState {
 
 const TEXT_DEFAULTS_STORAGE_KEY = 'notebook_text_defaults';
 const RESOURCE_SIDEBAR_WIDTH_KEY = 'notebook_resource_sidebar_width';
+const DEFAULT_PANE_KEY = '__default__';
 export const MIN_RESOURCE_SIDEBAR_WIDTH = 320;
 export const DEFAULT_RESOURCE_SIDEBAR_WIDTH = 400;
 
@@ -125,21 +179,119 @@ const initialState: UiState = {
   shapeDefaults: DEFAULT_SHAPE_DEFAULTS,
 };
 
-export const useUiStore = create<UiStore>((set) => ({
+function resolvePaneKey(state: UiStore, paneId?: string | null): string {
+  return paneId ?? state.activePaneId ?? DEFAULT_PANE_KEY;
+}
+
+function updatePaneState(
+  state: UiStore,
+  paneId: string | null | undefined,
+  updater: (prev: PaneUiState) => PaneUiState
+): Partial<UiStore> {
+  const key = resolvePaneKey(state, paneId);
+  const prev = state.paneStates[key] ?? DEFAULT_PANE_UI;
+  const next = updater(prev);
+  if (next === prev) return state;
+
+  const nextPaneStates = { ...state.paneStates, [key]: next };
+  const isActiveTarget =
+    key === (state.activePaneId ?? DEFAULT_PANE_KEY) ||
+    (!state.activePaneId && key === DEFAULT_PANE_KEY);
+
+  if (!isActiveTarget) {
+    return { paneStates: nextPaneStates };
+  }
+
+  return {
+    paneStates: nextPaneStates,
+    selectedId: next.selectedId,
+    selectedIds: next.selectedIds,
+    activeGroupId: next.activeGroupId,
+    editingId: next.editingId,
+    alignmentGuides: next.alignmentGuides,
+    connectorTargetPreview: next.connectorTargetPreview,
+    liveDragOffset: next.liveDragOffset,
+  };
+}
+
+export const useUiStore = create<UiStore>((set, get) => ({
   ...initialState,
+  activePaneId: null,
+  paneStates: {},
+  editorDrag: null,
   resourceSidebarWidth: loadResourceSidebarWidth(),
   alignmentGuides: [],
-  setAlignmentGuides: (alignmentGuides) => set({ alignmentGuides }),
-  clearAlignmentGuides: () =>
-    set((state) => (state.alignmentGuides.length === 0 ? state : { alignmentGuides: [] })),
   connectorTargetPreview: null,
-  setConnectorTargetPreview: (connectorTargetPreview) => set({ connectorTargetPreview }),
-  clearConnectorTargetPreview: () =>
-    set((state) => (state.connectorTargetPreview === null ? state : { connectorTargetPreview: null })),
   liveDragOffset: null,
-  setLiveDragOffset: (liveDragOffset) => set({ liveDragOffset }),
-  clearLiveDragOffset: () =>
-    set((state) => (state.liveDragOffset === null ? state : { liveDragOffset: null })),
+
+  getPaneUi: (paneId) => {
+    const state = get();
+    const key = resolvePaneKey(state, paneId);
+    return state.paneStates[key] ?? DEFAULT_PANE_UI;
+  },
+
+  syncActivePane: (paneId) =>
+    set((state) => {
+      if (state.activePaneId === paneId) return state;
+      const prevKey = state.activePaneId;
+      let nextPaneStates = state.paneStates;
+      // Migrate initial __default__ state if transitioning into the first real pane ID
+      if (!prevKey && paneId && state.paneStates[DEFAULT_PANE_KEY] && !state.paneStates[paneId]) {
+        nextPaneStates = {
+          ...state.paneStates,
+          [paneId]: state.paneStates[DEFAULT_PANE_KEY],
+        };
+      }
+      const nextActive = (paneId ? nextPaneStates[paneId] : undefined) ?? DEFAULT_PANE_UI;
+      return {
+        activePaneId: paneId,
+        paneStates: nextPaneStates,
+        selectedId: nextActive.selectedId,
+        selectedIds: nextActive.selectedIds,
+        activeGroupId: nextActive.activeGroupId,
+        editingId: nextActive.editingId,
+        alignmentGuides: nextActive.alignmentGuides,
+        connectorTargetPreview: nextActive.connectorTargetPreview,
+        liveDragOffset: nextActive.liveDragOffset,
+      };
+    }),
+
+  cleanupPaneUi: (paneId) =>
+    set((state) => {
+      if (!(paneId in state.paneStates)) return state;
+      const nextPaneStates = { ...state.paneStates };
+      delete nextPaneStates[paneId];
+      return { paneStates: nextPaneStates };
+    }),
+
+  setEditorDrag: (editorDrag) => set({ editorDrag }),
+
+  setAlignmentGuides: (alignmentGuides, paneId) =>
+    set((state) => updatePaneState(state, paneId, (prev) => ({ ...prev, alignmentGuides }))),
+  clearAlignmentGuides: (paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) =>
+        prev.alignmentGuides.length === 0 ? prev : { ...prev, alignmentGuides: [] }
+      )
+    ),
+  setConnectorTargetPreview: (connectorTargetPreview, paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) => ({ ...prev, connectorTargetPreview }))
+    ),
+  clearConnectorTargetPreview: (paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) =>
+        prev.connectorTargetPreview === null ? prev : { ...prev, connectorTargetPreview: null }
+      )
+    ),
+  setLiveDragOffset: (liveDragOffset, paneId) =>
+    set((state) => updatePaneState(state, paneId, (prev) => ({ ...prev, liveDragOffset }))),
+  clearLiveDragOffset: (paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) =>
+        prev.liveDragOffset === null ? prev : { ...prev, liveDragOffset: null }
+      )
+    ),
   setResourceSidebarWidth: (width) => {
     const clamped = Math.min(getMaxResourceSidebarWidth(), Math.max(MIN_RESOURCE_SIDEBAR_WIDTH, Math.round(width)));
     try {
@@ -149,34 +301,48 @@ export const useUiStore = create<UiStore>((set) => ({
     }
     set({ resourceSidebarWidth: clamped });
   },
-  setSelectedId: (id) =>
-    set({
-      selectedId: id,
-      selectedIds: id ? [id] : [],
-    }),
-  setSelectedIds: (ids) =>
-    set({
-      selectedIds: ids,
-      selectedId: null,
-    }),
-  toggleSelectedId: (id) =>
-    set((state) => {
-      const exists = state.selectedIds.includes(id);
-      const nextIds = exists
-        ? state.selectedIds.filter((item) => item !== id)
-        : [...state.selectedIds, id];
-      return {
-        selectedIds: nextIds,
-        selectedId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
-      };
-    }),
-  clearSelection: () =>
-    set({
-      selectedId: null,
-      selectedIds: [],
-    }),
-  setActiveGroupId: (activeGroupId) => set({ activeGroupId }),
-  setEditingId: (id) => set({ editingId: id }),
+  setSelectedId: (id, paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) => ({
+        ...prev,
+        selectedId: id,
+        selectedIds: id ? [id] : [],
+      }))
+    ),
+  setSelectedIds: (ids, paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) => ({
+        ...prev,
+        selectedIds: ids,
+        selectedId: null,
+      }))
+    ),
+  toggleSelectedId: (id, paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) => {
+        const exists = prev.selectedIds.includes(id);
+        const nextIds = exists
+          ? prev.selectedIds.filter((item) => item !== id)
+          : [...prev.selectedIds, id];
+        return {
+          ...prev,
+          selectedIds: nextIds,
+          selectedId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
+        };
+      })
+    ),
+  clearSelection: (paneId) =>
+    set((state) =>
+      updatePaneState(state, paneId, (prev) =>
+        prev.selectedId === null && prev.selectedIds.length === 0
+          ? prev
+          : { ...prev, selectedId: null, selectedIds: [] }
+      )
+    ),
+  setActiveGroupId: (activeGroupId, paneId) =>
+    set((state) => updatePaneState(state, paneId, (prev) => ({ ...prev, activeGroupId }))),
+  setEditingId: (editingId, paneId) =>
+    set((state) => updatePaneState(state, paneId, (prev) => ({ ...prev, editingId }))),
   setSidebarOpen: (isOpen) => set({ isSidebarOpen: isOpen }),
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setAiSidebarOpen: (isOpen) =>
@@ -208,10 +374,22 @@ export const useUiStore = create<UiStore>((set) => ({
   setIsImporting: (isImporting) => set({ isImporting }),
   setImportProgress: (importProgress) => set({ importProgress }),
   setActiveTool: (activeTool) =>
-    set((state) => ({
-      activeTool,
-      connectorTargetPreview: activeTool === 'arrow' ? state.connectorTargetPreview : null,
-    })),
+    set((state) => {
+      if (activeTool === 'arrow') return { activeTool };
+      const nextPaneStates = { ...state.paneStates };
+      let changed = false;
+      for (const [k, v] of Object.entries(nextPaneStates)) {
+        if (v.connectorTargetPreview !== null) {
+          nextPaneStates[k] = { ...v, connectorTargetPreview: null };
+          changed = true;
+        }
+      }
+      return {
+        activeTool,
+        connectorTargetPreview: null,
+        ...(changed ? { paneStates: nextPaneStates } : {}),
+      };
+    }),
   setClipboardElements: (clipboardElements) => set({ clipboardElements, pasteCount: 0 }),
   incrementPasteCount: () => set((state) => ({ pasteCount: (state.pasteCount || 0) + 1 })),
   resetPasteCount: () => set({ pasteCount: 0 }),
@@ -230,6 +408,9 @@ export const useUiStore = create<UiStore>((set) => ({
   resetUi: () =>
     set({
       ...initialState,
+      activePaneId: null,
+      paneStates: {},
+      editorDrag: null,
       alignmentGuides: [],
       connectorTargetPreview: null,
       liveDragOffset: null,

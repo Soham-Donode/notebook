@@ -9,8 +9,8 @@ interface WorldLayerProps {
 const WorldLayerInner: FC<WorldLayerProps> = ({ viewport, children }) => {
   return (
     <div
-      id="canvas-world-layer"
-      className="absolute top-0 left-0 w-0 h-0 pointer-events-auto"
+      data-world-layer="true"
+      className="canvas-world-layer absolute top-0 left-0 w-0 h-0 pointer-events-auto"
       style={{
         transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
         transformOrigin: '0 0',

@@ -150,7 +150,6 @@ export function LiquidGlassSelect({
         className={`liquid-glass-trigger ${triggerClassName}`}
         data-open={isOpen}
       >
-        <span className="liquid-glass-sheen" aria-hidden="true" />
         <span className="relative z-[1] flex min-w-0 flex-1 items-center gap-2">
           {activeOption?.icon && (
             <span className="shrink-0 opacity-75">{activeOption.icon}</span>
@@ -205,8 +204,6 @@ export function LiquidGlassSelect({
             style={{ transformOrigin: 'top center' }}
             className={`liquid-glass-popover ${menuClassName}`}
           >
-            <span className="liquid-glass-sheen" aria-hidden="true" />
-
             <div className="relative z-[1]">
               {headerLabel && (
                 <div className="px-3 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">

@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState, useCallback, type ChangeEvent } from 'react';
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'motion/react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { flushNotebookStorage, useNotesStore } from './store/useNotesStore';
+import { flushNotebookStorage, notebookFileOperationInProgress, type StoreSectionTarget, useNotesStore } from './store/useNotesStore';
 import { useUiStore } from './store/useUiStore';
 import { useSettingsStore } from './store/useSettingsStore';
 import { collectGarbage, deleteCachedPageImage, putPageImage, putPageText } from './store/imageStore';
@@ -13,14 +13,13 @@ import { PdfExportDialog } from './components/Screens/PdfExportDialog';
 import { SettingsDialog } from './components/Screens/SettingsDialog';
 import { PageSettingsDialog } from './components/Screens/PageSettingsDialog';
 import { Sidebar } from './components/Layout/Sidebar';
-import { Canvas } from './components/Canvas/Canvas';
-import { A4Workspace } from './components/Canvas/A4Workspace';
 import { FloatingToolbar } from './components/Layout/FloatingToolbar';
-import { CanvasElements } from './components/Canvas/CanvasElements';
+import { EditorWorkspace } from './components/Workspace/EditorWorkspace';
+import { findLeaf, getAllLeaves, resolveActiveSelection } from './utils/editorLayout';
 import { buildA4PagesForImportedDocument } from './utils/a4Import';
 import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/documentProcessor';
-import { insertElementsAt, isCopiedPlainText } from './utils/elementActions';
-import { CanvasElement, ImageElement, PdfPageTextLayer, TextElement } from './types';
+import { insertElementsAt, isCopiedPlainText, pasteElementsCentered } from './utils/elementActions';
+import { ImageElement, PdfPageTextLayer, TextElement } from './types';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
 import { ResourceSidebar } from './components/ResourceSidebar/ResourceSidebar';
@@ -28,7 +27,6 @@ import { useAiStore } from './store/aiStore';
 import { getCanvasCenter, getCanvasWorkArea } from './utils/canvasMath';
 import { clipboardTextToNoteHtml } from './utils/markdownNote';
 import { parseClipboardElements } from './utils/elementInput';
-import { remapClonedGroupIds } from './utils/canvasGrouping';
 
 let startup: Promise<boolean> | undefined;
 
@@ -72,7 +70,6 @@ export default function App() {
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const activeSectionId = useNotesStore((state) => state.activeSectionId);
   const aiEnabled = useSettingsStore((state) => state.aiEnabled);
-  const fadeCanvasControls = useSettingsStore((state) => state.fadeCanvasControls);
   const showPaperGrain = useSettingsStore((state) => state.showPaperGrain);
   const sidebarWidth = useSettingsStore((state) => state.sidebarWidth);
   const notebooks = useNotesStore((state) => state.notebooks);
@@ -93,7 +90,6 @@ export default function App() {
 
   const setEditingId = useUiStore((state) => state.setEditingId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
-  const setSelectedIds = useUiStore((state) => state.setSelectedIds);
   const isSidebarOpen = useUiStore((state) => state.isSidebarOpen);
   const isResourceSidebarOpen = useUiStore((state) => state.isResourceSidebarOpen);
   const resourceSidebarWidth = useUiStore((state) => state.resourceSidebarWidth);
@@ -105,10 +101,16 @@ export default function App() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isCreateSectionOpen, setIsCreateSectionOpen] = useState(false);
   const [createFolderId, setCreateFolderId] = useState<string | null>(null);
-  const [isPdfDialogOpen, setIsPdfDialogOpen] = useState(false);
+  const [pdfExportTarget, setPdfExportTarget] = useState<{
+    notebookId: string;
+    sectionId: string;
+  } | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [pageSettingsId, setPageSettingsId] = useState<string | null>(null);
+  const [pageSettingsTarget, setPageSettingsTarget] = useState<{
+    notebookId: string;
+    sectionId: string;
+  } | null>(null);
   const [storageStatus, setStorageStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [storageRecoveryMessage, setStorageRecoveryMessage] = useState<string | null>(null);
   const [choosingNotebookFolder, setChoosingNotebookFolder] = useState(false);
@@ -168,8 +170,47 @@ export default function App() {
 
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey ||
-          e.metaKey === e.ctrlKey) return;
+      if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.metaKey === e.ctrlKey) {
+        return;
+      }
+      if (e.code === 'KeyW') {
+        if (e.shiftKey) {
+          e.preventDefault();
+          useUiStore.getState().setEditingId(null);
+          if (isTauriEnvironment()) {
+            void getCurrentWindow().close().catch(console.error);
+          }
+          return;
+        }
+        if (document.querySelector('dialog[open]')) return;
+        const state = useNotesStore.getState();
+        if (!state.activeNotebookId) return;
+        e.preventDefault();
+        const selection = resolveActiveSelection(state.editorLayout);
+        if (selection.activePaneId && selection.activeTab) {
+          const leaves = getAllLeaves(state.editorLayout.root);
+          const leaf = findLeaf(state.editorLayout.root, selection.activePaneId);
+          if ((leaf?.tabs.length ?? 0) > 1 || leaves.length > 1) {
+            useUiStore.getState().setEditingId(null, selection.activePaneId);
+            state.closeTab(selection.activePaneId, selection.activeTab.id);
+          }
+        }
+        return;
+      }
+      if (e.code === 'Backslash' && !document.querySelector('dialog[open]')) {
+        const state = useNotesStore.getState();
+        const selection = resolveActiveSelection(state.editorLayout);
+        if (selection.activeNotebookId && selection.activeSectionId) {
+          e.preventDefault();
+          state.openSectionInSplit(
+            selection.activeNotebookId,
+            selection.activeSectionId,
+            e.shiftKey ? 'bottom' : 'right'
+          );
+          return;
+        }
+      }
+      if (e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key === ',') {
         const openSettings = document.querySelector<HTMLDialogElement>('dialog.settings-dialog[open]');
@@ -291,44 +332,82 @@ export default function App() {
         event.preventDefault();
         return;
       }
+      if (useUiStore.getState().isImporting || notebookFileOperationInProgress()) {
+        event.preventDefault();
+        showToast('Wait for the current notebook operation to finish before closing.');
+        return;
+      }
       closing = true;
       try {
         if (!(await flushNotebookStorage())) event.preventDefault();
       } catch (error) {
         event.preventDefault();
         console.error('Could not save before closing:', error);
+        showToast('Could not finish saving. Try closing again after checking storage access.');
       } finally {
         closing = false;
       }
     });
     unlisten.catch(console.error);
     return () => { void unlisten.then((stop) => stop()).catch(console.error); };
-  }, [storageStatus]);
+  }, [storageStatus, showToast]);
+
+  const getActivePaneTarget = useCallback((): {
+    target: StoreSectionTarget;
+    notebook: NonNullable<typeof activeNotebook>;
+    section: NonNullable<typeof activeSection>;
+    viewport: NonNullable<typeof activeSection>['viewport'];
+    paneId: string;
+  } | null => {
+    const state = useNotesStore.getState();
+    const sel = resolveActiveSelection(state.editorLayout);
+    const nb = state.notebooks.find((item) => item.id === sel.activeNotebookId);
+    const sec = nb?.sections.find((item) => item.id === sel.activeSectionId);
+    if (!nb || !sec || !sel.activePaneId) return null;
+    return {
+      target: {
+        paneId: sel.activePaneId,
+        tabId: sel.activeTab?.id,
+        notebookId: nb.id,
+        sectionId: sec.id,
+      },
+      notebook: nb,
+      section: sec,
+      viewport: sel.activeTab?.viewport ?? sec.viewport,
+      paneId: sel.activePaneId,
+    };
+  }, []);
 
   // Double click empty canvas creates new TextElement at canvas position (§8.1, §9.1)
-  const handleDoubleClickCanvas = (canvasX: number, canvasY: number) => {
-    if (!activeNotebookId || !activeSectionId) return;
+  const handleDoubleClickCanvas = useCallback(
+    (canvasX: number, canvasY: number, explicitTarget?: StoreSectionTarget) => {
+      const resolved = explicitTarget
+        ? explicitTarget
+        : getActivePaneTarget()?.target;
+      if (!resolved?.notebookId || !resolved.sectionId) return;
 
-    const { textDefaults } = useUiStore.getState();
-    const newTextElement: TextElement = {
-      id: crypto.randomUUID(),
-      type: 'text',
-      x: canvasX,
-      y: canvasY,
-      width: 320,
-      height: null,
-      content: '<p></p>',
-      fontFamily: textDefaults.fontFamily,
-      fontSize: textDefaults.fontSize,
-      color: textDefaults.color || undefined,
-      isBold: textDefaults.isBold,
-      zIndex: 1000,
-    };
+      const { textDefaults } = useUiStore.getState();
+      const newTextElement: TextElement = {
+        id: crypto.randomUUID(),
+        type: 'text',
+        x: canvasX,
+        y: canvasY,
+        width: 320,
+        height: null,
+        content: '<p></p>',
+        fontFamily: textDefaults.fontFamily,
+        fontSize: textDefaults.fontSize,
+        color: textDefaults.color || undefined,
+        isBold: textDefaults.isBold,
+        zIndex: 1000,
+      };
 
-    addElement(newTextElement);
-    setSelectedId(newTextElement.id);
-    setEditingId(newTextElement.id);
-  };
+      addElement(newTextElement, resolved);
+      setSelectedId(newTextElement.id, resolved.paneId);
+      setEditingId(newTextElement.id, resolved.paneId);
+    },
+    [addElement, getActivePaneTarget, setEditingId, setSelectedId]
+  );
 
   // Trigger the shared import file picker (documents + images)
   const handleImportClick = () => {
@@ -390,17 +469,17 @@ export default function App() {
     ]));
   };
 
-  // Places one or more image files at the centre of the visible canvas
-  const addImagesToCanvas = async (files: File[]) => {
-    if (!activeNotebook || !activeSection || files.length === 0) return;
-    const target = { notebookId: activeNotebook.id, sectionId: activeSection.id };
+  // Places one or more image files at the centre of the active pane's canvas
+  const addImagesToCanvas = async (files: File[], activeCtx: NonNullable<ReturnType<typeof getActivePaneTarget>>) => {
+    if (files.length === 0) return;
+    const { target, notebook, viewport, paneId } = activeCtx;
 
-    const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
+    const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(viewport, paneId);
 
     const elements: ImageElement[] = [];
     for (let i = 0; i < files.length; i++) {
       try {
-        elements.push(await buildImageElement(files[i], { x: canvasCenterX, y: canvasCenterY, index: i, notebookId: target.notebookId }));
+        elements.push(await buildImageElement(files[i], { x: canvasCenterX, y: canvasCenterY, index: i, notebookId: notebook.id }));
       } catch (err) {
         console.error('Failed to load image attachment:', err);
         showToast(`Could not load image: ${files[i].name}`);
@@ -409,14 +488,13 @@ export default function App() {
 
     // Batch add — single store update + single undo snapshot
     if (elements.length > 0 && !addElements(elements, target)) {
-      await discardAttachments(elements.map(({ imageKey }) => imageKey), getNotebookFolderName(activeNotebook));
+      await discardAttachments(elements.map(({ imageKey }) => imageKey), getNotebookFolderName(notebook));
     }
   };
 
   // Process one document file (PDF, DOCX or PPTX)
-  const importDocumentFile = async (file: File) => {
-    if (!activeNotebook || !activeSection) return;
-    const target = { notebookId: activeNotebook.id, sectionId: activeSection.id };
+  const importDocumentFile = async (file: File, activeCtx: NonNullable<ReturnType<typeof getActivePaneTarget>>) => {
+    const { target, notebook, section, viewport, paneId } = activeCtx;
     const extension = getDocumentExtension(file.name);
     if (extension === 'doc' || extension === 'ppt') {
       showToast(`Legacy .${extension} files aren't supported. Save as .${extension}x or PDF first.`);
@@ -435,16 +513,15 @@ export default function App() {
 
     const savedKeys: string[] = [];
     const savePage = async (key: string, blob: Blob) => {
-      await putPageImage(key, blob, target.notebookId);
+      await putPageImage(key, blob, notebook.id);
       savedKeys.push(key);
     };
     const saveText = async (key: string, layer: PdfPageTextLayer) => {
-      await putPageText(key, layer, target.notebookId);
+      await putPageText(key, layer, notebook.id);
       savedKeys.push(key);
     };
     try {
-      const { left, width, height } = getCanvasWorkArea();
-      const viewport = activeSection.viewport;
+      const { left, width, height } = getCanvasWorkArea(paneId);
       const geometry = {
         viewport: { ...viewport, x: viewport.x - left },
         containerRect: { width, height },
@@ -463,21 +540,21 @@ export default function App() {
         pages = await processPdfFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress, saveText);
       }
 
-      if (activeSection.kind === 'a4-pages') {
-        const { nextPages, placedElements } = buildA4PagesForImportedDocument(activeSection, pages);
-        if (!useNotesStore.getState().importA4PagesWithElements(target, nextPages, placedElements)) {
-          await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
-          showToast('The original notebook section is no longer available.');
-        }
-      } else {
-        // Batch add — single store update + single undo snapshot
-        if (!addElements(pages, target)) {
-          await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
-          showToast('The original notebook section is no longer available.');
-        }
+      const currentSection = useNotesStore.getState().notebooks
+        .find((item) => item.id === notebook.id)?.sections.find((item) => item.id === section.id);
+      let added = false;
+      if (currentSection?.kind === 'a4-pages') {
+        const { nextPages, placedElements } = buildA4PagesForImportedDocument(currentSection, pages);
+        added = useNotesStore.getState().importA4PagesWithElements({ notebookId: notebook.id, sectionId: section.id }, nextPages, placedElements);
+      } else if (currentSection) {
+        added = addElements(pages, target);
+      }
+      if (!added) {
+        await discardAttachments(savedKeys, getNotebookFolderName(notebook));
+        showToast('The original notebook section is no longer available.');
       }
     } catch (err) {
-      await discardAttachments(savedKeys, getNotebookFolderName(activeNotebook));
+      await discardAttachments(savedKeys, getNotebookFolderName(notebook));
       console.error('Failed to import document:', err);
       const label = extension === 'pptx' ? 'PowerPoint' : extension === 'docx' ? 'Word' : 'PDF';
       showToast(`Could not import ${label} file. Please check the file format.`);
@@ -490,14 +567,15 @@ export default function App() {
   const handleImportFiles = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (files.length === 0 || !activeSection || useUiStore.getState().isImporting) return;
+    const activeCtx = getActivePaneTarget();
+    if (files.length === 0 || !activeCtx || useUiStore.getState().isImporting) return;
 
     setIsImporting(true);
     try {
       const images = files.filter((file) => file.type.startsWith('image/'));
       const documents = files.filter((file) => !file.type.startsWith('image/'));
-      if (images.length > 0) await addImagesToCanvas(images);
-      for (const file of documents) await importDocumentFile(file);
+      if (images.length > 0) await addImagesToCanvas(images, activeCtx);
+      for (const file of documents) await importDocumentFile(file, activeCtx);
     } finally {
       setIsImporting(false);
     }
@@ -512,15 +590,17 @@ export default function App() {
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable ||
-        Boolean(target?.closest('.ProseMirror')) ||
+        Boolean(target?.closest?.('select, .ProseMirror')) ||
         activeEl?.tagName === 'INPUT' ||
         activeEl?.tagName === 'TEXTAREA' ||
         activeEl?.isContentEditable ||
         Boolean(activeEl?.closest('.ProseMirror'));
 
       // If user is actively typing inside an input or text editor, let standard paste proceed
-      if (isInput) return;
-      if (!activeNotebook || !activeSection) return;
+      if (e.defaultPrevented || isInput || document.querySelector('dialog[open]')) return;
+      const activeCtx = getActivePaneTarget();
+      if (!activeCtx) return;
+      const { target: paneTarget, notebook: targetNotebook, section: targetSection, viewport: targetViewport, paneId: targetPaneId } = activeCtx;
 
       const clipboardData = e.clipboardData;
       if (!clipboardData) return;
@@ -547,22 +627,22 @@ export default function App() {
 
       if (imageFile) {
         e.preventDefault();
-        const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
+        const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(targetViewport, targetPaneId);
 
         try {
           const newImageElement = await buildImageElement(imageFile, {
             x: canvasCenterX,
             y: canvasCenterY,
-            notebookId: activeNotebook.id,
+            notebookId: targetNotebook.id,
             maxWidth: 500,
           });
-          if (!addElements([newImageElement], { notebookId: activeNotebook.id, sectionId: activeSection.id })) {
-            await discardAttachments([newImageElement.imageKey], getNotebookFolderName(activeNotebook));
+          if (!addElements([newImageElement], paneTarget)) {
+            await discardAttachments([newImageElement.imageKey], getNotebookFolderName(targetNotebook));
             return;
           }
-          const current = useNotesStore.getState();
-          if (current.activeNotebookId === activeNotebook.id && current.activeSectionId === activeSection.id) {
-            setSelectedId(newImageElement.id);
+          const current = resolveActiveSelection(useNotesStore.getState().editorLayout);
+          if (current.activeNotebookId === targetNotebook.id && current.activeSectionId === targetSection.id && current.activePaneId) {
+            setSelectedId(newImageElement.id, current.activePaneId);
           }
           showToast('Pasted image from clipboard');
         } catch (err) {
@@ -580,68 +660,8 @@ export default function App() {
           if (parsed) {
             e.preventDefault();
 
-            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-            for (const el of parsed) {
-              if (el.type === 'arrow') {
-                minX = Math.min(minX, el.startX, el.endX);
-                minY = Math.min(minY, el.startY, el.endY);
-                maxX = Math.max(maxX, el.startX, el.endX);
-                maxY = Math.max(maxY, el.startY, el.endY);
-              } else {
-                minX = Math.min(minX, el.x);
-                minY = Math.min(minY, el.y);
-                maxX = Math.max(maxX, el.x + (el.width || 0));
-                maxY = Math.max(maxY, el.y + (el.height || 0));
-              }
-            }
-            const groupCenterX = (minX + maxX) / 2;
-            const groupCenterY = (minY + maxY) / 2;
-
-            const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
-
-            let dx = 32;
-            let dy = 32;
-            const dist = Math.hypot(canvasCenterX - groupCenterX, canvasCenterY - groupCenterY);
-            if (dist > 350) {
-              dx = Math.round(canvasCenterX - groupCenterX);
-              dy = Math.round(canvasCenterY - groupCenterY);
-            }
-
-            const maxZ = activeSection.elements.reduce((m, el) => Math.max(m, el.zIndex), 100);
-            const groupPrepared = remapClonedGroupIds(parsed, { stripOrphanGroups: true });
-
-            const newElements: CanvasElement[] = groupPrepared.map((el, idx) => {
-              const newId = crypto.randomUUID();
-              const newZ = maxZ + 1 + idx;
-              if (el.type === 'arrow') {
-                return {
-                  ...el,
-                  id: newId,
-                  startX: el.startX + dx,
-                  startY: el.startY + dy,
-                  endX: el.endX + dx,
-                  endY: el.endY + dy,
-                  x: el.x + dx,
-                  y: el.y + dy,
-                  zIndex: newZ,
-                };
-              }
-              return {
-                ...el,
-                id: newId,
-                x: el.x + dx,
-                y: el.y + dy,
-                zIndex: newZ,
-              };
-            });
-
-            addElements(newElements);
-            if (newElements.length === 1) {
-              setSelectedId(newElements[0].id);
-            } else {
-              setSelectedIds(newElements.map((item) => item.id));
-            }
-            showToast(`Pasted ${newElements.length} item${newElements.length > 1 ? 's' : ''}`);
+            const center = getCanvasCenter(targetViewport, targetPaneId);
+            await pasteElementsCentered(parsed, center.x, center.y, paneTarget);
             return;
           }
         } catch (err) {
@@ -658,7 +678,7 @@ export default function App() {
         !isCopiedPlainText(pastedText)
       ) {
         e.preventDefault();
-        const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
+        const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(targetViewport, targetPaneId);
 
         const { html: paragraphs, isRich } = clipboardTextToNoteHtml(pastedText);
         const initialWidth = isRich ? 460 : 340;
@@ -679,8 +699,8 @@ export default function App() {
           zIndex: 1000,
         };
 
-        addElement(newTextElement);
-        setSelectedId(newTextElement.id);
+        addElement(newTextElement, paneTarget);
+        setSelectedId(newTextElement.id, targetPaneId);
         showToast('Pasted text note');
         return;
       }
@@ -692,27 +712,43 @@ export default function App() {
         const fallback = useUiStore.getState().clipboardElements;
         if (fallback && fallback.length > 0) {
           e.preventDefault();
-          const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(activeSection.viewport);
-          insertElementsAt(fallback, canvasCenterX, canvasCenterY);
+          const { x: canvasCenterX, y: canvasCenterY } = getCanvasCenter(targetViewport, targetPaneId);
+          await insertElementsAt(fallback, canvasCenterX, canvasCenterY, paneTarget);
         }
       }
     };
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [activeNotebookId, activeSection, addElement, addElements, setSelectedId, setSelectedIds]);
+  }, [addElement, addElements, getActivePaneTarget, setSelectedId]);
 
-  // Export current section to PDF
-  const handleExportPdfClick = () => {
-    if (!activeNotebook || !activeSection) return;
-    if (activeSection.kind !== 'a4-pages' && activeSection.elements.length === 0) {
+  // Export target pane's section to PDF
+  const handleExportPdfClick = (explicitNotebookId?: string, explicitSectionId?: string) => {
+    const state = useNotesStore.getState();
+    let targetNb = explicitNotebookId
+      ? state.notebooks.find((n) => n.id === explicitNotebookId)
+      : undefined;
+    let targetSec =
+      targetNb && explicitSectionId
+        ? targetNb.sections.find((s) => s.id === explicitSectionId)
+        : undefined;
+
+    if (!targetNb || !targetSec) {
+      const activeCtx = getActivePaneTarget();
+      if (!activeCtx) return;
+      targetNb = activeCtx.notebook;
+      targetSec = activeCtx.section;
+      setEditingId(null, activeCtx.paneId);
+    } else {
+      const activePaneId = resolveActiveSelection(state.editorLayout).activePaneId;
+      if (activePaneId) setEditingId(null, activePaneId);
+    }
+
+    if (targetSec.kind !== 'a4-pages' && targetSec.elements.length === 0) {
       showToast('Nothing to export — add a note or import a page first.');
       return;
     }
-    // Leaving the editor flushes TipTap's buffered keystrokes into the store,
-    // so the PDF always contains the very last character that was typed.
-    setEditingId(null);
-    setIsPdfDialogOpen(true);
+    setPdfExportTarget({ notebookId: targetNb.id, sectionId: targetSec.id });
   };
 
   if (storageStatus !== 'ready') {
@@ -725,7 +761,9 @@ export default function App() {
           {storageStatus === 'error' && (
             <>
               <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
-                Saving is paused until Notebook can read your library in Documents/Notebook.
+                {isTauriEnvironment()
+                  ? 'Saving is paused until Notebook can read your library in Documents/Notebook.'
+                  : 'Saving is paused because Notebook could not read this browser’s stored library.'}
               </p>
               {storageRecoveryMessage && (
                 <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">{storageRecoveryMessage}</p>
@@ -787,14 +825,22 @@ export default function App() {
           }
         />
       )}
-      {activeNotebook && activeSection && pageSettingsId === activeSection.id && (
-        <PageSettingsDialog
-          section={activeSection}
-          notebookId={activeNotebook.id}
-          onChange={(settings) => useNotesStore.getState().setPageSettings(activeNotebook.id, activeSection.id, settings)}
-          onClose={() => setPageSettingsId(null)}
-        />
-      )}
+      {(() => {
+        if (!pageSettingsTarget) return null;
+        const psNotebook = notebooks.find((n) => n.id === pageSettingsTarget.notebookId);
+        const psSection = psNotebook?.sections.find((s) => s.id === pageSettingsTarget.sectionId);
+        if (!psNotebook || !psSection) return null;
+        return (
+          <PageSettingsDialog
+            section={psSection}
+            notebookId={psNotebook.id}
+            onChange={(settings) =>
+              useNotesStore.getState().setPageSettings(psNotebook.id, psSection.id, settings)
+            }
+            onClose={() => setPageSettingsTarget(null)}
+          />
+        );
+      })()}
 
       {/* Smooth dissociate/reassociate transition between Library and opened Notebook */}
       <MotionConfig reducedMotion="user">
@@ -815,7 +861,6 @@ export default function App() {
                 className={`workspace-shell ${isTauriEnvironment() ? 'native-window' : ''}`}
                 data-sidebar-open={isSidebarOpen}
                 data-resource-sidebar-open={isResourceSidebarOpen}
-                data-fade-canvas-controls={fadeCanvasControls}
                 style={{
                   ['--workspace-sidebar-width' as string]: `${sidebarWidth}px`,
                   ['--resource-sidebar-width' as string]: `${resourceSidebarWidth}px`,
@@ -903,15 +948,13 @@ export default function App() {
                     }
                   >
                     <FloatingToolbar
-                      onGoToLibrary={handleGoToLibrary}
                       onNewNote={() => {
-                        if (!activeSection) return;
-                        const { x, y } = getCanvasCenter(activeSection.viewport);
-                        handleDoubleClickCanvas(x - 160, y - 24);
+                        const activeCtx = getActivePaneTarget();
+                        if (!activeCtx) return;
+                        const { x, y } = getCanvasCenter(activeCtx.viewport, activeCtx.paneId);
+                        handleDoubleClickCanvas(x - 160, y - 24, activeCtx.target);
                       }}
-                      onPageSettingsClick={activeSection ? () => setPageSettingsId(activeSection.id) : undefined}
                       onAddDocumentClick={handleImportClick}
-                      onExportPdfClick={handleExportPdfClick}
                     />
 
                     {isImporting && importProgress && (
@@ -926,36 +969,39 @@ export default function App() {
                     )}
                   </motion.div>
 
-                  {/* Section Workspace */}
-                  {activeSection?.kind === 'a4-pages' ? (
-                    <A4Workspace
-                      key={activeSection.id}
-                      onDoubleClickCanvas={handleDoubleClickCanvas}
-                      onPageSettingsClick={() => setPageSettingsId(activeSection.id)}
-                    >
-                      <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
-                    </A4Workspace>
-                  ) : (
-                    <Canvas onDoubleClickCanvas={handleDoubleClickCanvas}>
-                      <CanvasElements onDoubleClickCanvas={handleDoubleClickCanvas} />
-                    </Canvas>
-                  )}
+                  {/* Recursive Split-View Editor Workspace */}
+                  <EditorWorkspace
+                    onDoubleClickCanvas={handleDoubleClickCanvas}
+                    onPageSettingsClick={(nbId, secId) =>
+                      setPageSettingsTarget({ notebookId: nbId, sectionId: secId })
+                    }
+                    onExportPdfClick={handleExportPdfClick}
+                    onGoToLibrary={handleGoToLibrary}
+                  />
                 </motion.main>
 
                 {/* Export section as PDF */}
-                {activeSection && (
-                  <PdfExportDialog
-                    isOpen={isPdfDialogOpen}
-                    onClose={() => setIsPdfDialogOpen(false)}
-                    section={activeSection}
-                    elements={activeSection.elements}
-                    notebookName={activeNotebook.name}
-                    sectionName={activeSection.name}
-                    onExported={(pages) =>
-                      showToast(`Exported ${pages} page${pages === 1 ? '' : 's'} to PDF`)
-                    }
-                  />
-                )}
+                {(() => {
+                  if (!pdfExportTarget) return null;
+                  const exportNotebook = notebooks.find((n) => n.id === pdfExportTarget.notebookId);
+                  const exportSection = exportNotebook?.sections.find(
+                    (s) => s.id === pdfExportTarget.sectionId
+                  );
+                  if (!exportNotebook || !exportSection) return null;
+                  return (
+                    <PdfExportDialog
+                      isOpen
+                      onClose={() => setPdfExportTarget(null)}
+                      section={exportSection}
+                      elements={exportSection.elements}
+                      notebookName={exportNotebook.name}
+                      sectionName={exportSection.name}
+                      onExported={(pages) =>
+                        showToast(`Exported ${pages} page${pages === 1 ? '' : 's'} to PDF`)
+                      }
+                    />
+                  );
+                })()}
 
                 {/* Floating Resources & Embeds sidebar (right) */}
                 <ResourceSidebar />

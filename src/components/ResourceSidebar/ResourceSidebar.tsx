@@ -422,12 +422,12 @@ export const ResourceSidebar: FC = () => {
         </div>
 
         {/* Header */}
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-black/[0.06] px-3.5 dark:border-white/[0.06]">
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-line)] px-3.5">
           <div className="flex min-w-0 items-center gap-2 select-none">
-            <span className="flex size-6 shrink-0 items-center justify-center text-[var(--ui-accent)]">
+            <span className="flex size-6 shrink-0 items-center justify-center text-[var(--ui-muted)]">
               <Bookmark size={15} />
             </span>
-            <span className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+            <span className="truncate text-sm font-semibold text-[var(--ui-ink)]">
               Resources
             </span>
             {resources.length > 0 && (
@@ -442,7 +442,7 @@ export const ResourceSidebar: FC = () => {
               onClick={() => setResourceSidebarOpen(false)}
               title="Minimize"
               aria-label="Minimize resources sidebar"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ui-muted)] transition hover:bg-black/[0.05] hover:text-[var(--ui-ink)] active:scale-95 dark:hover:bg-white/[0.08]"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ui-muted)] transition hover:bg-[var(--ui-fill)] hover:text-[var(--ui-ink)] active:scale-95"
             >
               <Minus size={14} />
             </button>
@@ -495,7 +495,7 @@ export const ResourceSidebar: FC = () => {
               if ((e.target as HTMLElement).closest('button, input, textarea')) return;
               urlInputRef.current?.focus();
             }}
-            className="cursor-text rounded-[22px] border border-black/[0.08] bg-black/[0.035] px-3.5 pb-2 pt-2.5 transition focus-within:border-black/20 focus-within:bg-white/85 dark:border-white/[0.09] dark:bg-white/[0.055] dark:focus-within:border-white/22 dark:focus-within:bg-white/[0.075]"
+            className="cursor-text rounded-[22px] border border-[var(--ui-line)] bg-[var(--ui-fill)] px-3.5 pb-2 pt-2.5 transition focus-within:border-[var(--ui-accent)]/50 focus-within:bg-[var(--ui-press)]"
           >
             <textarea
               ref={urlInputRef}
@@ -582,7 +582,7 @@ export const ResourceSidebar: FC = () => {
                 disabled={!urlInput.trim()}
                 title={composerMode === 'embed' ? 'Add embed (Enter)' : 'Save link (Enter)'}
                 aria-label={composerMode === 'embed' ? 'Add embed' : 'Save link'}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-white transition hover:opacity-90 active:scale-90 disabled:cursor-not-allowed disabled:opacity-25 dark:bg-white dark:text-black cursor-pointer"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--primary-fill)] text-[var(--primary-ink)] transition hover:opacity-90 active:scale-90 disabled:cursor-not-allowed disabled:opacity-25 cursor-pointer"
               >
                 <ArrowUp size={15} strokeWidth={2.2} />
               </button>

@@ -1,8 +1,8 @@
 import { save } from '@tauri-apps/plugin-dialog';
-import { writeFile } from '@tauri-apps/plugin-fs';
+import { writeExportFile } from '../services/exportFile';
 import katex from 'katex';
 import type { jsPDF as JsPdfType } from 'jspdf';
-import { getPageImageUrl, getPageText } from '../store/imageStore';
+import { getPageBlob, getPageText } from '../store/imageStore';
 import {
   ArrowElement,
   CanvasElement,
@@ -41,6 +41,47 @@ interface HexRgb {
   r: number;
   g: number;
   b: number;
+}
+
+async function renderRoundedImageDataUrl(
+  dataUrl: string,
+  elementWidth: number,
+  elementHeight: number,
+  radiusPx: number
+): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const safeW = Math.max(1, elementWidth);
+      const safeH = Math.max(1, elementHeight);
+      const scale = Math.max(2, Math.min(4, (img.naturalWidth || safeW * 2) / safeW));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(safeW * scale));
+      canvas.height = Math.max(1, Math.round(safeH * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      const r = Math.max(0, Math.min(radiusPx * scale, canvas.width / 2, canvas.height / 2));
+      ctx.beginPath();
+      ctx.moveTo(r, 0);
+      ctx.lineTo(canvas.width - r, 0);
+      ctx.quadraticCurveTo(canvas.width, 0, canvas.width, r);
+      ctx.lineTo(canvas.width, canvas.height - r);
+      ctx.quadraticCurveTo(canvas.width, canvas.height, canvas.width - r, canvas.height);
+      ctx.lineTo(r, canvas.height);
+      ctx.quadraticCurveTo(0, canvas.height, 0, canvas.height - r);
+      ctx.lineTo(0, r);
+      ctx.quadraticCurveTo(0, 0, r, 0);
+      ctx.closePath();
+      ctx.clip();
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
 }
 
 function parseColorRgb(color: string | undefined, fallback: HexRgb): HexRgb {
@@ -97,7 +138,7 @@ function resolvePdfFontFamily(fontFamily?: string): 'helvetica' | 'times' | 'cou
   return 'helvetica';
 }
 
-function blobUrlToImageData(url: string): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG' } | null> {
+function blobUrlToImageData(url: string, preserveAlpha: boolean): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG' } | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -106,20 +147,19 @@ function blobUrlToImageData(url: string): Promise<{ dataUrl: string; format: 'JP
         const w = img.naturalWidth || 1;
         const h = img.naturalHeight || 1;
         const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
+        const scale = Math.min(1, 3072 / Math.max(w, h));
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           resolve(null);
           return;
         }
-        ctx.drawImage(img, 0, 0, w, h);
-        // Preserve PNG transparency cleanly; JPEG for opaque images keeps PDFs compact.
-        const isPng = url.startsWith('data:image/png');
-        resolve({
-          dataUrl: canvas.toDataURL(isPng ? 'image/png' : 'image/jpeg', 0.94),
-          format: isPng ? 'PNG' : 'JPEG',
-        });
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL(preserveAlpha ? 'image/png' : 'image/jpeg', 0.94);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve({ dataUrl, format: preserveAlpha ? 'PNG' : 'JPEG' });
       } catch {
         resolve(null);
       }
@@ -136,10 +176,18 @@ async function preloadPageAssets(elements: CanvasElement[], signal?: AbortSignal
   for (const el of elements) {
     assertLive(signal);
     if ((el.type === 'image' || el.type === 'pdf-page') && el.imageKey && !imageData.has(el.imageKey)) {
-      const url = await getPageImageUrl(el.imageKey);
-      if (url) {
-        const encoded = await blobUrlToImageData(url);
-        if (encoded) imageData.set(el.imageKey, encoded);
+      const blob = await getPageBlob(el.imageKey);
+      if (blob) {
+        // The disk and archive formats use .jpg filenames for all images.
+        const signature = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+        const isJpeg = signature[0] === 0xff && signature[1] === 0xd8;
+        const url = URL.createObjectURL(blob);
+        try {
+          const encoded = await blobUrlToImageData(url, !isJpeg);
+          if (encoded) imageData.set(el.imageKey, encoded);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
       }
     }
     if (el.type === 'pdf-page' && el.textKey && !textLayers.has(el.textKey)) {
@@ -149,6 +197,12 @@ async function preloadPageAssets(elements: CanvasElement[], signal?: AbortSignal
   }
 
   return { imageData, textLayers };
+}
+
+function textLayerOffset(value: string, extent: number): number {
+  const offset = parseFloat(value);
+  if (!Number.isFinite(offset)) return 0;
+  return value.trimEnd().endsWith('%') ? (offset / 100) * extent : offset;
 }
 
 function drawInvisiblePdfTextLayer(
@@ -165,9 +219,9 @@ function drawInvisiblePdfTextLayer(
   doc.setFont('helvetica', 'normal');
   for (const span of layer.spans) {
     if (!span.t) continue;
-    const leftPx = parseFloat(span.l) || 0;
-    const topPx = parseFloat(span.top) || 0;
-    const fontHPx = parseFloat(span.h) || 12;
+    const leftPx = textLayerOffset(span.l, layer.width);
+    const topPx = textLayerOffset(span.top, layer.height);
+    const fontHPx = textLayerOffset(span.h, layer.height) || 12;
     const fontSizePt = Math.max(4, fontHPx * scaleY * PT_PER_PX);
     const xMm = elXMm + leftPx * scaleX * MM_PER_PX;
     const yMm = elYMm + (topPx + fontHPx * 0.85) * scaleY * MM_PER_PX;
@@ -888,9 +942,6 @@ export async function exportA4SectionToPdf(
     elementsByPage.set(idx, list);
   }
 
-  const neededElements = Array.from(elementsByPage.values()).flat();
-  const { imageData, textLayers } = await preloadPageAssets(neededElements, options.signal);
-
   const first = selectedRects[0];
   const doc = new jsPDF({
     unit: 'mm',
@@ -922,6 +973,8 @@ export async function exportA4SectionToPdf(
       (a, b) => a.zIndex - b.zIndex
     );
 
+    const { imageData, textLayers } = await preloadPageAssets(pageElements, options.signal);
+    assertLive(options.signal);
     for (const el of pageElements) {
       if (el.type === 'rect') {
         drawVectorRect(doc, el, rect, pageIsDark, GState);
@@ -933,10 +986,53 @@ export async function exportA4SectionToPdf(
         const asset = el.imageKey ? imageData.get(el.imageKey) : undefined;
         const xMm = (el.x - rect.x) * MM_PER_PX;
         const yMm = (el.y - rect.y) * MM_PER_PX;
-        const wMm = Math.max(1, (el as ImageElement | PdfPageElement).width * MM_PER_PX);
-        const hMm = Math.max(1, (el as ImageElement | PdfPageElement).height * MM_PER_PX);
+        const elWidth = (el as ImageElement | PdfPageElement).width;
+        const elHeight = (el as ImageElement | PdfPageElement).height;
+        const wMm = Math.max(1, elWidth * MM_PER_PX);
+        const hMm = Math.max(1, elHeight * MM_PER_PX);
+        const maxRadiusPx = Math.max(0, Math.min(elWidth, elHeight) / 2);
+        const radiusPx =
+          el.type === 'image' ? Math.max(0, Math.min(el.borderRadius ?? 0, maxRadiusPx)) : 0;
         if (asset) {
-          doc.addImage(asset.dataUrl, asset.format, xMm, yMm, wMm, hMm, undefined, 'FAST');
+          if (radiusPx > 0.5) {
+            const roundedUrl = await renderRoundedImageDataUrl(
+              asset.dataUrl,
+              elWidth,
+              elHeight,
+              radiusPx
+            );
+            doc.addImage(roundedUrl, 'PNG', xMm, yMm, wMm, hMm, undefined, 'FAST');
+          } else {
+            doc.addImage(asset.dataUrl, asset.format, xMm, yMm, wMm, hMm, undefined, 'FAST');
+          }
+        }
+        if (el.type === 'image' && (el.borderWidth ?? 0) > 0) {
+          const borderMm = Math.max(0.2, (el.borderWidth ?? 0) * MM_PER_PX);
+          const insetMm = borderMm / 2;
+          const borderColorCss = resolveShapeColor(el.borderColor, pageIsDark);
+          const rgb = parseColorRgb(
+            borderColorCss,
+            pageIsDark ? { r: 236, g: 236, b: 236 } : { r: 17, g: 24, b: 39 }
+          );
+          doc.setDrawColor(rgb.r, rgb.g, rgb.b);
+          doc.setLineWidth(borderMm);
+          const radiusMm = radiusPx * MM_PER_PX;
+          const borderRadiusMm = Math.max(0, radiusMm - insetMm);
+          const boxW = Math.max(0.5, wMm - borderMm);
+          const boxH = Math.max(0.5, hMm - borderMm);
+          if (borderRadiusMm > 0.05) {
+            doc.roundedRect(
+              xMm + insetMm,
+              yMm + insetMm,
+              boxW,
+              boxH,
+              borderRadiusMm,
+              borderRadiusMm,
+              'S'
+            );
+          } else {
+            doc.rect(xMm + insetMm, yMm + insetMm, boxW, boxH, 'S');
+          }
         }
         if (el.type === 'pdf-page' && el.textKey) {
           const layer = textLayers.get(el.textKey);
@@ -964,10 +1060,11 @@ export async function exportA4SectionToPdf(
     message: 'Saving PDF…',
   });
   await nextFrame();
+  assertLive(options.signal);
 
   if (isTauri && savePath) {
     const buffer = doc.output('arraybuffer');
-    await writeFile(savePath, new Uint8Array(buffer));
+    await writeExportFile(savePath, new Uint8Array(buffer));
   } else {
     doc.save(filename);
   }

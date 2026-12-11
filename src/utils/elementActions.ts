@@ -1,6 +1,9 @@
 import { CanvasElement, Section } from '../types';
-import { useNotesStore } from '../store/useNotesStore';
+import { type StoreSectionTarget, useNotesStore } from '../store/useNotesStore';
 import { useUiStore } from '../store/useUiStore';
+import { deleteCachedPageImage, getPageBlob, putPageImage } from '../store/imageStore';
+import { deleteImageFromDisk, getNotebookFolderName } from '../services/storageService';
+import { findLeaf, getActiveTab } from './editorLayout';
 import {
   canGroupSelection,
   canUngroupSelection,
@@ -32,18 +35,47 @@ interface Bounds {
   maxY: number;
 }
 
-function getActiveSection(): Section | undefined {
+function resolveActionTarget(target?: StoreSectionTarget): {
+  notebookId: string | null;
+  sectionId: string | null;
+  paneId: string | null;
+} {
   const state = useNotesStore.getState();
-  const notebook = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-  return notebook?.sections.find((sec) => sec.id === state.activeSectionId);
+  if (target?.paneId) {
+    const leaf = findLeaf(state.editorLayout.root, target.paneId);
+    const tab = (target.tabId ? leaf?.tabs.find((t) => t.id === target.tabId) : null) ?? getActiveTab(leaf);
+    if (tab) {
+      return {
+        notebookId: target.notebookId ?? tab.notebookId,
+        sectionId: target.sectionId ?? tab.sectionId,
+        paneId: target.paneId,
+      };
+    }
+  }
+  return {
+    notebookId: target?.notebookId ?? state.activeNotebookId,
+    sectionId: target?.sectionId ?? state.activeSectionId,
+    paneId: target?.paneId ?? state.editorLayout.activePaneId,
+  };
 }
 
-/** All currently selected elements in the active section. */
-export function getSelectedElements(fallback?: CanvasElement): CanvasElement[] {
-  const section = getActiveSection();
+function getTargetSection(target?: StoreSectionTarget): Section | undefined {
+  const state = useNotesStore.getState();
+  const { notebookId, sectionId } = resolveActionTarget(target);
+  const notebook = state.notebooks.find((nb) => nb.id === notebookId);
+  return notebook?.sections.find((sec) => sec.id === sectionId);
+}
+
+/** All currently selected elements in the active (or targeted) section. */
+export function getSelectedElements(
+  fallback?: CanvasElement,
+  target?: StoreSectionTarget
+): CanvasElement[] {
+  const section = getTargetSection(target);
   if (!section) return fallback ? [fallback] : [];
 
-  const { selectedId, selectedIds } = useUiStore.getState();
+  const { paneId } = resolveActionTarget(target);
+  const { selectedId, selectedIds } = useUiStore.getState().getPaneUi(paneId);
   const ids = new Set<string>(selectedIds);
   if (selectedId) ids.add(selectedId);
 
@@ -158,6 +190,15 @@ export interface LiveDragTransformItem {
   y: number;
 }
 
+function queryPaneElement(elementId: string, paneId?: string | null): HTMLElement | null {
+  if (paneId) {
+    return document.querySelector<HTMLElement>(
+      `[data-pane-id="${CSS.escape(paneId)}"] [data-element-id="${CSS.escape(elementId)}"]`
+    );
+  }
+  return document.querySelector<HTMLElement>(`[data-element-id="${CSS.escape(elementId)}"]`);
+}
+
 /**
  * Applies smooth 120fps CSS drag transforms to dragged cards while keeping attached arrows
  * synchronized cleanly via `useUiStore.liveDragOffset`.
@@ -166,16 +207,18 @@ export function applyLiveDragTransforms(
   offsets: ReadonlyArray<LiveDragTransformItem>,
   elements: ReadonlyArray<CanvasElement>,
   dx: number,
-  dy: number
+  dy: number,
+  paneId?: string | null
 ): void {
   const draggedIds = new Set(offsets.map((o) => o.id));
-  useUiStore.getState().setLiveDragOffset({ draggedIds, dx, dy });
+  const resolvedPaneId = paneId ?? useUiStore.getState().activePaneId;
+  useUiStore.getState().setLiveDragOffset({ draggedIds, dx, dy }, resolvedPaneId);
 
   const byId = new Map<string, CanvasElement>();
   for (const el of elements) byId.set(el.id, el);
 
   for (const offset of offsets) {
-    const node = document.querySelector<HTMLElement>(`[data-element-id="${offset.id}"]`);
+    const node = queryPaneElement(offset.id, resolvedPaneId);
     if (!node) continue;
     if (offset.type === 'arrow') {
       const arrow = byId.get(offset.id);
@@ -191,12 +234,16 @@ export function applyLiveDragTransforms(
 }
 
 /** Clears live drag offset state and resets temporary CSS transform on dragged arrow DOM nodes. */
-export function clearLiveDragTransforms(offsets?: ReadonlyArray<{ id: string; type: string }>): void {
-  useUiStore.getState().clearLiveDragOffset();
+export function clearLiveDragTransforms(
+  offsets?: ReadonlyArray<{ id: string; type: string }>,
+  paneId?: string | null
+): void {
+  const resolvedPaneId = paneId ?? useUiStore.getState().activePaneId;
+  useUiStore.getState().clearLiveDragOffset(resolvedPaneId);
   if (!offsets) return;
   for (const offset of offsets) {
     if (offset.type !== 'arrow') continue;
-    const node = document.querySelector<HTMLElement>(`[data-element-id="${offset.id}"]`);
+    const node = queryPaneElement(offset.id, resolvedPaneId);
     if (node) node.style.transform = '';
   }
 }
@@ -205,12 +252,12 @@ function getMaxZIndex(section: Section): number {
   return section.elements.reduce((max, el) => Math.max(max, el.zIndex), 100);
 }
 
-function selectElements(elements: CanvasElement[]) {
+function selectElements(elements: CanvasElement[], paneId?: string | null) {
   const ui = useUiStore.getState();
   if (elements.length === 1) {
-    ui.setSelectedId(elements[0].id);
+    ui.setSelectedId(elements[0].id, paneId);
   } else {
-    ui.setSelectedIds(elements.map((el) => el.id));
+    ui.setSelectedIds(elements.map((el) => el.id), paneId);
   }
 }
 
@@ -309,14 +356,46 @@ export function copyElements(elements: CanvasElement[]): boolean {
   return true;
 }
 
+export function copyPaneSelection(event: ClipboardEvent, target: StoreSectionTarget, container: HTMLElement | null) {
+  if (event.defaultPrevented || !event.clipboardData || !target.paneId) return;
+  const ui = useUiStore.getState();
+  if (ui.activePaneId !== target.paneId || ui.getPaneUi(target.paneId).editingId) return;
+  const editable = 'input, textarea, select, [contenteditable="true"], .ProseMirror';
+  if ([event.target, document.activeElement].some((node) => node instanceof Element && node.closest(editable))) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && container?.contains(selection.anchorNode)) return;
+
+  const elements = getSelectedElements(undefined, target);
+  if (elements.length === 0) return;
+  const plainText = getPlainText(elements);
+  event.clipboardData.setData('application/x-notebook-elements', JSON.stringify(elements));
+  event.clipboardData.setData('text/plain', plainText);
+  event.preventDefault();
+  ui.setClipboardElements(elements);
+  rememberCopiedPlainText(plainText);
+  showToast(`Copied ${elements.length} item${elements.length > 1 ? 's' : ''}`);
+}
+
+export function pasteElementsCentered(
+  elements: CanvasElement[], canvasX: number, canvasY: number, target: StoreSectionTarget
+): Promise<CanvasElement[]> {
+  if (elements.length === 0) return Promise.resolve([]);
+  const bounds = getGroupBounds(elements);
+  const dx = canvasX - (bounds.minX + bounds.maxX) / 2;
+  const dy = canvasY - (bounds.minY + bounds.maxY) / 2;
+  const nearby = Math.hypot(dx, dy) <= 350;
+  return insertElements(elements, nearby ? DUPLICATE_OFFSET : Math.round(dx), nearby ? DUPLICATE_OFFSET : Math.round(dy), target);
+}
+
 /** Insert elements with their top-left at a canvas point (used for clipboard payloads). */
-export function insertElementsAt(
+export async function insertElementsAt(
   elements: CanvasElement[],
   canvasX: number,
-  canvasY: number
-): CanvasElement[] {
+  canvasY: number,
+  target?: StoreSectionTarget
+): Promise<CanvasElement[]> {
   if (elements.length === 0) return [];
-  const section = getActiveSection();
+  const section = getTargetSection(target);
   if (!section) return [];
 
   const bounds = getGroupBounds(elements);
@@ -325,17 +404,19 @@ export function insertElementsAt(
   return insertElements(
     elements,
     canvasX - bounds.minX + pasteCount * PASTE_STEP,
-    canvasY - bounds.minY + pasteCount * PASTE_STEP
+    canvasY - bounds.minY + pasteCount * PASTE_STEP,
+    target
   );
 }
 
 /** Insert elements just to the right of an element (used for clipboard payloads). */
-export function insertElementsNear(
+export async function insertElementsNear(
   elements: CanvasElement[],
-  anchor: CanvasElement
-): CanvasElement[] {
+  anchor: CanvasElement,
+  target?: StoreSectionTarget
+): Promise<CanvasElement[]> {
   if (elements.length === 0) return [];
-  const section = getActiveSection();
+  const section = getTargetSection(target);
   if (!section) return [];
 
   const bounds = getGroupBounds(elements);
@@ -345,51 +426,112 @@ export function insertElementsNear(
   return insertElements(
     elements,
     anchorBounds.maxX + PASTE_GAP - bounds.minX + pasteCount * PASTE_STEP,
-    anchorBounds.minY - bounds.minY + pasteCount * PASTE_STEP
+    anchorBounds.minY - bounds.minY + pasteCount * PASTE_STEP,
+    target
   );
 }
 
 /** Paste the in-app clipboard near the given element (or offset from the original). */
-export function pasteClipboardNear(anchor?: CanvasElement): CanvasElement[] {
+export async function pasteClipboardNear(
+  anchor?: CanvasElement,
+  target?: StoreSectionTarget
+): Promise<CanvasElement[]> {
   const clipboard = useUiStore.getState().clipboardElements;
   if (!clipboard || clipboard.length === 0) return [];
-  if (anchor) return insertElementsNear(clipboard, anchor);
-  return insertElementsAt(clipboard, 0, 0);
+  if (anchor) return insertElementsNear(clipboard, anchor, target);
+  return insertElementsAt(clipboard, 0, 0, target);
 }
 
 /** Paste the in-app clipboard with its top-left at a specific canvas point. */
-export function pasteClipboardAt(canvasX: number, canvasY: number): CanvasElement[] {
+export async function pasteClipboardAt(
+  canvasX: number,
+  canvasY: number,
+  target?: StoreSectionTarget
+): Promise<CanvasElement[]> {
   const clipboard = useUiStore.getState().clipboardElements;
   if (!clipboard || clipboard.length === 0) return [];
-  return insertElementsAt(clipboard, canvasX, canvasY);
+  return insertElementsAt(clipboard, canvasX, canvasY, target);
 }
 
-function insertElements(
+async function insertElements(
   elements: CanvasElement[],
   dx: number,
-  dy: number
-): CanvasElement[] {
-  const section = getActiveSection();
-  if (!section) return [];
+  dy: number,
+  target?: StoreSectionTarget
+): Promise<CanvasElement[]> {
+  const { notebookId, sectionId, paneId } = resolveActionTarget(target);
+  if (!notebookId || !sectionId) return [];
+  const notebook = useNotesStore.getState().notebooks.find((item) => item.id === notebookId);
+  if (!notebook?.sections.some((item) => item.id === sectionId)) return [];
+  const destination = { notebookId, sectionId, paneId: paneId ?? undefined, tabId: target?.tabId };
 
-  const pasted = cloneWithOffset(elements, dx, dy, getMaxZIndex(section) + 1, {
-    stripOrphanGroups: true,
-  });
-  useNotesStore.getState().addElements(pasted);
-  selectElements(pasted);
-  useUiStore.getState().incrementPasteCount();
-  showToast(`Pasted ${pasted.length} item${pasted.length > 1 ? 's' : ''}`);
-  return pasted;
+  const assetKeys = new Map<string, string>();
+  async function copyAsset(key: string): Promise<string> {
+    const existing = assetKeys.get(key);
+    if (existing) return existing;
+    const image = await getPageBlob(key);
+    if (!image) throw new Error('The copied attachment is unavailable.');
+    const nextKey = `${key.startsWith('pdftext:') ? 'pdftext' : 'img'}:${crypto.randomUUID()}`;
+    await putPageImage(nextKey, image, notebookId);
+    assetKeys.set(key, nextKey);
+    return nextKey;
+  }
+
+  let committed = false;
+  try {
+    const prepared: CanvasElement[] = [];
+    for (const element of elements) {
+      if (element.type === 'pdf-page') {
+        const imageKey = await copyAsset(element.imageKey);
+        const textKey = element.textKey ? await copyAsset(element.textKey) : undefined;
+        prepared.push({ ...element, imageKey, textKey });
+      } else if (element.type === 'image') {
+        prepared.push({ ...element, imageKey: await copyAsset(element.imageKey) });
+      } else {
+        prepared.push(element);
+      }
+    }
+    const section = getTargetSection(destination);
+    if (!section) return [];
+    const pasted = cloneWithOffset(prepared, dx, dy, getMaxZIndex(section) + 1, {
+      stripOrphanGroups: true,
+    });
+    committed = useNotesStore.getState().addElements(pasted, destination);
+    if (!committed) return [];
+
+    const activeTab = getActiveTab(findLeaf(useNotesStore.getState().editorLayout.root, paneId));
+    if (activeTab?.notebookId === notebookId && activeTab.sectionId === sectionId) {
+      selectElements(pasted, paneId);
+    }
+    useUiStore.getState().incrementPasteCount();
+    showToast(`Pasted ${pasted.length} item${pasted.length > 1 ? 's' : ''}`);
+    return pasted;
+  } catch (error) {
+    console.error('Could not paste canvas items:', error);
+    showToast('Could not paste the copied items or their attachments.');
+    return [];
+  } finally {
+    if (!committed) {
+      await Promise.allSettled([...assetKeys.values()].flatMap((key) => [
+        deleteCachedPageImage(key),
+        deleteImageFromDisk(key, getNotebookFolderName(notebook)),
+      ]));
+    }
+  }
 }
 
 /** Duplicate elements with a small offset and place them above everything else. */
-export function duplicateElements(elements: CanvasElement[]): CanvasElement[] {
+export function duplicateElements(
+  elements: CanvasElement[],
+  target?: StoreSectionTarget
+): CanvasElement[] {
   if (elements.length === 0) return [];
 
-  const section = getActiveSection();
+  const section = getTargetSection(target);
   if (!section) return [];
+  const { paneId } = resolveActionTarget(target);
 
-  const { activeGroupId } = useUiStore.getState();
+  const { activeGroupId } = useUiStore.getState().getPaneUi(paneId);
   const preserveAncestorPrefix = activeGroupId
     ? getGroupAncestorChain(section.elements, activeGroupId)
     : [];
@@ -402,8 +544,8 @@ export function duplicateElements(elements: CanvasElement[]): CanvasElement[] {
     { preserveAncestorPrefix, stripOrphanGroups: !activeGroupId }
   );
 
-  useNotesStore.getState().addElements(duplicated);
-  selectElements(duplicated);
+  useNotesStore.getState().addElements(duplicated, target);
+  selectElements(duplicated, paneId);
   showToast(`Duplicated ${duplicated.length} item${duplicated.length > 1 ? 's' : ''}`);
   return duplicated;
 }
@@ -413,26 +555,31 @@ export function duplicateElements(elements: CanvasElement[]): CanvasElement[] {
  * stepping up `activeGroupId` if the target sits outside it.
  * Returns the resolved list of selected IDs.
  */
-export function selectElementAtScope(element: CanvasElement): string[] {
-  const section = getActiveSection();
+export function selectElementAtScope(
+  element: CanvasElement,
+  target?: StoreSectionTarget
+): string[] {
+  const section = getTargetSection(target);
+  const { paneId } = resolveActionTarget(target);
   const ui = useUiStore.getState();
+  const paneUi = ui.getPaneUi(paneId);
   if (!section) {
-    ui.setSelectedId(element.id);
+    ui.setSelectedId(element.id, paneId);
     return [element.id];
   }
 
   const { ids, nextActiveGroupId } = resolveClickSelection(
     section.elements,
     element,
-    ui.activeGroupId
+    paneUi.activeGroupId
   );
-  if (nextActiveGroupId !== ui.activeGroupId) {
-    ui.setActiveGroupId(nextActiveGroupId);
+  if (nextActiveGroupId !== paneUi.activeGroupId) {
+    ui.setActiveGroupId(nextActiveGroupId, paneId);
   }
   if (ids.length === 1) {
-    ui.setSelectedId(ids[0]);
+    ui.setSelectedId(ids[0], paneId);
   } else {
-    ui.setSelectedIds(ids);
+    ui.setSelectedIds(ids, paneId);
   }
   return ids;
 }
@@ -440,26 +587,31 @@ export function selectElementAtScope(element: CanvasElement): string[] {
 /**
  * Toggles an element (or its selectable group unit at the current scope) in multi-selection.
  */
-export function toggleElementSelectionAtScope(element: CanvasElement): void {
-  const section = getActiveSection();
+export function toggleElementSelectionAtScope(
+  element: CanvasElement,
+  target?: StoreSectionTarget
+): void {
+  const section = getTargetSection(target);
+  const { paneId } = resolveActionTarget(target);
   const ui = useUiStore.getState();
+  const paneUi = ui.getPaneUi(paneId);
   if (!section) {
-    ui.toggleSelectedId(element.id);
+    ui.toggleSelectedId(element.id, paneId);
     return;
   }
 
   const { ids: unitIds, nextActiveGroupId } = resolveClickSelection(
     section.elements,
     element,
-    ui.activeGroupId
+    paneUi.activeGroupId
   );
-  if (nextActiveGroupId !== ui.activeGroupId) {
-    ui.setActiveGroupId(nextActiveGroupId);
+  if (nextActiveGroupId !== paneUi.activeGroupId) {
+    ui.setActiveGroupId(nextActiveGroupId, paneId);
   }
 
   const currentSet = new Set<string>([
-    ...(ui.selectedId ? [ui.selectedId] : []),
-    ...ui.selectedIds,
+    ...(paneUi.selectedId ? [paneUi.selectedId] : []),
+    ...paneUi.selectedIds,
   ]);
   const allPresent = unitIds.every((id) => currentSet.has(id));
   if (allPresent) {
@@ -470,11 +622,11 @@ export function toggleElementSelectionAtScope(element: CanvasElement): void {
 
   const nextIds = Array.from(currentSet);
   if (nextIds.length === 0) {
-    ui.clearSelection();
+    ui.clearSelection(paneId);
   } else if (nextIds.length === 1) {
-    ui.setSelectedId(nextIds[0]);
+    ui.setSelectedId(nextIds[0], paneId);
   } else {
-    ui.setSelectedIds(nextIds);
+    ui.setSelectedIds(nextIds, paneId);
   }
 }
 
@@ -483,142 +635,171 @@ export function toggleElementSelectionAtScope(element: CanvasElement): void {
  * If `element` is already in a multi-selection, drags the whole multi-selection;
  * otherwise selects `element`'s group unit (if grouped at current scope) and drags it.
  */
-export function prepareDragSelectionForElement(element: CanvasElement): string[] {
-  const ui = useUiStore.getState();
+export function prepareDragSelectionForElement(
+  element: CanvasElement,
+  target?: StoreSectionTarget
+): string[] {
+  const { paneId } = resolveActionTarget(target);
+  const paneUi = useUiStore.getState().getPaneUi(paneId);
   const currentSet = new Set<string>([
-    ...(ui.selectedId ? [ui.selectedId] : []),
-    ...ui.selectedIds,
+    ...(paneUi.selectedId ? [paneUi.selectedId] : []),
+    ...paneUi.selectedIds,
   ]);
 
   if (currentSet.has(element.id) && currentSet.size > 1) {
     return Array.from(currentSet);
   }
 
-  return selectElementAtScope(element);
+  return selectElementAtScope(element, target);
 }
 
 /** Groups the current selection (or explicit elements) and keeps the new group selected. */
-export function groupSelection(elements?: CanvasElement[]): string | null {
-  const section = getActiveSection();
+export function groupSelection(
+  elements?: CanvasElement[],
+  target?: StoreSectionTarget
+): string | null {
+  const section = getTargetSection(target);
   if (!section) return null;
+  const { paneId } = resolveActionTarget(target);
 
-  const ui = useUiStore.getState();
-  const targetElements = elements ?? getSelectedElements();
+  const paneUi = useUiStore.getState().getPaneUi(paneId);
+  const targetElements = elements ?? getSelectedElements(undefined, target);
   const ids = targetElements.map((el) => el.id);
-  if (!canGroupSelection(section.elements, ids, ui.activeGroupId)) return null;
+  if (!canGroupSelection(section.elements, ids, paneUi.activeGroupId)) return null;
 
-  const newGroupId = useNotesStore.getState().groupElements(ids, ui.activeGroupId);
+  const newGroupId = useNotesStore.getState().groupElements(ids, paneUi.activeGroupId, target);
   if (!newGroupId) return null;
 
-  const updatedSection = getActiveSection();
+  const updatedSection = getTargetSection(target);
   const members = updatedSection
     ? getGroupMemberElements(updatedSection.elements, newGroupId)
     : targetElements;
-  selectElements(members);
+  selectElements(members, paneId);
   showToast(`Grouped ${members.length} items`);
   return newGroupId;
 }
 
 /** Ungroups the selected grouped items at the current scope while preserving selection. */
-export function ungroupSelection(elements?: CanvasElement[]): boolean {
-  const section = getActiveSection();
+export function ungroupSelection(
+  elements?: CanvasElement[],
+  target?: StoreSectionTarget
+): boolean {
+  const section = getTargetSection(target);
   if (!section) return false;
+  const { paneId } = resolveActionTarget(target);
 
   const ui = useUiStore.getState();
-  const targetElements = elements ?? getSelectedElements();
+  const paneUi = ui.getPaneUi(paneId);
+  const targetElements = elements ?? getSelectedElements(undefined, target);
   const ids = targetElements.map((el) => el.id);
-  if (!canUngroupSelection(section.elements, ids, ui.activeGroupId)) return false;
+  if (!canUngroupSelection(section.elements, ids, paneUi.activeGroupId)) return false;
 
-  const ungrouped = useNotesStore.getState().ungroupElements(ids, ui.activeGroupId);
+  const ungrouped = useNotesStore.getState().ungroupElements(ids, paneUi.activeGroupId, target);
   if (ungrouped.length === 0) return false;
 
-  if (ui.activeGroupId && ungrouped.includes(ui.activeGroupId)) {
-    const parent = getGroupAncestorChain(section.elements, ui.activeGroupId);
-    ui.setActiveGroupId(parent.length >= 2 ? parent[parent.length - 2] : null);
+  if (paneUi.activeGroupId && ungrouped.includes(paneUi.activeGroupId)) {
+    const parent = getGroupAncestorChain(section.elements, paneUi.activeGroupId);
+    ui.setActiveGroupId(parent.length >= 2 ? parent[parent.length - 2] : null, paneId);
   }
 
-  selectElements(targetElements);
+  selectElements(targetElements, paneId);
   showToast('Ungrouped');
   return true;
 }
 
 /** Enters one level deeper into a grouped element (or enters `activeGroupId` for a selected group). */
-export function enterGroupFromElement(element: CanvasElement): 'entered' | 'leaf' {
-  const section = getActiveSection();
+export function enterGroupFromElement(
+  element: CanvasElement,
+  target?: StoreSectionTarget
+): 'entered' | 'leaf' {
+  const section = getTargetSection(target);
+  const { paneId } = resolveActionTarget(target);
   const ui = useUiStore.getState();
+  const paneUi = ui.getPaneUi(paneId);
   if (!section) return 'leaf';
 
-  const subGroup = getSelectableGroupId(element, ui.activeGroupId);
+  const subGroup = getSelectableGroupId(element, paneUi.activeGroupId);
   if (!subGroup) return 'leaf';
 
-  ui.setActiveGroupId(subGroup);
+  ui.setActiveGroupId(subGroup, paneId);
   // Check if element has an even deeper subgroup inside `subGroup`; if so select that subgroup, else select the element itself!
   const deeperGroup = getSelectableGroupId(element, subGroup);
   if (deeperGroup) {
     const members = getGroupMemberElements(section.elements, deeperGroup);
-    selectElements(members);
+    selectElements(members, paneId);
     return 'entered';
   }
-  ui.setSelectedId(element.id);
+  ui.setSelectedId(element.id, paneId);
   return 'leaf';
 }
 
 /** Aligns 2+ selected units (treating groups as single units) with one undo step. */
-export function alignSelection(alignment: AlignmentKind, elements?: CanvasElement[]): boolean {
-  const section = getActiveSection();
+export function alignSelection(
+  alignment: AlignmentKind,
+  elements?: CanvasElement[],
+  target?: StoreSectionTarget
+): boolean {
+  const section = getTargetSection(target);
   if (!section) return false;
-  const ui = useUiStore.getState();
-  const ids = (elements ?? getSelectedElements()).map((el) => el.id);
-  const updates = computeAlignUpdates(section.elements, ids, alignment, ui.activeGroupId);
+  const { paneId } = resolveActionTarget(target);
+  const paneUi = useUiStore.getState().getPaneUi(paneId);
+  const ids = (elements ?? getSelectedElements(undefined, target)).map((el) => el.id);
+  const updates = computeAlignUpdates(section.elements, ids, alignment, paneUi.activeGroupId);
   if (updates.length === 0) return false;
-  useNotesStore.getState().updateElementsBatch(updates, true);
+  useNotesStore.getState().updateElementsBatch(updates, true, target);
   return true;
 }
 
 /** Equally distributes 3+ selected units along an axis with one undo step. */
-export function distributeSelection(axis: DistributeAxis, elements?: CanvasElement[]): boolean {
-  const section = getActiveSection();
+export function distributeSelection(
+  axis: DistributeAxis,
+  elements?: CanvasElement[],
+  target?: StoreSectionTarget
+): boolean {
+  const section = getTargetSection(target);
   if (!section) return false;
-  const ui = useUiStore.getState();
-  const ids = (elements ?? getSelectedElements()).map((el) => el.id);
-  const updates = computeDistributeUpdates(section.elements, ids, axis, ui.activeGroupId);
+  const { paneId } = resolveActionTarget(target);
+  const paneUi = useUiStore.getState().getPaneUi(paneId);
+  const ids = (elements ?? getSelectedElements(undefined, target)).map((el) => el.id);
+  const updates = computeDistributeUpdates(section.elements, ids, axis, paneUi.activeGroupId);
   if (updates.length === 0) return false;
-  useNotesStore.getState().updateElementsBatch(updates, true);
+  useNotesStore.getState().updateElementsBatch(updates, true, target);
   return true;
 }
 
 /** Delete elements and clear the selection. */
-export function removeElements(elements: CanvasElement[]) {
+export function removeElements(elements: CanvasElement[], target?: StoreSectionTarget) {
   if (elements.length === 0) return;
-  useNotesStore.getState().deleteElements(elements.map((el) => el.id));
-  useUiStore.getState().clearSelection();
-  useUiStore.getState().setEditingId(null);
+  const { paneId } = resolveActionTarget(target);
+  useNotesStore.getState().deleteElements(elements.map((el) => el.id), target);
+  useUiStore.getState().clearSelection(paneId);
+  useUiStore.getState().setEditingId(null, paneId);
 }
 
 /** Move elements above everything else in the section. */
-export function bringElementsToFront(elements: CanvasElement[]) {
+export function bringElementsToFront(elements: CanvasElement[], target?: StoreSectionTarget) {
   if (elements.length === 0) return;
-  const section = getActiveSection();
+  const section = getTargetSection(target);
   if (!section) return;
 
   const maxZ = getMaxZIndex(section);
   elements.forEach((el, index) => {
     useNotesStore
       .getState()
-      .updateElement(el.id, { zIndex: maxZ + 1 + index }, index === 0);
+      .updateElement(el.id, { zIndex: maxZ + 1 + index }, index === 0, target);
   });
 }
 
 /** Move elements below everything else in the section. */
-export function sendElementsToBack(elements: CanvasElement[]) {
+export function sendElementsToBack(elements: CanvasElement[], target?: StoreSectionTarget) {
   if (elements.length === 0) return;
-  const section = getActiveSection();
+  const section = getTargetSection(target);
   if (!section) return;
 
   const minZ = section.elements.reduce((min, el) => Math.min(min, el.zIndex), 0);
   elements.forEach((el, index) => {
     useNotesStore
       .getState()
-      .updateElement(el.id, { zIndex: minZ - elements.length + index }, index === 0);
+      .updateElement(el.id, { zIndex: minZ - elements.length + index }, index === 0, target);
   });
 }

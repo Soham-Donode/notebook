@@ -11,7 +11,7 @@ export function sanitizedNoteContent(html: string): DocumentFragment {
     ],
     ALLOWED_ATTR: [
       'style', 'class', 'start', 'href', 'data-type', 'data-checked', 'data-latex',
-      'type', 'checked', 'colspan', 'rowspan',
+      'type', 'checked', 'colspan', 'rowspan', 'colwidth',
     ],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,

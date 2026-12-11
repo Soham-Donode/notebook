@@ -1,18 +1,13 @@
 import { type FC } from 'react';
-import { useNotesStore } from '../../store/useNotesStore';
-import { useUiStore } from '../../store/useUiStore';
+import { usePaneUiSelector, usePaneViewport } from '../Workspace/PaneContext';
 
 /**
  * Renders subtle Figma/Miro-style connection ports on an eligible canvas object
  * when hovering with the Arrow tool or dragging an arrow endpoint handle.
  */
 export const ConnectorHandlesOverlay: FC = () => {
-  const preview = useUiStore((state) => state.connectorTargetPreview);
-  const zoom = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    const sec = nb?.sections.find((s) => s.id === state.activeSectionId);
-    return sec?.viewport.zoom ?? 1;
-  });
+  const preview = usePaneUiSelector((ui) => ui.connectorTargetPreview);
+  const zoom = usePaneViewport().zoom;
 
   if (!preview) return null;
 

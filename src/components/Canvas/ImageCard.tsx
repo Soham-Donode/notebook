@@ -2,16 +2,17 @@ import {
   type FC,
   memo,
   useRef,
-  useState,
   useEffect,
   useCallback,
 } from 'react';
 import { ImageElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import { useThemeStore } from '../../store/useThemeStore';
 import { useUiStore } from '../../store/useUiStore';
-import { getPageImageUrl } from '../../store/imageStore';
-import { ElementQuickActions } from './ElementQuickActions';
+import { usePageImageUrl } from '../../hooks/usePageImageUrl';
+import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
+import { resolveShapeColor } from '../../utils/color';
 import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
   type DragSnapSession,
@@ -19,6 +20,13 @@ import {
   computeResizeSnap,
   createDragSnapSession,
 } from '../../utils/canvasAlignment';
+import {
+  getPaneSectionImperative,
+  getPaneViewportImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+} from '../Workspace/PaneContext';
 import {
   applyLiveDragTransforms,
   clearLiveDragTransforms,
@@ -33,9 +41,46 @@ interface ImageCardProps {
   onDoubleClickLocked?: (clientX: number, clientY: number) => void;
 }
 
+type CornerKey = 'nw' | 'ne' | 'sw' | 'se';
+
+const CORNER_RADII_HANDLES: Array<{
+  key: CornerKey;
+  ux: number;
+  uy: number;
+  cursor: string;
+}> = [
+  { key: 'nw', ux: 1, uy: 1, cursor: 'cursor-nwse-resize' },
+  { key: 'ne', ux: -1, uy: 1, cursor: 'cursor-nesw-resize' },
+  { key: 'sw', ux: 1, uy: -1, cursor: 'cursor-nesw-resize' },
+  { key: 'se', ux: -1, uy: -1, cursor: 'cursor-nwse-resize' },
+];
+
+function computeCornerRadiusMetrics(width: number, height: number, rawRadius: number) {
+  const minSide = Math.max(1, Math.min(width, height));
+  const maxRadius = Math.floor(minSide / 2);
+  const effectiveRadius = Math.max(0, Math.min(maxRadius, Math.round(rawRadius)));
+  const basePad = Math.min(20, Math.max(12, Math.round(minSide * 0.2)));
+  const maxDotInset = Math.max(basePad, maxRadius - 4);
+  const inset = Math.min(maxDotInset, Math.max(basePad, Math.round(basePad + effectiveRadius * 0.55)));
+  return { maxRadius, effectiveRadius, inset };
+}
+
 const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) => {
+  const { paneId, tabId, notebookId, sectionId } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
+  const section = usePaneSection();
+  const theme = useThemeStore((state) => state.theme);
+  const isDarkSurface = isDarkCanvasSurfaceForElement(element, section, theme === 'dark');
   const cardRef = useRef<HTMLDivElement>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const radiusBadgeRef = useRef<HTMLDivElement>(null);
+  const dotRefs = useRef<Record<CornerKey, HTMLDivElement | null>>({
+    nw: null,
+    ne: null,
+    sw: null,
+    se: null,
+  });
+  const imageUrl = usePageImageUrl(element.imageKey, notebookId);
 
   // Store actions
   const moveElement = useNotesStore((state) => state.moveElement);
@@ -43,9 +88,9 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
   const updateElement = useNotesStore((state) => state.updateElement);
 
   // UI state
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
+  const selectedId = usePaneUiSelector((state) => state.selectedId);
+  const selectedIds = usePaneUiSelector((state) => state.selectedIds);
+  const activeGroupId = usePaneUiSelector((state) => state.activeGroupId);
   const setSelectedId = useUiStore((state) => state.setSelectedId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const activeTool = useUiStore((state) => state.activeTool);
@@ -82,6 +127,40 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
   } | null>(null);
   const currentDimensionsRef = useRef({ width: element.width, height: element.height });
 
+  // Corner radius drag refs (zero React re-renders during live drag)
+  const isRadiusDraggingRef = useRef(false);
+  const radiusDragStartRef = useRef<{
+    corner: CornerKey;
+    ux: number;
+    uy: number;
+    clientX: number;
+    clientY: number;
+    startRadius: number;
+    maxRadius: number;
+  } | null>(null);
+  const liveRadiusRef = useRef(element.borderRadius ?? 0);
+
+  const applyCornerDotInsetToDom = useCallback((insetPx: number) => {
+    for (const { key, ux, uy } of CORNER_RADII_HANDLES) {
+      const dot = dotRefs.current[key];
+      if (!dot) continue;
+      if (ux > 0) {
+        dot.style.left = `${insetPx}px`;
+        dot.style.right = '';
+      } else {
+        dot.style.right = `${insetPx}px`;
+        dot.style.left = '';
+      }
+      if (uy > 0) {
+        dot.style.top = `${insetPx}px`;
+        dot.style.bottom = '';
+      } else {
+        dot.style.bottom = `${insetPx}px`;
+        dot.style.top = '';
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (!isResizingRef.current) {
       currentDimensionsRef.current = { width: element.width, height: element.height };
@@ -92,18 +171,21 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     }
   }, [element.width, element.height]);
 
-  // Fetch memoized object URL from IDB
   useEffect(() => {
-    let isCancelled = false;
-    getPageImageUrl(element.imageKey).then((url) => {
-      if (!isCancelled && url) {
-        setImageUrl(url);
+    if (!isRadiusDraggingRef.current) {
+      const { effectiveRadius, inset } = computeCornerRadiusMetrics(
+        element.width,
+        element.height,
+        element.borderRadius ?? 0
+      );
+      liveRadiusRef.current = effectiveRadius;
+      if (frameRef.current) {
+        frameRef.current.style.borderRadius = `${effectiveRadius}px`;
       }
-    });
-    return () => {
-      isCancelled = true;
-    };
-  }, [element.imageKey]);
+      applyCornerDotInsetToDom(inset);
+    }
+  }, [element.borderRadius, element.width, element.height, applyCornerDotInsetToDom]);
+
 
   // Pointer drag for moving the card (P7/P8: read current zoom dynamically)
   const handlePointerDown = useCallback(
@@ -111,9 +193,9 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       const target = e.target as HTMLElement;
       if (
         target.closest('button') ||
-        target.closest('[data-control-bar]') ||
         target.closest('[data-lock-badge]') ||
-        target.closest('[data-resize-handle]')
+        target.closest('[data-resize-handle]') ||
+        target.closest('[data-radius-handle]')
       ) {
         if (activeTool !== 'select') return;
         e.stopPropagation();
@@ -128,13 +210,13 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
           if (!e.shiftKey) {
             if (e.metaKey || e.ctrlKey) {
               const gids = getElementGroupIds(element);
-              setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-              setSelectedId(element.id);
+              setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+              setSelectedId(element.id, paneId);
             } else {
-              const { selectedIds: curIds, selectedId: curId } = useUiStore.getState();
+              const { selectedIds: curIds, selectedId: curId } = useUiStore.getState().getPaneUi(paneId);
               const alreadyPart = curIds.includes(element.id) && curIds.length > 1;
               if (!alreadyPart && curId !== element.id) {
-                selectElementAtScope(element);
+                selectElementAtScope(element, paneTarget);
               }
             }
           }
@@ -148,20 +230,18 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       let draggedIds: string[];
       if (e.metaKey || e.ctrlKey) {
         const gids = getElementGroupIds(element);
-        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-        setSelectedId(element.id);
+        setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+        setSelectedId(element.id, paneId);
         draggedIds = [element.id];
       } else {
-        draggedIds = prepareDragSelectionForElement(element);
+        draggedIds = prepareDragSelectionForElement(element, paneTarget);
       }
 
       e.currentTarget.setPointerCapture(e.pointerId);
       isDraggingRef.current = true;
       didDragRef.current = false;
 
-      const state = useNotesStore.getState();
-      const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-      const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
+      const currentSec = getPaneSectionImperative(notebookId, sectionId);
 
       const startPositions: Record<string, { type: string; x: number; y: number }> = {};
 
@@ -182,17 +262,15 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         snapSession: currentSec ? createDragSnapSession(currentSec.elements, draggedIds) : null,
       };
     },
-    [element, setSelectedId, setActiveGroupId, activeTool]
+    [element, setSelectedId, setActiveGroupId, activeTool, paneId, tabId, notebookId, sectionId]
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
       if (!isDraggingRef.current || !dragStartRef.current) return;
 
-      const state = useNotesStore.getState();
-      const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-      const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-      const currentZoom = currentSec?.viewport.zoom ?? 1;
+      const currentSec = getPaneSectionImperative(notebookId, sectionId);
+      const currentZoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
       const rawDx = (e.clientX - dragStartRef.current.clientX) / currentZoom;
       const rawDy = (e.clientY - dragStartRef.current.clientY) / currentZoom;
@@ -206,7 +284,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       });
       const dx = snap ? snap.dx : rawDx;
       const dy = snap ? snap.dy : rawDy;
-      useUiStore.getState().setAlignmentGuides(snap ? snap.guides : []);
+      useUiStore.getState().setAlignmentGuides(snap ? snap.guides : [], paneId);
 
       const draggedIds = dragStartRef.current.draggedIds;
       const offsets = draggedIds
@@ -215,14 +293,14 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
           return orig ? { id, type: orig.type as any, x: orig.x, y: orig.y } : null;
         })
         .filter((item): item is { id: string; type: any; x: number; y: number } => item !== null);
-      applyLiveDragTransforms(offsets, currentSec?.elements ?? [], dx, dy);
+      applyLiveDragTransforms(offsets, currentSec?.elements ?? [], dx, dy, paneId);
     },
-    []
+    [paneId, tabId, notebookId, sectionId]
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
-      useUiStore.getState().clearAlignmentGuides();
+      useUiStore.getState().clearAlignmentGuides(paneId);
       if (isDraggingRef.current && dragStartRef.current) {
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
@@ -231,10 +309,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         }
         isDraggingRef.current = false;
 
-        const state = useNotesStore.getState();
-        const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-        const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-        const currentZoom = currentSec?.viewport.zoom ?? 1;
+        const currentZoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
         const rawDx = (e.clientX - dragStartRef.current.clientX) / currentZoom;
         const rawDy = (e.clientY - dragStartRef.current.clientY) / currentZoom;
@@ -250,17 +325,19 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         dragStartRef.current = null;
 
         clearLiveDragTransforms(
-          draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' }))
+          draggedIds.map((id) => ({ id, type: startPositions[id]?.type ?? '' })),
+          paneId
         );
 
+        const target = { paneId, tabId, notebookId, sectionId };
         if (draggedIds.length > 1) {
-          moveElements(draggedIds, dx, dy, true);
+          moveElements(draggedIds, dx, dy, true, target);
         } else {
-          moveElement(element.id, element.x + dx, element.y + dy, true);
+          moveElement(element.id, element.x + dx, element.y + dy, true, target);
         }
       }
     },
-    [element.id, element.x, element.y, moveElement, moveElements]
+    [element.id, element.x, element.y, moveElement, moveElements, paneId, tabId, notebookId, sectionId]
   );
 
   // Resize pointer handlers
@@ -273,10 +350,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     e.preventDefault();
     if (e.button !== 0) return;
 
-    const state = useNotesStore.getState();
-    const currentSec = state.notebooks
-      .find((nb) => nb.id === state.activeNotebookId)
-      ?.sections.find((s) => s.id === state.activeSectionId);
+    const currentSec = getPaneSectionImperative(notebookId, sectionId);
 
     e.currentTarget.setPointerCapture(e.pointerId);
     isResizingRef.current = true;
@@ -296,10 +370,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
     if (!isResizingRef.current || !resizeStartRef.current) return;
     e.stopPropagation();
 
-    const state = useNotesStore.getState();
-    const currentNb = state.notebooks.find((nb) => nb.id === state.activeNotebookId);
-    const currentSec = currentNb?.sections.find((s) => s.id === state.activeSectionId);
-    const zoom = currentSec?.viewport.zoom ?? 1;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const start = resizeStartRef.current;
     const dx = (e.clientX - start.clientX) / zoom;
@@ -341,7 +412,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         minHeight: 60,
       }
     );
-    useUiStore.getState().setAlignmentGuides(snapped.guides);
+    useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
 
     const finalBox = {
       x: Math.round(snapped.box.x),
@@ -358,10 +429,101 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       cardRef.current.style.width = `${finalBox.width}px`;
       cardRef.current.style.height = `${finalBox.height}px`;
     }
+    const { effectiveRadius, inset } = computeCornerRadiusMetrics(
+      finalBox.width,
+      finalBox.height,
+      element.borderRadius ?? 0
+    );
+    if (frameRef.current) {
+      frameRef.current.style.borderRadius = `${effectiveRadius}px`;
+    }
+    applyCornerDotInsetToDom(inset);
+  };
+
+  const handleRadiusPointerDown = (
+    e: React.PointerEvent,
+    corner: (typeof CORNER_RADII_HANDLES)[number]
+  ) => {
+    e.stopPropagation();
+    if (e.button !== 0 || element.isLocked) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    const { maxRadius, effectiveRadius } = computeCornerRadiusMetrics(
+      currentDimensionsRef.current.width,
+      currentDimensionsRef.current.height,
+      element.borderRadius ?? 0
+    );
+    isRadiusDraggingRef.current = true;
+    liveRadiusRef.current = effectiveRadius;
+    radiusDragStartRef.current = {
+      corner: corner.key,
+      ux: corner.ux,
+      uy: corner.uy,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      startRadius: effectiveRadius,
+      maxRadius,
+    };
+
+    if (radiusBadgeRef.current) {
+      radiusBadgeRef.current.textContent = `${effectiveRadius} px`;
+      radiusBadgeRef.current.style.opacity = '1';
+      radiusBadgeRef.current.style.left = corner.ux > 0 ? '24px' : '';
+      radiusBadgeRef.current.style.right = corner.ux < 0 ? '24px' : '';
+      radiusBadgeRef.current.style.top = corner.uy > 0 ? '-28px' : '';
+      radiusBadgeRef.current.style.bottom = corner.uy < 0 ? '-28px' : '';
+    }
+  };
+
+  const handleRadiusPointerMove = (e: React.PointerEvent) => {
+    if (!isRadiusDraggingRef.current || !radiusDragStartRef.current) return;
+    e.stopPropagation();
+    const start = radiusDragStartRef.current;
+    const zoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
+    const dx = (e.clientX - start.clientX) / zoom;
+    const dy = (e.clientY - start.clientY) / zoom;
+    const diagDelta = (dx * start.ux + dy * start.uy) / Math.SQRT2;
+    let nextRadius = Math.max(0, Math.min(start.maxRadius, Math.round(start.startRadius + diagDelta * 1.35)));
+    if (e.shiftKey) {
+      nextRadius = Math.min(start.maxRadius, Math.round(nextRadius / 4) * 4);
+    }
+    liveRadiusRef.current = nextRadius;
+
+    const { inset } = computeCornerRadiusMetrics(
+      currentDimensionsRef.current.width,
+      currentDimensionsRef.current.height,
+      nextRadius
+    );
+    if (frameRef.current) {
+      frameRef.current.style.borderRadius = `${nextRadius}px`;
+    }
+    applyCornerDotInsetToDom(inset);
+    if (radiusBadgeRef.current) {
+      radiusBadgeRef.current.textContent = `${nextRadius} px`;
+    }
+  };
+
+  const handleRadiusPointerUp = (e: React.PointerEvent) => {
+    if (!isRadiusDraggingRef.current) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignored
+    }
+    isRadiusDraggingRef.current = false;
+    radiusDragStartRef.current = null;
+    if (radiusBadgeRef.current) {
+      radiusBadgeRef.current.style.opacity = '0';
+    }
+    const nextRadius = liveRadiusRef.current;
+    if (nextRadius !== (element.borderRadius ?? 0)) {
+      updateElement(element.id, { borderRadius: nextRadius }, true, paneTarget);
+    }
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (isResizingRef.current) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -373,7 +535,7 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
       resizeStartRef.current = null;
 
       if (start?.lastBox && (start.handle === 'sw' || start.handle === 'ne' || start.handle === 'nw')) {
-        moveElement(element.id, start.lastBox.x, start.lastBox.y, false);
+        moveElement(element.id, start.lastBox.x, start.lastBox.y, false, paneTarget);
       }
 
       updateElement(
@@ -382,7 +544,8 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
           width: currentDimensionsRef.current.width,
           height: currentDimensionsRef.current.height,
         },
-        true
+        true,
+        paneTarget
       );
     }
   };
@@ -400,22 +563,22 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
           return;
         }
         if (e.shiftKey) {
-          toggleElementSelectionAtScope(element);
+          toggleElementSelectionAtScope(element, paneTarget);
           return;
         }
         if (e.metaKey || e.ctrlKey) {
           const gids = getElementGroupIds(element);
-          setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null);
-          setSelectedId(element.id);
+          setActiveGroupId(gids.length > 0 ? gids[gids.length - 1] : null, paneId);
+          setSelectedId(element.id, paneId);
           return;
         }
-        selectElementAtScope(element);
+        selectElementAtScope(element, paneTarget);
       }}
       onDoubleClick={(e) => {
         if (activeTool !== 'select') return;
         if (isGroupedAtScope) {
           e.stopPropagation();
-          enterGroupFromElement(element);
+          enterGroupFromElement(element, paneTarget);
           return;
         }
         if (element.isLocked) {
@@ -441,46 +604,86 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
         zIndex: element.zIndex,
       }}
     >
-      {/* Floating Header Control Bar (ONLY shows when single-selected) */}
-      {isSelected && !isMultiSelected && (
-        <div
-          data-control-bar="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          className="absolute -top-10 left-0 right-0 h-8 flex items-center justify-between px-2 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.1)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] z-40 animate-fade-in"
-          style={{ pointerEvents: 'auto' }}
-        >
-          <div className="flex items-center gap-1.5 min-w-0 pr-2">
-            <span className="text-[11px] font-medium text-gray-700 dark:text-gray-300 truncate max-w-[140px]">
-              {element.name || 'Image'}
-            </span>
+      {(() => {
+        const { effectiveRadius } = computeCornerRadiusMetrics(
+          element.width,
+          element.height,
+          element.borderRadius ?? 0
+        );
+        const borderWidth = Math.max(0, element.borderWidth ?? 0);
+        const resolvedBorderColor = resolveShapeColor(element.borderColor, isDarkSurface);
+        return (
+          <div
+            ref={frameRef}
+            className="w-full h-full overflow-hidden flex items-center justify-center pointer-events-auto box-border"
+            style={{
+              borderRadius: `${effectiveRadius}px`,
+              border: borderWidth > 0 ? `${borderWidth}px solid ${resolvedBorderColor}` : undefined,
+            }}
+          >
+            {imageUrl ? (
+              <img
+                src={imageUrl}
+                alt={element.name || 'Attachment'}
+                className="w-full h-full block object-fill pointer-events-none select-none"
+                draggable={false}
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-black/[0.04] dark:bg-white/[0.05] text-gray-400 text-xs">
+                Loading image…
+              </div>
+            )}
           </div>
+        );
+      })()}
 
-          <div className="flex items-center gap-1">
-            <ElementQuickActions element={element} showLock />
-          </div>
-        </div>
-      )}
+      {/* Live corner-radius pill indicator while dragging */}
+      <div
+        ref={radiusBadgeRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute z-40 rounded-md bg-neutral-900/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white shadow-md backdrop-blur-sm transition-opacity duration-100 dark:bg-white/95 dark:text-neutral-900"
+        style={{ opacity: 0 }}
+      />
 
-      {/* Image Content — sharp edge-to-edge fill with zero card box or corner radius */}
-      <div className="w-full h-full overflow-hidden flex items-center justify-center pointer-events-auto">
-        {imageUrl ? (
-          <img
-            src={imageUrl}
-            alt={element.name || 'Attachment'}
-            className="w-full h-full block object-fill pointer-events-none select-none"
-            draggable={false}
-          />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center bg-black/[0.04] dark:bg-white/[0.05] text-gray-400 text-xs">
-            Loading image…
-          </div>
-        )}
-      </div>
-
-      {/* 4 Corner Resize Handles (when single-selected and not locked) */}
+      {/* 4 Inner Corner-Radius Dots + 4 Outer Corner Resize Handles */}
       {isSelected && !isMultiSelected && !element.isLocked && activeTool !== 'hand' && (
         <>
-          {/* Bottom-right corner (primary handle) */}
+          {CORNER_RADII_HANDLES.map((corner) => {
+            const { inset } = computeCornerRadiusMetrics(
+              element.width,
+              element.height,
+              element.borderRadius ?? 0
+            );
+            return (
+              <div
+                key={corner.key}
+                ref={(node) => {
+                  dotRefs.current[corner.key] = node;
+                }}
+                data-radius-handle={corner.key}
+                onPointerDown={(e) => handleRadiusPointerDown(e, corner)}
+                onPointerMove={handleRadiusPointerMove}
+                onPointerUp={handleRadiusPointerUp}
+                onPointerCancel={handleRadiusPointerUp}
+                title="Drag inward to adjust corner radius"
+                className={`absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 flex items-center justify-center group/rad z-30 ${corner.cursor}`}
+                style={{
+                  pointerEvents: 'auto',
+                  ...(corner.ux > 0 ? { left: `${inset}px` } : { right: `${inset}px`, transform: 'translate(50%, -50%)' }),
+                  ...(corner.uy > 0
+                    ? { top: `${inset}px` }
+                    : {
+                        bottom: `${inset}px`,
+                        transform: corner.ux > 0 ? 'translate(-50%, 50%)' : 'translate(50%, 50%)',
+                      }),
+                }}
+              >
+                <div className="w-2.5 h-2.5 rounded-full bg-white dark:bg-[#1e2025] border-[1.5px] border-neutral-800 dark:border-white shadow-sm group-hover/rad:scale-125 transition-transform" />
+              </div>
+            );
+          })}
+
+          {/* Bottom-right corner (primary resize handle) */}
           <div
             data-resize-handle="se"
             onPointerDown={(e) => handleResizePointerDown(e, 'se')}
@@ -488,10 +691,10 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
             title="Drag to resize"
-            className="absolute -bottom-2 -right-2 w-5 h-5 cursor-nwse-resize flex items-center justify-center group/se z-30"
+            className="absolute -bottom-2 -right-2 w-4 h-4 cursor-nwse-resize flex items-center justify-center group/se z-30"
             style={{ pointerEvents: 'auto' }}
           >
-            <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-black group-hover/se:scale-125 transition-transform shadow-md" />
+            <div className="w-3 h-3 rounded-full bg-white border-2 border-black group-hover/se:scale-125 transition-transform shadow-md" />
           </div>
 
           {/* Bottom-left corner */}
@@ -502,10 +705,10 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
             title="Drag to resize"
-            className="absolute -bottom-2 -left-2 w-5 h-5 cursor-nesw-resize flex items-center justify-center group/sw z-30"
+            className="absolute -bottom-2 -left-2 w-4 h-4 cursor-nesw-resize flex items-center justify-center group/sw z-30"
             style={{ pointerEvents: 'auto' }}
           >
-            <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-black group-hover/sw:scale-125 transition-transform shadow-md" />
+            <div className="w-3 h-3 rounded-full bg-white border-2 border-black group-hover/sw:scale-125 transition-transform shadow-md" />
           </div>
 
           {/* Top-right corner */}
@@ -516,10 +719,10 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
             title="Drag to resize"
-            className="absolute -top-2 -right-2 w-5 h-5 cursor-nesw-resize flex items-center justify-center group/ne z-30"
+            className="absolute -top-2 -right-2 w-4 h-4 cursor-nesw-resize flex items-center justify-center group/ne z-30"
             style={{ pointerEvents: 'auto' }}
           >
-            <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-black group-hover/ne:scale-125 transition-transform shadow-md" />
+            <div className="w-3 h-3 rounded-full bg-white border-2 border-black group-hover/ne:scale-125 transition-transform shadow-md" />
           </div>
 
           {/* Top-left corner */}
@@ -530,10 +733,10 @@ const ImageCardInner: FC<ImageCardProps> = ({ element, onDoubleClickLocked }) =>
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
             title="Drag to resize"
-            className="absolute -top-2 -left-2 w-5 h-5 cursor-nwse-resize flex items-center justify-center group/nw z-30"
+            className="absolute -top-2 -left-2 w-4 h-4 cursor-nwse-resize flex items-center justify-center group/nw z-30"
             style={{ pointerEvents: 'auto' }}
           >
-            <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-black group-hover/nw:scale-125 transition-transform shadow-md" />
+            <div className="w-3 h-3 rounded-full bg-white border-2 border-black group-hover/nw:scale-125 transition-transform shadow-md" />
           </div>
         </>
       )}
@@ -551,6 +754,9 @@ export const ImageCard = memo(ImageCardInner, (prev, next) => {
     pe.width === ne.width &&
     pe.height === ne.height &&
     pe.isLocked === ne.isLocked &&
+    pe.borderRadius === ne.borderRadius &&
+    pe.borderWidth === ne.borderWidth &&
+    pe.borderColor === ne.borderColor &&
     pe.zIndex === ne.zIndex &&
     pe.imageKey === ne.imageKey &&
     pe.name === ne.name &&

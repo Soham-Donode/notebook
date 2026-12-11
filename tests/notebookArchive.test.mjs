@@ -15,7 +15,7 @@ async function loadModule(path, dependencies) {
   return exports;
 }
 
-const { isRecord, readCanvasElement } = await loadModule('../src/utils/elementInput.ts', {
+const { isRecord, readCanvasElement, parseClipboardElements } = await loadModule('../src/utils/elementInput.ts', {
   './noteHtml': {},
 });
 const { parseExternalUrl } = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
@@ -23,9 +23,10 @@ const VALID_A4_STYLES = new Set(['blank', 'ruled', 'dotted', 'grid', 'realistic'
 const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive.ts', {
   fflate,
   '@tauri-apps/plugin-fs': {},
+  '../services/exportFile': {},
   '@tauri-apps/plugin-dialog': {},
   '../store/imageStore': { cachePageImage: async () => {} },
-  '../store/useNotesStore': { useNotesStore: { getState: () => ({ notebooks: [] }) } },
+  '../store/useNotesStore': { useNotesStore: { getState: () => ({ notebooks: [], trashedNotebooks: [] }) } },
   '../services/storageService': {
     findAvailableNotebookTarget: async (name) => ({ name, folder: name }),
     isTauriEnvironment: () => false,
@@ -179,4 +180,12 @@ test('notebook archive import preserves A4 page sections, page configs, and rege
   assert.equal(sec.a4Config.pageStyle, 'realistic');
   assert.equal(sec.a4Config.showPageNumbers, false);
   assert.equal(sec.a4Config.marginMm.top, 15);
+});
+
+test('archives and clipboard reject duplicate element IDs that would make bindings ambiguous', async () => {
+  const shape = { id: 'duplicate', type: 'rect', x: 0, y: 0, width: 32, height: 32 };
+  assert.equal(parseClipboardElements(JSON.stringify([shape, shape])), null);
+  const data = { name: 'Duplicate IDs', sections: [{ elements: [shape, shape] }] };
+  const archive = fflate.zipSync({ 'notebook.json': fflate.strToU8(JSON.stringify(data)) });
+  await assert.rejects(importNotebookArchive(archive), /duplicate canvas item IDs/);
 });

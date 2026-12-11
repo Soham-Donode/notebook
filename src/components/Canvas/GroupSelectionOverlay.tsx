@@ -47,7 +47,14 @@ import {
   groupSelection,
   ungroupSelection,
 } from '../../utils/elementActions';
-import { ElementQuickActions } from './ElementQuickActions';
+import {
+  getPaneSectionImperative,
+  getPaneViewportImperative,
+  usePaneContext,
+  usePaneSection,
+  usePaneUiSelector,
+  usePaneViewport,
+} from '../Workspace/PaneContext';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -71,20 +78,19 @@ const RESIZE_HANDLES: Array<{ handle: ResizeHandle; posClass: string; cursor: st
  *    groups and multi-selections.
  */
 export const GroupSelectionOverlay: FC = () => {
-  const activeSection = useNotesStore((state) => {
-    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-    return nb?.sections.find((s) => s.id === state.activeSectionId);
-  });
-  const selectedId = useUiStore((state) => state.selectedId);
-  const selectedIds = useUiStore((state) => state.selectedIds);
-  const activeGroupId = useUiStore((state) => state.activeGroupId);
+  const { paneId, tabId, notebookId, sectionId } = usePaneContext();
+  const paneTarget = { paneId, tabId, notebookId, sectionId };
+  const activeSection = usePaneSection();
+  const selectedId = usePaneUiSelector((ui) => ui.selectedId);
+  const selectedIds = usePaneUiSelector((ui) => ui.selectedIds);
+  const activeGroupId = usePaneUiSelector((ui) => ui.activeGroupId);
   const setActiveGroupId = useUiStore((state) => state.setActiveGroupId);
   const setSelectedIds = useUiStore((state) => state.setSelectedIds);
-  const editingId = useUiStore((state) => state.editingId);
+  const editingId = usePaneUiSelector((ui) => ui.editingId);
   const activeTool = useUiStore((state) => state.activeTool);
 
   const elements = activeSection?.elements ?? [];
-  const zoom = activeSection?.viewport.zoom ?? 1;
+  const zoom = usePaneViewport().zoom;
 
   const selectedElements = useMemo(() => {
     const idSet = new Set<string>(selectedIds);
@@ -152,11 +158,13 @@ export const GroupSelectionOverlay: FC = () => {
 
     const observer = new ResizeObserver(() => measureBoxes());
     for (const id of ids) {
-      const node = document.querySelector<HTMLElement>(`[data-element-id="${id}"]`);
+      const node = document.querySelector<HTMLElement>(
+        `[data-pane-id="${paneId}"] [data-element-id="${id}"]`
+      );
       if (node) observer.observe(node);
     }
     return () => observer.disconnect();
-  }, [selectedElements, activeScopeMembers, measureBoxes]);
+  }, [paneId, selectedElements, activeScopeMembers, measureBoxes]);
 
   // Live group resize state
   const resizeSessionRef = useRef<{
@@ -176,10 +184,7 @@ export const GroupSelectionOverlay: FC = () => {
     e.stopPropagation();
     e.preventDefault();
 
-    const state = useNotesStore.getState();
-    const section = state.notebooks
-      .find((nb) => nb.id === state.activeNotebookId)
-      ?.sections.find((sec) => sec.id === state.activeSectionId);
+    const section = getPaneSectionImperative(notebookId, sectionId);
     if (!section) return;
 
     const excluded = new Set(selectedElements.map((el) => el.id));
@@ -201,11 +206,7 @@ export const GroupSelectionOverlay: FC = () => {
     if (!session) return;
     e.stopPropagation();
 
-    const state = useNotesStore.getState();
-    const currentZoom =
-      state.notebooks
-        .find((nb) => nb.id === state.activeNotebookId)
-        ?.sections.find((sec) => sec.id === state.activeSectionId)?.viewport.zoom ?? 1;
+    const currentZoom = getPaneViewportImperative(paneId, tabId, notebookId, sectionId).zoom;
 
     const dx = (e.clientX - session.startClientX) / currentZoom;
     const dy = (e.clientY - session.startClientY) / currentZoom;
@@ -264,7 +265,7 @@ export const GroupSelectionOverlay: FC = () => {
       minWidth: MIN_GROUP_SIZE,
       minHeight: MIN_GROUP_SIZE,
     });
-    useUiStore.getState().setAlignmentGuides(snapped.guides);
+    useUiStore.getState().setAlignmentGuides(snapped.guides, paneId);
 
     const newBox = snapped.box;
     const updates = computeGroupResizeUpdates(session.initialElements, initialBox, newBox, {
@@ -272,13 +273,13 @@ export const GroupSelectionOverlay: FC = () => {
     });
     if (updates.length > 0) {
       session.didMutate = true;
-      useNotesStore.getState().updateElementsBatch(updates, false);
+      useNotesStore.getState().updateElementsBatch(updates, false, paneTarget);
     }
   };
 
   const handleResizePointerUp = (e: React.PointerEvent) => {
     const session = resizeSessionRef.current;
-    useUiStore.getState().clearAlignmentGuides();
+    useUiStore.getState().clearAlignmentGuides(paneId);
     if (!session) return;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -288,7 +289,7 @@ export const GroupSelectionOverlay: FC = () => {
     resizeSessionRef.current = null;
 
     if (session.didMutate) {
-      useNotesStore.getState().commitUndoSnapshot(session.preSectionElements);
+      useNotesStore.getState().commitUndoSnapshot(session.preSectionElements, paneTarget);
     }
   };
 
@@ -322,7 +323,6 @@ export const GroupSelectionOverlay: FC = () => {
   ];
 
   const hasUnlocked = selectedElements.some((el) => !('isLocked' in el && el.isLocked));
-  const hasLockable = selectedElements.some((el) => el.type === 'image' || el.type === 'pdf-page');
   const strokePx = 1.5 / zoom;
   const scopeStrokePx = 1 / zoom;
   const invScale = 1 / zoom;
@@ -369,9 +369,9 @@ export const GroupSelectionOverlay: FC = () => {
                 const outerMembers = ancestorChain[0]
                   ? getGroupMemberElements(elements, ancestorChain[0])
                   : [];
-                setActiveGroupId(null);
+                setActiveGroupId(null, paneId);
                 if (outerMembers.length > 0) {
-                  setSelectedIds(outerMembers.map((el) => el.id));
+                  setSelectedIds(outerMembers.map((el) => el.id), paneId);
                 }
               }}
               className="rounded px-1 py-0.5 hover:bg-[var(--ui-fill)] hover:text-[var(--ui-ink)] transition cursor-pointer"
@@ -393,10 +393,11 @@ export const GroupSelectionOverlay: FC = () => {
                       onClick={() => {
                         const nextScope = gid;
                         const childId = ancestorChain[index + 1];
-                        setActiveGroupId(nextScope);
+                        setActiveGroupId(nextScope, paneId);
                         if (childId) {
                           setSelectedIds(
-                            getGroupMemberElements(elements, childId).map((el) => el.id)
+                            getGroupMemberElements(elements, childId).map((el) => el.id),
+                            paneId
                           );
                         }
                       }}
@@ -427,121 +428,119 @@ export const GroupSelectionOverlay: FC = () => {
             zIndex: 9995,
           }}
         >
-          {/* Unified Floating Action Bar */}
-          <div
-            data-control-bar="true"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            style={{
-              position: 'absolute',
-              left: '50%',
-              bottom: '100%',
-              marginBottom: `${10 / zoom}px`,
-              transform: `translateX(-50%) scale(${invScale})`,
-              transformOrigin: 'bottom center',
-            }}
-            className="pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.1)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] animate-fade-in no-drag whitespace-nowrap"
-          >
-            {selectedGroupId && (
-              <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 select-none">
-                Group
-              </span>
-            )}
-            {canGroup && (
-              <button
-                type="button"
-                onClick={() => groupSelection(selectedElements)}
-                title="Group selection (⌘G)"
-                className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
-              >
-                <Group size={13} />
-                <span>Group</span>
-              </button>
-            )}
-            {canUngroup && (
-              <button
-                type="button"
-                onClick={() => ungroupSelection(selectedElements)}
-                title="Ungroup (⇧⌘G)"
-                className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
-              >
-                <Ungroup size={13} />
-                <span>Ungroup</span>
-              </button>
-            )}
-            {selectionUnitCount >= 2 && hasUnlocked && (
-              <div ref={alignMenuRef} className="relative flex items-center">
+          {/* Unified Group & Alignment Floating Action Bar */}
+          {(canGroup || canUngroup || selectedGroupId || (selectionUnitCount >= 2 && hasUnlocked)) && (
+            <div
+              data-control-bar="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                left: '50%',
+                bottom: '100%',
+                marginBottom: `${10 / zoom}px`,
+                transform: `translateX(-50%) scale(${invScale})`,
+                transformOrigin: 'bottom center',
+              }}
+              className="pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-xl bg-white/95 dark:bg-[#262626]/95 backdrop-blur-xl border border-black/[0.08] dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.1)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] animate-fade-in no-drag whitespace-nowrap"
+            >
+              {selectedGroupId && (
+                <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 select-none">
+                  Group
+                </span>
+              )}
+              {canGroup && (
                 <button
                   type="button"
-                  onClick={() => setAlignOpen((prev) => !prev)}
-                  aria-expanded={alignOpen}
-                  title="Align & distribute"
-                  className={`px-2 py-1 rounded-lg flex items-center gap-1 text-xs font-medium transition cursor-pointer ${
-                    alignOpen
-                      ? 'bg-black/[0.07] dark:bg-white/[0.12] text-black dark:text-white'
-                      : 'text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-                  }`}
+                  onClick={() => groupSelection(selectedElements, paneTarget)}
+                  title="Group selection (⌘G)"
+                  className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
                 >
-                  <AlignStartVertical size={13} />
-                  <span>Align</span>
-                  <ChevronDown size={11} className="opacity-60" />
+                  <Group size={13} />
+                  <span>Group</span>
                 </button>
-                {alignOpen && (
-                  <div className="app-material absolute left-1/2 bottom-full mb-2 -translate-x-1/2 rounded-xl p-1.5 z-50 animate-fade-in no-drag min-w-[196px]">
-                    <div className="grid grid-cols-6 gap-0.5">
-                      {alignItems.map(({ kind, label, Icon }) => (
-                        <button
-                          key={kind}
-                          type="button"
-                          title={label}
-                          aria-label={label}
-                          onClick={() => {
-                            alignSelection(kind, selectedElements);
-                            setAlignOpen(false);
-                          }}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition cursor-pointer"
-                        >
-                          <Icon size={14} />
-                        </button>
-                      ))}
+              )}
+              {canUngroup && (
+                <button
+                  type="button"
+                  onClick={() => ungroupSelection(selectedElements, paneTarget)}
+                  title="Ungroup (⇧⌘G)"
+                  className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  <Ungroup size={13} />
+                  <span>Ungroup</span>
+                </button>
+              )}
+              {selectionUnitCount >= 2 && hasUnlocked && (
+                <div ref={alignMenuRef} className="relative flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => setAlignOpen((prev) => !prev)}
+                    aria-expanded={alignOpen}
+                    title="Align & distribute"
+                    className={`px-2 py-1 rounded-lg flex items-center gap-1 text-xs font-medium transition cursor-pointer ${
+                      alignOpen
+                        ? 'bg-black/[0.07] dark:bg-white/[0.12] text-black dark:text-white'
+                        : 'text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <AlignStartVertical size={13} />
+                    <span>Align</span>
+                    <ChevronDown size={11} className="opacity-60" />
+                  </button>
+                  {alignOpen && (
+                    <div className="app-material absolute left-1/2 bottom-full mb-2 -translate-x-1/2 rounded-xl p-1.5 z-50 animate-fade-in no-drag min-w-[196px]">
+                      <div className="grid grid-cols-6 gap-0.5">
+                        {alignItems.map(({ kind, label, Icon }) => (
+                          <button
+                            key={kind}
+                            type="button"
+                            title={label}
+                            aria-label={label}
+                            onClick={() => {
+                              alignSelection(kind, selectedElements, paneTarget);
+                              setAlignOpen(false);
+                            }}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-600 dark:text-gray-300 hover:text-black dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition cursor-pointer"
+                          >
+                            <Icon size={14} />
+                          </button>
+                        ))}
+                      </div>
+                      {selectionUnitCount >= 3 && (
+                        <>
+                          <div className="border-t border-black/[0.06] dark:border-white/[0.08] my-1" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              distributeSelection('horizontal', selectedElements, paneTarget);
+                              setAlignOpen(false);
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer text-left"
+                          >
+                            <AlignHorizontalSpaceAround size={13} className="text-gray-500 dark:text-gray-400" />
+                            <span>Distribute horizontally</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              distributeSelection('vertical', selectedElements, paneTarget);
+                              setAlignOpen(false);
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer text-left"
+                          >
+                            <AlignVerticalSpaceAround size={13} className="text-gray-500 dark:text-gray-400" />
+                            <span>Distribute vertically</span>
+                          </button>
+                        </>
+                      )}
                     </div>
-                    {selectionUnitCount >= 3 && (
-                      <>
-                        <div className="border-t border-black/[0.06] dark:border-white/[0.08] my-1" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            distributeSelection('horizontal', selectedElements);
-                            setAlignOpen(false);
-                          }}
-                          className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer text-left"
-                        >
-                          <AlignHorizontalSpaceAround size={13} className="text-gray-500 dark:text-gray-400" />
-                          <span>Distribute horizontally</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            distributeSelection('vertical', selectedElements);
-                            setAlignOpen(false);
-                          }}
-                          className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer text-left"
-                        >
-                          <AlignVerticalSpaceAround size={13} className="text-gray-500 dark:text-gray-400" />
-                          <span>Distribute vertically</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-            {(canGroup || canUngroup || selectedGroupId || (selectionUnitCount >= 2 && hasUnlocked)) && (
-              <span className="w-px h-4 mx-0.5 bg-black/10 dark:bg-white/15 shrink-0" />
-            )}
-            <ElementQuickActions element={selectedElements[0]} showLock={hasLockable} />
-          </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 8 Unified Resize Handles (when at least one element is unlocked and Select tool is active) */}
           {hasUnlocked && activeTool === 'select' && (
