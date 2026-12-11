@@ -1,57 +1,114 @@
-# Notebook
+<div align="center">
+  <img src="public/logo.png" alt="Notebook app icon" width="96">
+  <h1>Notebook</h1>
+  <p>A local-first desktop notebook with an infinite canvas and printable A4 pages.</p>
+  <p>
+    <a href="#install">Install</a> ·
+    <a href="#quick-start">Quick start</a> ·
+    <a href="features.md">Features</a> ·
+    <a href="#development">Development</a> ·
+    <a href="#contributing">Contributing</a>
+  </p>
+</div>
 
-An infinite-canvas notebook for writing, collecting documents, and connecting ideas. Built with Tauri 2, React 19, TypeScript, Vite, Tailwind CSS, Zustand, and TipTap.
+Notebook gives you room to lay out documents, write rich notes, and connect ideas spatially. Keep a research canvas and a printable summary in the same notebook, or work on both at once in a split view. Your notebooks are stored on your device and the core editor works offline without an account.
 
-## Features
+![Notebook showing a research canvas with connected notes beside an A4 field summary](docs/images/workspace.webp)
 
-- Infinite canvas with notes, arrows, images, and imported document pages
-- PDF, DOCX, and PPTX import
-- Notebooks, sections, search, selection, and undo/redo
-- Section-to-PDF export
-- Light and dark themes
-- Local-first storage with no account or cloud sync
+## What you can do
 
-## Requirements
+- **Work spatially.** Arrange notes, images, document pages, and shapes on an infinite canvas. Connect objects with arrows that follow them when they move.
+- **Work side by side.** Open sections from the same notebook or different notebooks in tabs and nested splits. Each pane keeps its own zoom and position.
+- **Write and annotate.** Use rich text, tables, checklists, LaTeX, and syntax-highlighted code. Import PDF, Word, or PowerPoint pages and annotate them in place.
+- **Print or share.** Compose on A4 sheets with configurable paper styles, export a section as a PDF, or share an editable notebook as a portable `.notebook` archive.
+- **Keep references in reach.** Search notes with the command palette, save links, and play supported YouTube embeds in the Resources sidebar. Ask AI is optional and uses your own Gemini API key.
 
-- Node.js 20.19+
-- Rust stable and the platform prerequisites for [Tauri 2](https://v2.tauri.app/start/prerequisites/)
+See the [feature inventory](features.md) for controls, shortcuts, file limits, and format details.
 
-## Develop
+## Install
 
-```bash
+Check [GitHub Releases](https://github.com/Soham-Donode/notebook/releases) for published installers. If there’s no release for your platform, [build from source](#build-installers).
+
+| Platform | Installer targets |
+| --- | --- |
+| macOS | `.dmg` and zipped `.app`. The release workflow targets Apple silicon. Intel and universal builds can be built locally. |
+| Windows | `-setup.exe` via NSIS. The release workflow targets x64. |
+| Linux | `.deb` and `.AppImage`. The release workflow targets x86-64. |
+
+Match the installer to your system architecture. For a macOS DMG, open the disk image and drag **Notebook** to **Applications**. If macOS shows a developer verification warning for a preview build, verify the source and checksum before deciding whether to open it. [Apple’s first-launch guidance](https://support.apple.com/en-us/102445)
+
+When a download includes `SHA256SUMS.txt`, use it to check the installer. On macOS, run `shasum -a 256 <filename>` and compare the result with the matching entry.
+
+## Quick start
+
+1. Open **New notebook**. Double-click an empty area of the canvas or press `T` to start a note. Type `/` at the start of a line to browse formatting commands.
+2. Use **Import file** in the vertical toolbar to bring in a PDF, `.docx`, `.pptx`, or image. Document pages start locked so you can annotate around them.
+3. Create an **A4 Pages** section for a printable summary. In the section menu, choose **Open to the Right** or **Open Below** to work beside your original canvas.
+4. Use the section toolbar’s PDF export control to make a PDF. To share the editable notebook, return to the library and choose **Export archive** from the notebook’s menu. Use **Import notebook** in the library to open an archive.
+
+| Action | macOS | Windows / Linux |
+| --- | --- | --- |
+| Workspace search | `⌘K` | `Ctrl+K` |
+| Return to the library | `⌘J` | `Ctrl+J` |
+| New notebook or section | `⌘N` | `Ctrl+N` |
+| Undo / redo | `⌘Z` / `⇧⌘Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Pan temporarily | Hold Space and drag | Hold Space and drag |
+
+## Storage and privacy
+
+Desktop Notebook saves to the **Notebook** folder in your system’s **Documents** directory. Each notebook has a folder with its metadata and attachments. `workspace.json` stores library organization and the split layout. Keep an independent copy of the Documents/Notebook folder with the app closed for a library-level backup. Use **Export archive** for a portable backup of an individual notebook.
+
+The browser preview uses browser storage for metadata and attachments. It can retain notebooks across reloads on the same origin, subject to storage quotas and site-data settings. Use the desktop app to test native dialogs, clipboard access, and disk persistence.
+
+**Ask AI** sends the chosen capture and conversation context directly to Google Gemini when you submit a prompt. Notebook keeps the API key in memory for the current session and stores your capture and conversation locally. You can disable Ask AI in Settings. Expanding a web embed connects to its provider.
+
+## Development
+
+Use Node.js **20.19 or newer**, Rust stable, and the desktop build dependencies for your operating system. The installer workflow uses Node.js 24. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+```sh
+git clone https://github.com/Soham-Donode/notebook.git
+cd notebook
 npm ci
+npm run doctor
 npm run tauri dev
 ```
 
-`npm run dev` starts a browser preview at <http://localhost:1420>. Native APIs and disk persistence are only available in the Tauri app; browser-mode data does not persist across reloads.
+For a browser-only preview, run `npm run dev` and open [localhost:1420](http://localhost:1420). The dev server uses a fixed port.
 
-## Checks
+| Command | Purpose |
+| --- | --- |
+| `npm test` | Run the Node.js regression tests |
+| `npm run typecheck` | Check TypeScript types |
+| `npm run build` | Type-check and build the production frontend |
+| `cargo test --manifest-path src-tauri/Cargo.toml --locked` | Run native Rust tests |
 
-```bash
-npm test
-npm run typecheck
-npm run build
-npm run doctor
-```
+The editor uses **React, TypeScript, Vite, Tailwind CSS, Zustand, and TipTap**. **Tauri 2** integrates the desktop window, file system, save dialogs, and clipboard.
+
+| Path | What lives here |
+| --- | --- |
+| [`src/components`](src/components/) | Library, canvas, A4 editor, workspace panes, and sidebars |
+| [`src/store`](src/store/) and [`src/services`](src/services/) | Notebook state, persistence, and attachment storage |
+| [`src/utils`](src/utils/) | Canvas geometry, layout, clipboard, document import, and export |
+| [`src-tauri`](src-tauri/) | Native commands, app configuration, and capabilities |
+| [`tests`](tests/) | Frontend and storage regression tests |
 
 ## Build installers
 
-```bash
+```sh
 npm run build:current
-npm run build:macos
-npm run build:windows
-npm run build:linux
 ```
 
-Builds are platform-dependent. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and `npm run doctor` for required system libraries and optional cross-build tools. Artifacts are written to `builds/<platform>/`.
+Use `npm run build:macos`, `npm run build:windows`, or `npm run build:linux` to select a platform. The script copies installers to `builds/<platform>/` and writes `SHA256SUMS.txt`. See the [build guide](builds/README.md) for cross-compiling and universal macOS builds.
 
-## Data
+The [installer workflow](.github/workflows/build.yml) runs tests and uploads CI artifacts for the three platforms on version tags and manual runs. GitHub Releases is where to look for published downloads. For Developer ID signing and notarization, see [Tauri’s macOS signing guide](https://v2.tauri.app/distribute/sign/macos/). Regenerate the release checksum if you staple the final DMG after the build.
 
-In the desktop app, notebooks are stored under `~/Documents/Notebook`. Metadata is saved as `notebook.json`; imported pages and images are stored in each notebook's `images/` folder.
+## Contributing
 
-## Project layout
+- Report bugs in [GitHub Issues](https://github.com/Soham-Donode/notebook/issues). Include your OS and architecture, the release version or commit, and steps to reproduce with sample data.
+- For a pull request, describe the change and how you verified it. Run `npm test` and `npm run build`. Use the Tauri app for changes involving storage, native dialogs, or clipboard behavior.
+- Update [features.md](features.md) when user-facing behavior changes. Prefer synthetic fixtures to personal notebook archives when sharing examples.
 
-- `src/` — React application and TypeScript logic
-- `src-tauri/` — Tauri desktop shell
-- `scripts/` — build, environment checks, and cleanup
-- `public/` — static assets
+## License
+
+A project-wide license has yet to be published. The bundled Inter font includes its own [SIL Open Font License notice](public/fonts/Inter-OFL.txt).
