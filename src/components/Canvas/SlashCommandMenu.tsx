@@ -9,6 +9,7 @@ import {
   Heading2,
   Heading3,
   Italic,
+  Link2,
   List,
   ListChecks,
   ListOrdered,
@@ -111,6 +112,16 @@ export const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
     icon: <SquareCode size={14} />,
     run: (editor, range) =>
       editor.chain().focus().deleteRange(range).toggleCodeBlock().run(),
+  },
+  {
+    id: 'link',
+    label: 'Internal Link',
+    hint: '[[',
+    keywords: 'link wikilink section backlink reference [[',
+    section: 'Blocks',
+    icon: <Link2 size={14} />,
+    run: (editor, range) =>
+      editor.chain().focus().deleteRange(range).insertContent('[[').run(),
   },
   {
     id: 'math',

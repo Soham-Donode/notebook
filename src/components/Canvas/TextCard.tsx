@@ -22,6 +22,8 @@ import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
+import { getStickyNotePreset } from '../../utils/stickyNotes';
+import { StickyNoteBackdrop } from './StickyNoteBackdrop';
 import { detectCodeLanguage, looksLikeRawCode, lowlight } from '../../utils/codeHighlight';
 import {
   cleanRichPastedHtml,
@@ -31,6 +33,12 @@ import {
   markdownToNoteHtml,
 } from '../../utils/markdownNote';
 import { BlockMath, InlineMath } from './MathExtension';
+import { InternalLink } from './InternalLinkExtension';
+import { LinkAutocompleteMenu, type LinkAutocompletePick } from './LinkAutocompleteMenu';
+import { LinkPreviewPopover, type ActiveLinkPopoverState } from './LinkPreviewPopover';
+import { resolveLinkTarget } from '../../utils/backlinkIndex';
+import { buildInternalLinkHtml, parseInternalLinkHref } from '../../utils/links';
+import { navigateToInternalLink } from '../../utils/linkNavigation';
 import {
   SlashCommandMenu,
   filterSlashCommands,
@@ -145,6 +153,67 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const filteredSlashItems = slashState ? filterSlashCommands(slashState.query) : [];
   slashItemsRef.current = filteredSlashItems;
 
+  const [linkTrigger, setLinkTrigger] = useState<{
+    from: number;
+    to: number;
+    query: string;
+    coords: { left: number; top: number; bottom: number };
+  } | null>(null);
+  const linkTriggerRef = useRef(linkTrigger);
+  linkTriggerRef.current = linkTrigger;
+
+  const [hoveredLink, setHoveredLink] = useState<ActiveLinkPopoverState | null>(null);
+  const hoveredAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const hoverShowTimerRef = useRef<number | null>(null);
+  const hoverHideTimerRef = useRef<number | null>(null);
+
+  const syncLinkTrigger = useCallback((ed: Editor) => {
+    if (!ed.isEditable || !ed.state.selection.empty || ed.isActive('codeBlock')) {
+      if (linkTriggerRef.current) {
+        linkTriggerRef.current = null;
+        setLinkTrigger(null);
+      }
+      return;
+    }
+    const { $from } = ed.state.selection;
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\uFFFC');
+    const match = /\[\[([^\]\n]*)$/.exec(textBefore);
+    if (!match) {
+      if (linkTriggerRef.current) {
+        linkTriggerRef.current = null;
+        setLinkTrigger(null);
+      }
+      return;
+    }
+    const fullToken = match[0];
+    const query = match[1] ?? '';
+    const from = $from.pos - fullToken.length;
+    const to = $from.pos;
+    const coords = ed.view.coordsAtPos($from.pos);
+    const next = {
+      from,
+      to,
+      query,
+      coords: { left: coords.left, top: coords.top, bottom: coords.bottom },
+    };
+    linkTriggerRef.current = next;
+    setLinkTrigger(next);
+  }, []);
+
+  const handleSelectLinkPick = useCallback((pick: LinkAutocompletePick) => {
+    const ed = editorRef.current;
+    const current = linkTriggerRef.current;
+    if (!ed || !current) return;
+    linkTriggerRef.current = null;
+    setLinkTrigger(null);
+    const linkHtml = buildInternalLinkHtml(pick);
+    ed.chain()
+      .focus()
+      .deleteRange({ from: current.from, to: current.to })
+      .insertContent(`${linkHtml} `)
+      .run();
+  }, []);
+
   const executeSlashItem = useCallback((item: SlashCommandItem) => {
     const ed = editorRef.current;
     const currentSlash = slashStateRef.current;
@@ -254,6 +323,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       TableKit,
       InlineMath,
       BlockMath,
+      InternalLink,
       TextStyleKit,
       TaskList,
       TaskItem.configure({ nested: true }),
@@ -347,6 +417,35 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         const htmlText = event.clipboardData?.getData('text/html') ?? '';
         if (!plainText.trim()) return false;
 
+        const internalRef = parseInternalLinkHref(plainText);
+        if (internalRef) {
+          event.preventDefault();
+          const resolved = resolveLinkTarget(
+            useNotesStore.getState().notebooks,
+            internalRef.sectionId,
+            internalRef.elementId
+          );
+          const displayText = resolved.section
+            ? resolved.element
+              ? `${resolved.section.name} › Block`
+              : resolved.section.name
+            : 'Missing link';
+          current
+            .chain()
+            .focus()
+            .insertContent(
+              `${buildInternalLinkHtml({
+                targetNotebookId: resolved.notebook?.id,
+                targetSectionId: internalRef.sectionId,
+                targetElementId: internalRef.elementId,
+                displayText,
+                labelMode: 'auto',
+              })} `
+            )
+            .run();
+          return true;
+        }
+
         // Preserve TipTap internal slices cleanly.
         if (htmlText && htmlText.includes('data-pm-slice')) return false;
 
@@ -384,9 +483,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     },
     onSelectionUpdate: ({ editor: ed }) => {
       syncSlashTrigger(ed);
+      syncLinkTrigger(ed);
     },
     onUpdate: ({ editor: ed, transaction }) => {
       syncSlashTrigger(ed);
+      syncLinkTrigger(ed);
       if (!transaction.docChanged || !ed.isEditable) return;
       hasTypedRef.current = true;
 
@@ -437,6 +538,8 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       wasEditingRef.current = false;
       slashStateRef.current = null;
       setSlashState(null);
+      linkTriggerRef.current = null;
+      setLinkTrigger(null);
       flushPending();
       if (editor.isFocused) editor.commands.blur();
       const ui = useUiStore.getState();
@@ -854,16 +957,95 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
   const activeSection = usePaneSection();
   const appIsDark = useThemeStore((state) => state.theme === 'dark');
+  const notebooks = useNotesStore((state) => state.notebooks);
+
+  useEffect(() => {
+    const onInsertLink = (event: Event) => {
+      const detail = (event as CustomEvent<{ elementId?: string; paneId?: string }>).detail;
+      if (detail?.elementId && detail.elementId !== element.id) return;
+      if (detail?.paneId && detail.paneId !== paneId) return;
+      if (!isEditing && detail?.elementId !== element.id) return;
+      setSelectedId(element.id, paneId);
+      setEditingId(element.id, paneId);
+      requestAnimationFrame(() => {
+        const ed = editorRef.current;
+        if (ed && !ed.isDestroyed) {
+          ed.chain().focus().insertContent('[[').run();
+        }
+      });
+    };
+    window.addEventListener('notebook-insert-link', onInsertLink);
+    return () => window.removeEventListener('notebook-insert-link', onInsertLink);
+  }, [element.id, paneId, isEditing, setSelectedId, setEditingId]);
+
+  useEffect(() => {
+    const body = textBodyRef.current;
+    if (!body) return;
+    const anchors = body.querySelectorAll<HTMLAnchorElement>(
+      'a[data-internal-link="true"], a[href^="notebook://"]'
+    );
+    anchors.forEach((anchor) => {
+      const hrefRef = parseInternalLinkHref(anchor.getAttribute('href'));
+      const targetSectionId = anchor.dataset.targetSectionId || hrefRef?.sectionId;
+      if (!targetSectionId) return;
+      const targetElementId = anchor.dataset.targetElementId || hrefRef?.elementId;
+      const resolved = resolveLinkTarget(notebooks, targetSectionId, targetElementId);
+      anchor.dataset.broken = resolved.isBroken ? 'true' : 'false';
+      if (
+        !resolved.isBroken &&
+        anchor.dataset.linkLabel !== 'custom' &&
+        !targetElementId &&
+        resolved.section &&
+        !isEditing
+      ) {
+        anchor.textContent = resolved.section.name;
+      }
+    });
+  }, [notebooks, element.content, isEditing]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverShowTimerRef.current) window.clearTimeout(hoverShowTimerRef.current);
+      if (hoverHideTimerRef.current) window.clearTimeout(hoverHideTimerRef.current);
+    };
+  }, []);
+  const stickyPreset = getStickyNotePreset(element.stickyStyle);
   const isA4LightPaper =
+    !stickyPreset &&
     activeSection?.kind === 'a4-pages' &&
     !isDarkCanvasSurfaceForElement(element, activeSection, appIsDark);
+
+  const stickyPaddingStyle = stickyPreset
+    ? {
+        paddingTop:
+          stickyPreset.decoration === 'spiral-top' || stickyPreset.decoration === 'fold'
+            ? 28
+            : stickyPreset.decoration === 'polaroid'
+            ? 22
+            : 16,
+        paddingRight: stickyPreset.decoration === 'polaroid' ? 24 : 18,
+        paddingBottom:
+          stickyPreset.decoration === 'polaroid'
+            ? 42
+            : stickyPreset.decoration === 'fold'
+            ? 26
+            : 16,
+        paddingLeft:
+          stickyPreset.decoration === 'spiral-side' || stickyPreset.decoration === 'holes-left'
+            ? 30
+            : stickyPreset.decoration === 'polaroid'
+            ? 24
+            : 18,
+      }
+    : undefined;
 
   return (
     <div
       ref={cardRef}
       id={`card-${element.id}`}
       data-element-id={element.id}
-      data-a4-paper={isA4LightPaper ? 'light' : undefined}
+      data-a4-paper={isA4LightPaper || stickyPreset ? 'light' : undefined}
+      data-sticky={stickyPreset ? 'true' : undefined}
       onPointerDown={handleCardPointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -874,10 +1056,12 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       data-editing={isEditing}
       style={{
         transform: `translate(${element.x}px, ${element.y}px)`,
-        width: element.width || 340,
+        width: element.width || stickyPreset?.defaultWidth || 340,
+        minHeight: stickyPreset ? stickyPreset.minHeight : undefined,
         zIndex: element.zIndex,
       }}
     >
+      {stickyPreset && <StickyNoteBackdrop preset={stickyPreset} />}
       {isEditing && !isMultiSelected && slashState && filteredSlashItems.length > 0 && (
         <SlashCommandMenu
           items={filteredSlashItems}
@@ -885,6 +1069,82 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
           coords={slashState.coords}
           onSelectIndex={setSlashSelectedIndex}
           onExecute={executeSlashItem}
+        />
+      )}
+
+      {isEditing && !isMultiSelected && linkTrigger && (
+        <LinkAutocompleteMenu
+          query={linkTrigger.query}
+          currentNotebookId={notebookId}
+          currentSectionId={sectionId}
+          coords={linkTrigger.coords}
+          onSelect={handleSelectLinkPick}
+          onClose={() => {
+            linkTriggerRef.current = null;
+            setLinkTrigger(null);
+          }}
+        />
+      )}
+
+      {hoveredLink && (
+        <LinkPreviewPopover
+          state={hoveredLink}
+          onMouseEnter={() => {
+            if (hoverHideTimerRef.current) {
+              window.clearTimeout(hoverHideTimerRef.current);
+              hoverHideTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            hoverHideTimerRef.current = window.setTimeout(() => {
+              setHoveredLink(null);
+              hoveredAnchorRef.current = null;
+            }, 180);
+          }}
+          onRename={(newText) => {
+            const anchor = hoveredAnchorRef.current;
+            const ed = editorRef.current;
+            if (!anchor || !ed || !textBodyRef.current) return;
+            try {
+              const pos = ed.view.posAtDOM(anchor, 0);
+              const from = Math.max(0, pos);
+              const to = Math.min(ed.state.doc.content.size, pos + anchor.textContent!.length);
+              const hrefRef = parseInternalLinkHref(anchor.getAttribute('href'));
+              const targetSectionId = anchor.dataset.targetSectionId || hrefRef?.sectionId || '';
+              const targetElementId = anchor.dataset.targetElementId || hrefRef?.elementId;
+              const linkHtml = buildInternalLinkHtml({
+                targetNotebookId: anchor.dataset.targetNotebookId,
+                targetSectionId,
+                targetElementId,
+                displayText: newText,
+                labelMode: 'custom',
+              });
+              useNotesStore.getState().commitUndoSnapshot(undefined, paneTarget);
+              ed.chain().focus().deleteRange({ from, to }).insertContent(linkHtml).run();
+              commitContent(ed.getHTML());
+            } catch {
+              // Ignore DOM-pos mismatch.
+            }
+          }}
+          onUnlink={() => {
+            const anchor = hoveredAnchorRef.current;
+            const ed = editorRef.current;
+            if (!anchor || !ed) return;
+            try {
+              const pos = ed.view.posAtDOM(anchor, 0);
+              const from = Math.max(0, pos);
+              const to = Math.min(ed.state.doc.content.size, pos + (anchor.textContent?.length ?? 0));
+              useNotesStore.getState().commitUndoSnapshot(undefined, paneTarget);
+              ed.chain().focus().setTextSelection({ from, to }).unsetMark('internalLink').run();
+              commitContent(ed.getHTML());
+            } catch {
+              // Ignore DOM-pos mismatch.
+            }
+          }}
+          onClose={() => {
+            setHoveredLink(null);
+            hoveredAnchorRef.current = null;
+          }}
         />
       )}
 
@@ -906,15 +1166,74 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
       <div
         ref={textBodyRef}
-        className={`p-2 ${isGroupedAtScope ? 'cursor-grab active:cursor-grabbing' : 'cursor-text'} ${
-          isA4LightPaper ? 'text-gray-900' : 'text-gray-900 dark:text-[#ECECEC]'
+        className={`relative z-10 p-2 ${isGroupedAtScope ? 'cursor-grab active:cursor-grabbing' : 'cursor-text'} ${
+          isA4LightPaper || stickyPreset ? 'text-gray-900' : 'text-gray-900 dark:text-[#ECECEC]'
         } leading-relaxed outline-none`}
         onBlur={handleBlur}
+        onClick={(e) => {
+          const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>(
+            'a[data-internal-link="true"], a[href^="notebook://"]'
+          );
+          if (!anchor) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const hrefRef = parseInternalLinkHref(anchor.getAttribute('href'));
+          const targetSectionId = anchor.dataset.targetSectionId || hrefRef?.sectionId;
+          const targetElementId = anchor.dataset.targetElementId || hrefRef?.elementId;
+          if (!targetSectionId) return;
+          if (!isEditing || e.metaKey || e.ctrlKey) {
+            setHoveredLink(null);
+            navigateToInternalLink(targetSectionId, targetElementId, {
+              openInSplit: e.altKey ? 'right' : 'current',
+            });
+          }
+        }}
+        onMouseOver={(e) => {
+          const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>(
+            'a[data-internal-link="true"], a[href^="notebook://"]'
+          );
+          if (!anchor) return;
+          if (hoverHideTimerRef.current) {
+            window.clearTimeout(hoverHideTimerRef.current);
+            hoverHideTimerRef.current = null;
+          }
+          if (hoveredAnchorRef.current === anchor) return;
+          if (hoverShowTimerRef.current) window.clearTimeout(hoverShowTimerRef.current);
+          hoverShowTimerRef.current = window.setTimeout(() => {
+            const hrefRef = parseInternalLinkHref(anchor.getAttribute('href'));
+            const targetSectionId = anchor.dataset.targetSectionId || hrefRef?.sectionId;
+            if (!targetSectionId) return;
+            const targetElementId = anchor.dataset.targetElementId || hrefRef?.elementId;
+            const rect = anchor.getBoundingClientRect();
+            hoveredAnchorRef.current = anchor;
+            setHoveredLink({
+              targetSectionId,
+              targetElementId,
+              displayText: anchor.textContent ?? '',
+              rect: { left: rect.left, top: rect.top, bottom: rect.bottom },
+            });
+          }, 160);
+        }}
+        onMouseOut={(e) => {
+          const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>(
+            'a[data-internal-link="true"], a[href^="notebook://"]'
+          );
+          if (!anchor) return;
+          if (hoverShowTimerRef.current) {
+            window.clearTimeout(hoverShowTimerRef.current);
+            hoverShowTimerRef.current = null;
+          }
+          hoverHideTimerRef.current = window.setTimeout(() => {
+            setHoveredLink(null);
+            hoveredAnchorRef.current = null;
+          }, 220);
+        }}
         style={{
           fontFamily: element.fontFamily || 'Comic Sans MS, Comic Neue, cursive, sans-serif',
           fontSize: `${element.fontSize || 18}px`,
-          color: element.color || undefined,
+          color: element.color || stickyPreset?.ink || undefined,
           fontWeight: element.isBold ? 'bold' : 'normal',
+          ...stickyPaddingStyle,
         }}
       >
         <EditorContent editor={editor} />
@@ -968,6 +1287,7 @@ export const TextCard = memo(TextCardInner, (prev, next) => {
     pe.fontSize === ne.fontSize &&
     pe.color === ne.color &&
     pe.isBold === ne.isBold &&
+    pe.stickyStyle === ne.stickyStyle &&
     pe.zIndex === ne.zIndex &&
     pe.groupIds === ne.groupIds
   );

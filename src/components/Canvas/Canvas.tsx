@@ -40,7 +40,13 @@ import {
   getSelectedGroupId,
   isElementInGroup,
 } from '../../utils/canvasGrouping';
-import { resolveShapeColor, withAlpha } from '../../utils/color';
+import { resolveShapeColor } from '../../utils/color';
+import {
+  buildShapeSvgPath,
+  getShapeDashArray,
+  resolveShapeDrawBox,
+  resolveShapeFill,
+} from '../../utils/shapeGeometry';
 import { isInkTool } from '../../utils/inkGeometry';
 import { toggleDrawingTool } from '../Layout/DrawingToolbar';
 import { InkInteraction, type InkNavigation } from './InkInteraction';
@@ -192,6 +198,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     startY: number;
     currentX: number;
     currentY: number;
+    shiftKey?: boolean;
   } | null>(null);
   const rectDraftRef = useRef(rectDraft);
   rectDraftRef.current = rectDraft;
@@ -256,7 +263,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       const flip = isFlipped ? -1 : 1;
       const baseH = Math.max(28, Math.min(260, dist * 0.28));
       const { shapeDefaults } = useUiStore.getState();
-      const routing = shapeDefaults.routing ?? 'curved';
+      const routing = shapeDefaults.routing ?? 'straight';
 
       const newArrow: ArrowElement = {
         id: crypto.randomUUID(),
@@ -290,23 +297,28 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   );
 
   const commitRect = useCallback(
-    (startX: number, startY: number, endX: number, endY: number) => {
-      const x = Math.min(startX, endX);
-      const y = Math.min(startY, endY);
-      const width = Math.abs(endX - startX);
-      const height = Math.abs(endY - startY);
+    (startX: number, startY: number, endX: number, endY: number, preserveAspect = false) => {
+      const box = resolveShapeDrawBox(startX, startY, endX, endY, preserveAspect);
+      const { shapeDefaults } = useUiStore.getState();
+      const shapeKind = shapeDefaults.shapeKind ?? 'rectangle';
+      const strokeWidth = shapeDefaults.rectStrokeWidth ?? 2;
+      const radius = shapeDefaults.rectRadius ?? DEFAULT_RECT_RADIUS;
 
       const newRect: RectElement = {
         id: crypto.randomUUID(),
         type: 'rect',
-        x: Math.round(x),
-        y: Math.round(y),
-        width: Math.max(MIN_RECT_SIZE, Math.round(width)),
-        height: Math.max(MIN_RECT_SIZE, Math.round(height)),
-        radius: DEFAULT_RECT_RADIUS,
-        color: useUiStore.getState().shapeDefaults.color || '',
-        strokeWidth: 2,
-        // Annotation boxes sit above images but behind notes and arrows.
+        shapeKind,
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.max(MIN_RECT_SIZE, Math.round(box.width)),
+        height: Math.max(MIN_RECT_SIZE, Math.round(box.height)),
+        radius,
+        color: shapeDefaults.color || '',
+        ...(shapeDefaults.fillColor !== undefined ? { fillColor: shapeDefaults.fillColor } : {}),
+        ...(shapeDefaults.fillOpacity !== undefined ? { fillOpacity: shapeDefaults.fillOpacity } : {}),
+        ...(shapeDefaults.lineStyle ? { lineStyle: shapeDefaults.lineStyle } : {}),
+        strokeWidth,
+        // Annotation shapes sit above images but behind notes and arrows.
         zIndex: 150,
       };
 
@@ -967,6 +979,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           ...rectDraftRef.current,
           currentX: coords.x,
           currentY: coords.y,
+          shiftKey: e.shiftKey,
         };
         rectDraftRef.current = updatedDraft;
         setRectDraft(updatedDraft);
@@ -1190,7 +1203,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           const zoom = viewportRef.current.zoom;
           // Require a few screen pixels of movement so a plain click doesn't create a shape.
           if (width * zoom >= MIN_RECT_DRAG || height * zoom >= MIN_RECT_DRAG) {
-            commitRect(draft.startX, draft.startY, coords.x, coords.y);
+            commitRect(draft.startX, draft.startY, coords.x, coords.y, e.shiftKey);
           }
         }
         return;
@@ -1400,7 +1413,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           const dist = Math.hypot(currentX - startX, currentY - startY);
           const flip = isFlipped ? -1 : 1;
           const baseH = Math.max(28, Math.min(260, dist * 0.28));
-          const routing = shapeDefaults.routing ?? 'curved';
+          const routing = shapeDefaults.routing ?? 'straight';
           const geo = computeConnectorGeometry({
             startX,
             startY,
@@ -1464,31 +1477,51 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           );
         })()}
 
-        {/* Rectangle draft preview */}
+        {/* Shape draft preview */}
         {rectDraft && (() => {
-          const x = Math.min(rectDraft.startX, rectDraft.currentX);
-          const y = Math.min(rectDraft.startY, rectDraft.currentY);
-          const width = Math.abs(rectDraft.currentX - rectDraft.startX);
-          const height = Math.abs(rectDraft.currentY - rectDraft.startY);
-          if (width < 1 && height < 1) return null;
+          const box = resolveShapeDrawBox(
+            rectDraft.startX,
+            rectDraft.startY,
+            rectDraft.currentX,
+            rectDraft.currentY,
+            Boolean(rectDraft.shiftKey)
+          );
+          if (box.width < 1 && box.height < 1) return null;
 
           const draftColor = resolveShapeColor(shapeColorDefault, isDark);
-          const radius = Math.min(DEFAULT_RECT_RADIUS, width / 2, height / 2);
+          const strokeWidth = shapeDefaults.rectStrokeWidth ?? 2;
+          const shapeKind = shapeDefaults.shapeKind ?? 'rectangle';
+          const radius = shapeDefaults.rectRadius ?? DEFAULT_RECT_RADIUS;
+          const fill = resolveShapeFill(
+            { fillColor: shapeDefaults.fillColor, fillOpacity: shapeDefaults.fillOpacity },
+            draftColor,
+            isDark
+          );
+          const path = buildShapeSvgPath(shapeKind, 0, 0, box.width, box.height, radius);
+          const dashArray = getShapeDashArray(shapeDefaults.lineStyle, strokeWidth);
 
           return (
-            <div
-              className="pointer-events-none absolute"
+            <svg
+              className="pointer-events-none absolute overflow-visible"
               style={{
-                left: `${x}px`,
-                top: `${y}px`,
-                width: `${width}px`,
-                height: `${height}px`,
-                borderRadius: radius,
-                border: `2px solid ${draftColor}`,
-                backgroundColor: withAlpha(draftColor, isDark ? 0.14 : 0.08),
+                left: `${box.x}px`,
+                top: `${box.y}px`,
+                width: `${box.width}px`,
+                height: `${box.height}px`,
                 zIndex: 9999,
               }}
-            />
+              viewBox={`0 0 ${Math.max(1, box.width)} ${Math.max(1, box.height)}`}
+            >
+              <path
+                d={path}
+                fill={fill}
+                stroke={strokeWidth > 0 ? draftColor : 'none'}
+                strokeWidth={strokeWidth}
+                strokeDasharray={dashArray}
+                strokeLinecap={shapeDefaults.lineStyle === 'dotted' ? 'round' : 'butt'}
+                strokeLinejoin="round"
+              />
+            </svg>
           );
         })()}
 

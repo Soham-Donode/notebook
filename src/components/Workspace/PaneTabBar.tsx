@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   FileText,
   Layers,
+  Link2,
   Maximize2,
   Minimize2,
   PanelLeft,
@@ -10,6 +11,7 @@ import {
 } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
+import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
 import type { EditorLeafNode, SectionTab } from '../../types';
 import { getActiveTab } from '../../utils/editorLayout';
 import { PaneSectionActions } from './PaneSectionActions';
@@ -527,6 +529,18 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
           >
             <SplitDownIcon size={13} />
             <span>Open Below</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const t = tabMenu.tab;
+              setTabMenu(null);
+              void copyInternalLinkToClipboard(t.sectionId, undefined, undefined);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ui-ink)] hover:bg-[var(--ui-fill)] cursor-pointer"
+          >
+            <Link2 size={13} />
+            <span>Copy Link</span>
           </button>
           <div className="my-1 border-t border-[var(--ui-line)]" />
           {canCloseTab && (

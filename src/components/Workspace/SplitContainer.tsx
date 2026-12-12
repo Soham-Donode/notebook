@@ -11,6 +11,8 @@ interface SplitContainerProps {
   node: EditorNode;
   activePaneId: string | null;
   topLeftPaneId: string | null;
+  isTopEdge?: boolean;
+  isRightEdge?: boolean;
   maximizedPaneId: string | null;
   leafCount: number;
   hasMultipleNotebooksInWorkspace: boolean;
@@ -28,6 +30,8 @@ export const SplitContainer: FC<SplitContainerProps> = ({
   node,
   activePaneId,
   topLeftPaneId,
+  isTopEdge = false,
+  isRightEdge = false,
   maximizedPaneId,
   leafCount,
   hasMultipleNotebooksInWorkspace,
@@ -42,6 +46,8 @@ export const SplitContainer: FC<SplitContainerProps> = ({
         pane={node}
         isActivePane={node.id === activePaneId}
         isTopLeftPane={node.id === topLeftPaneId}
+        isTopRightEdge={isTopEdge && isRightEdge}
+        isBelowRightEdge={!isTopEdge && isRightEdge}
         leafCount={leafCount}
         isMaximized={maximizedPaneId === node.id}
         hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
@@ -58,6 +64,8 @@ export const SplitContainer: FC<SplitContainerProps> = ({
       node={node}
       activePaneId={activePaneId}
       topLeftPaneId={topLeftPaneId}
+      isTopEdge={isTopEdge}
+      isRightEdge={isRightEdge}
       maximizedPaneId={maximizedPaneId}
       leafCount={leafCount}
       hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
@@ -77,6 +85,8 @@ const SplitNodeView: FC<SplitNodeViewProps> = ({
   node,
   activePaneId,
   topLeftPaneId,
+  isTopEdge = false,
+  isRightEdge = false,
   maximizedPaneId,
   leafCount,
   hasMultipleNotebooksInWorkspace,
@@ -195,6 +205,12 @@ const SplitNodeView: FC<SplitNodeViewProps> = ({
               node={child}
               activePaneId={activePaneId}
               topLeftPaneId={topLeftPaneId}
+              isTopEdge={node.direction === 'horizontal' ? isTopEdge : isTopEdge && idx === 0}
+              isRightEdge={
+                node.direction === 'horizontal'
+                  ? isRightEdge && idx === node.children.length - 1
+                  : isRightEdge
+              }
               maximizedPaneId={maximizedPaneId}
               leafCount={leafCount}
               hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}

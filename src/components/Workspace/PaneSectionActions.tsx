@@ -3,6 +3,7 @@ import {
   Bold,
   ChevronDown,
   Download,
+  Link2,
   Moon,
   MoreHorizontal,
   Palette,
@@ -15,6 +16,7 @@ import {
 import { useNotesStore } from '../../store/useNotesStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { useUiStore } from '../../store/useUiStore';
+import { backlinkIndex } from '../../utils/backlinkIndex';
 import type { CanvasElement, Section, TextElement } from '../../types';
 
 const FONT_FAMILIES = [
@@ -69,6 +71,12 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
 
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
+  const notebooks = useNotesStore((s) => s.notebooks);
+  const isBacklinksOpen = useUiStore((s) => Boolean(s.isBacklinksPanelOpen));
+  const toggleBacklinksPanel = useUiStore((s) => s.toggleBacklinksPanel);
+
+  backlinkIndex.syncNotebooks(notebooks);
+  const incomingBacklinkCount = backlinkIndex.getIncomingCount(section.id);
 
   const updateElement = useNotesStore((s) => s.updateElement);
   const resetViewport = useNotesStore((s) => s.resetViewport);
@@ -404,9 +412,44 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
                 </div>
               )}
             </div>
+            {selectedTextElement && (
+              <button
+                type="button"
+                title="Insert internal link ([[)"
+                aria-label="Insert internal link"
+                onClick={() => {
+                  setFormatOpen(false);
+                  window.dispatchEvent(
+                    new CustomEvent('notebook-insert-link', {
+                      detail: { elementId: selectedTextElement.id, paneId },
+                    })
+                  );
+                }}
+                className="ml-1 flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--ui-ink)] hover:bg-[var(--ui-fill)] cursor-pointer"
+              >
+                <Link2 size={13} />
+                <span>Link</span>
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      <button
+        type="button"
+        className={`${buttonClassName} relative ${isBacklinksOpen ? 'bg-[var(--ui-selection)] text-[var(--ui-accent)]' : ''}`}
+        title={incomingBacklinkCount > 0 ? `Backlinks (${incomingBacklinkCount})` : 'Backlinks'}
+        aria-label="Toggle Backlinks panel"
+        aria-pressed={isBacklinksOpen}
+        onClick={toggleBacklinksPanel}
+      >
+        <Link2 size={14} />
+        {incomingBacklinkCount > 0 && (
+          <span className="ml-0.5 text-[10px] font-semibold tabular-nums">
+            {incomingBacklinkCount}
+          </span>
+        )}
+      </button>
 
       <button
         type="button"

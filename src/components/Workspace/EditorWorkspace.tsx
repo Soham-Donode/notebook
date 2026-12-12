@@ -74,14 +74,13 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
     const shell = tools?.closest<HTMLElement>('.workspace-shell');
     if (!tools || !shell) return;
 
-    // The side panels are workspace overlays. Keep their top edges below the dock.
-    const update = () => shell.style.setProperty('--workspace-dock-height', `${tools.offsetHeight}px`);
+    const update = () => shell.style.setProperty('--workspace-right-dock', `${tools.offsetWidth}px`);
     update();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
     observer?.observe(tools, { box: 'border-box' });
     return () => {
       observer?.disconnect();
-      shell.style.removeProperty('--workspace-dock-height');
+      shell.style.removeProperty('--workspace-right-dock');
     };
   }, [docked]);
 
@@ -252,10 +251,15 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
   }, [editorDrag?.pointerId]);
 
   return (
-    <div className="workspace-editor-layout" data-tools-placement={docked ? 'docked' : 'floating'}>
-      <div ref={toolsRef} className="board-controls">
-        {renderTools(docked)}
-      </div>
+    <div
+      className="workspace-editor-layout"
+      data-tools-placement={docked ? 'docked' : 'floating'}
+    >
+      {!docked && (
+        <div ref={toolsRef} className="board-controls">
+          {renderTools(false)}
+        </div>
+      )}
 
       <div id="canvas-work-area" className="workspace-editor-stage">
         {maximizedPane ? (
@@ -276,6 +280,8 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
             node={editorLayout.root}
             activePaneId={editorLayout.activePaneId}
             topLeftPaneId={topLeftPaneId}
+            isTopEdge
+            isRightEdge
             maximizedPaneId={editorLayout.maximizedPaneId}
             leafCount={leafCount}
             hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
@@ -308,6 +314,12 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
           </div>
         )}
       </div>
+
+      {docked && (
+        <aside ref={toolsRef} aria-label="Workspace tools" className="split-tools-rail no-scrollbar">
+          {renderTools(true)}
+        </aside>
+      )}
     </div>
   );
 };

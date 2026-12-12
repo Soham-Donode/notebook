@@ -25,6 +25,7 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - Drag a divider to resize adjacent panes, or double-click it to make them equal. Cancel a tab or divider drag to keep the existing layout.
 - Click or focus a pane to direct keyboard shortcuts, paste, and toolbar commands to it. Maximize, restore, cycle through, or close panes from the tab bar or action palette.
 - Each pane keeps its own tabs, pan, zoom, scroll position, and selection. Open tabs, the split layout, and view positions are restored on restart. Undo and redo are shared by views of the same section.
+- When multiple panes are visible in split view, canvas and drawing tools dock into a full-height right-edge strip matching the tab bar thickness so toolbars never overlap split pages; single-pane and maximized views keep the floating canvas and drawing toolbars.
 
 ## Infinite canvas
 
@@ -37,10 +38,12 @@ This inventory covers the features currently implemented in Notebook. See the [R
 
 ## Canvas content
 
-- **Notes.** Double-click the background or press `T`. Type `/` to insert headings, lists, checklists, quotes, tables, equations, code blocks, or dividers. Choose inline formatting in the editor and use **Format** to change the selected note’s font, size, bold style, or color.
+- **Notes.** Double-click the background or press `T`. Type `/` to insert headings, lists, checklists, quotes, tables, equations, code blocks, dividers, or internal links. Choose inline formatting in the editor and use **Format** to change the selected note’s font, size, bold style, or color.
+- **Bidirectional links & Backlinks.** Type `[[` in any note (or use `/link`, the **Aa** Format menu, or `>` Command Palette) to link to any section across notebooks or drill down to a specific text block, shape, image, or PDF page, with optional `|custom label` syntax. Hover links for a live preview popover (with **Open**, **Split**, **Edit label**, **Remove link**, and broken-link indicators), copy deep `notebook://` links from section/tab/block context menus, and open the **Backlinks** panel from the top-right navbar to browse grouped incoming references and convert unlinked mentions into links.
+- **Sticky notes.** Open **Sticky notes** in the toolbar to preview 12 stationery-inspired note styles (kraft pads, top/side spirals, lined & grid sheets, espresso dot cards, folded-corner stickies, and polaroid frames); click any preview to drop an editable sticky note onto the canvas.
 - **Markdown, math, and code.** Paste Markdown, LaTeX, or multiline code into a note or onto the canvas. The editor renders formatting, KaTeX math, and syntax highlighting locally.
-- **Connectors.** Draw curved, straight, or orthogonal arrows between points or attach them to objects. Attached ends follow their objects. Set arrowheads, line style, thickness, color, and an inline label. Copying connected items together preserves the connections within the copy.
-- **Rectangles.** Draw, resize, and style rounded rectangles for annotation.
+- **Connectors.** Draw straight (default), curved, or orthogonal arrows between points or attach them to objects. Attached ends follow their objects. Set arrowheads, line style, thickness, color, and an inline label. Copying connected items together preserves the connections within the copy.
+- **Shapes.** Draw rectangles, circles/ovals, diamonds, triangles, pills, parallelograms, hexagons, stars, and callout bubbles from the Shapes tool (`R`, hold Shift for 1:1 proportions). Customize stroke color, width (including borderless), solid/dashed/dotted line style, corner radius, auto-tinted/transparent/solid fills, and centered inline labels (double-click or use the context menu).
 - **Images.** Import an image or paste a screenshot. Move, resize, or lock it. Use the corner handles or context-menu presets to adjust rounding, and the context menu to set border width and color. Hold Shift while dragging a radius handle to snap in 4 px increments.
 - **Document pages.** Import PDF, `.docx`, or `.pptx` from **Import file**. Pages and slides become locked image-backed cards that can be unlocked for rearranging. PDF pages with an extracted text layer support selecting and copying text. Word and PowerPoint pages are rendered as images.
 - **Import limits.** Documents stay with the section where the import began. Each document is limited to **128 MiB** and **1,000 pages or slides**. Save legacy `.doc` and `.ppt` files in a current Office format or as PDF first. Rendering can vary by file, especially for some generated PowerPoint decks.

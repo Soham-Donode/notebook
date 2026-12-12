@@ -77,6 +77,27 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
         ['New section', () => window.dispatchEvent(new CustomEvent('notebook-open-new-section'))],
         ['Return to library', () => (onGoToLibrary ? onGoToLibrary() : setActiveNotebook(null))],
         ['Toggle sidebar', () => useUiStore.getState().toggleSidebar()],
+        ['Toggle Backlinks panel', () => useUiStore.getState().toggleBacklinksPanel()],
+        [
+          'Insert internal link ([[)',
+          () => {
+            const paneUi = useUiStore.getState().getPaneUi(activePaneId);
+            const targetId = paneUi.editingId || paneUi.selectedId;
+            if (targetId) {
+              window.dispatchEvent(
+                new CustomEvent('notebook-insert-link', {
+                  detail: { elementId: targetId, paneId: activePaneId ?? undefined },
+                })
+              );
+            } else {
+              window.dispatchEvent(
+                new CustomEvent('notebook-toast', {
+                  detail: 'Select or edit a note first to insert a link',
+                })
+              );
+            }
+          },
+        ],
         ['Reset canvas view', () => useNotesStore.getState().resetViewport(activeTarget)],
         [
           useSettingsStore.getState().snapToGrid ? 'Disable snap to grid' : 'Enable snap to grid',

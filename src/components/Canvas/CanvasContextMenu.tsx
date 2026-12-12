@@ -18,6 +18,7 @@ import {
   AlignStartVertical,
   AlignVerticalSpaceAround,
   ClipboardPaste,
+  Link2,
   Copy,
   CopyPlus,
   CornerUpRight,
@@ -41,7 +42,11 @@ import {
   Star,
   Pin,
 } from '../Common/Icons';
-import { CanvasElement, ConnectorLineStyle, ConnectorRouting, ImageElement } from '../../types';
+import { CanvasElement, ConnectorLineStyle, ConnectorRouting, ImageElement, RectElement } from '../../types';
+import { SHAPE_CATALOG } from '../../utils/shapeGeometry';
+import { ShapeGlyph } from '../Layout/ShapePicker';
+import { getElementLabelPreview } from '../../utils/links';
+import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import {
@@ -329,6 +334,24 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
     );
   };
 
+  const selectedShapes = selection.filter(
+    (item): item is RectElement => item.type === 'rect'
+  );
+
+  const updateSelectedShapes = (
+    updater: Partial<RectElement> | ((shape: RectElement) => Partial<RectElement>)
+  ) => {
+    if (selectedShapes.length === 0) return;
+    useNotesStore.getState().updateElementsBatch(
+      selectedShapes.map((shape) => ({
+        id: shape.id,
+        patch: typeof updater === 'function' ? updater(shape) : updater,
+      })),
+      true,
+      paneTarget
+    );
+  };
+
   const imageBorderColors: Array<{ label: string; value: string | undefined }> = [
     { label: 'Default', value: undefined },
     { label: 'Red', value: '#EF4444' },
@@ -368,6 +391,17 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           {element.type === 'text' && (
             <>
               <MenuItem icon={<Pencil size={14} />} label="Edit note" onClick={run(handleEdit)} />
+              <MenuItem
+                icon={<Link2 size={14} />}
+                label="Insert link ([[)"
+                onClick={run(() => {
+                  window.dispatchEvent(
+                    new CustomEvent('notebook-insert-link', {
+                      detail: { elementId: element.id, paneId },
+                    })
+                  );
+                })}
+              />
               <MenuItem icon={<Star size={14} />} label={element.favorite ? 'Remove favorite' : 'Add to favorites'} onClick={run(() => toggleNoteFlag('favorite'))} />
               <MenuItem icon={<Pin size={14} />} label={element.pinned ? 'Unpin note' : 'Pin note'} onClick={run(() => toggleNoteFlag('pinned'))} />
               <Separator />
@@ -578,12 +612,278 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             );
           })()}
 
+          {selectedShapes.length > 0 && (() => {
+            const firstShape = selectedShapes[0];
+            const activeKind = firstShape.shapeKind ?? 'rectangle';
+            const activeLineStyle = firstShape.lineStyle ?? 'solid';
+            const activeStrokeWidth = firstShape.strokeWidth;
+            const activeRadius = Math.round(firstShape.radius ?? 12);
+            const activeFillColor = firstShape.fillColor;
+            const activeFillOpacity = firstShape.fillOpacity ?? 0.24;
+            const showRadiusControls =
+              activeKind === 'rectangle' || activeKind === 'callout';
+
+            const strokeSwatches = [
+              { label: 'Default', value: '' },
+              { label: 'Red', value: '#EF4444' },
+              { label: 'Amber', value: '#F59E0B' },
+              { label: 'Green', value: '#16A34A' },
+              { label: 'Blue', value: '#2563EB' },
+              { label: 'Purple', value: '#7C3AED' },
+            ];
+            const fillSwatches: Array<{ label: string; value: string | undefined }> = [
+              { label: 'Auto tint', value: undefined },
+              { label: 'No fill', value: 'none' },
+              { label: 'Red', value: '#EF4444' },
+              { label: 'Amber', value: '#F59E0B' },
+              { label: 'Green', value: '#16A34A' },
+              { label: 'Blue', value: '#2563EB' },
+              { label: 'Purple', value: '#7C3AED' },
+            ];
+
+            return (
+              <>
+                {selectedShapes.length === 1 && (
+                  <MenuItem
+                    icon={<Type size={14} />}
+                    label={firstShape.label ? 'Edit label' : 'Add label'}
+                    onClick={run(() => {
+                      useUiStore.getState().setSelectedId(firstShape.id, paneId);
+                      window.dispatchEvent(
+                        new CustomEvent('notebook-edit-shape-label', {
+                          detail: { id: firstShape.id, paneId },
+                        })
+                      );
+                    })}
+                  />
+                )}
+                <div className="px-2.5 py-1.5" onClick={(e) => e.stopPropagation()}>
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                    Shape
+                  </div>
+                  <div className="grid grid-cols-5 gap-1 mb-2.5">
+                    {SHAPE_CATALOG.map(({ kind, label }) => {
+                      const isActive = activeKind === kind;
+                      return (
+                        <button
+                          key={kind}
+                          type="button"
+                          title={label}
+                          aria-label={label}
+                          onClick={() => {
+                            useUiStore.getState().setShapeDefaults({ shapeKind: kind });
+                            updateSelectedShapes({ shapeKind: kind });
+                          }}
+                          className={`h-7 rounded-md flex items-center justify-center transition cursor-pointer ${
+                            isActive
+                              ? 'bg-black/[0.08] dark:bg-white/[0.12] text-[var(--ui-accent)]'
+                              : 'text-gray-600 dark:text-gray-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          <ShapeGlyph kind={kind} size={15} />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                      Stroke
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {(['solid', 'dashed', 'dotted'] as ConnectorLineStyle[]).map((style) => (
+                        <button
+                          key={style}
+                          type="button"
+                          onClick={() => {
+                            useUiStore.getState().setShapeDefaults({ lineStyle: style });
+                            updateSelectedShapes({ lineStyle: style });
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium capitalize transition cursor-pointer ${
+                            activeLineStyle === style
+                              ? 'bg-black/[0.08] dark:bg-white/[0.12] text-gray-900 dark:text-white'
+                              : 'text-neutral-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          {style === 'dashed' ? 'Dash' : style === 'dotted' ? 'Dot' : 'Solid'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-1 mb-2">
+                    {[0, 1.5, 2, 4, 6].map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => {
+                          useUiStore.getState().setShapeDefaults({ rectStrokeWidth: w });
+                          updateSelectedShapes({ strokeWidth: w });
+                        }}
+                        className={`py-1 rounded text-[10.5px] font-medium transition cursor-pointer ${
+                          activeStrokeWidth === w
+                            ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                            : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                        }`}
+                      >
+                        {w === 0 ? 'None' : `${w}px`}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 mb-2.5">
+                    {strokeSwatches.map((swatch) => {
+                      const isActive = (firstShape.color || '') === swatch.value;
+                      return (
+                        <button
+                          key={swatch.label}
+                          type="button"
+                          title={swatch.label}
+                          onClick={() => {
+                            useUiStore.getState().setShapeDefaults({ color: swatch.value });
+                            updateSelectedShapes({ color: swatch.value });
+                          }}
+                          className={`w-5 h-5 rounded-full border transition-transform hover:scale-110 cursor-pointer ${
+                            swatch.value === ''
+                              ? 'bg-neutral-900 dark:bg-neutral-100 border-black/20 dark:border-white/25'
+                              : 'border-black/15 dark:border-white/20'
+                          } ${isActive ? 'ring-2 ring-[var(--ui-accent)] ring-offset-1 dark:ring-offset-neutral-900' : ''}`}
+                          style={swatch.value ? { backgroundColor: swatch.value } : undefined}
+                        />
+                      );
+                    })}
+                    <label
+                      title="Custom stroke color"
+                      className="relative w-5 h-5 rounded-full border border-black/15 dark:border-white/25 overflow-hidden cursor-pointer shrink-0"
+                      style={{
+                        background:
+                          'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ef4444)',
+                      }}
+                    >
+                      <input
+                        type="color"
+                        value={firstShape.color || '#2563EB'}
+                        onChange={(e) => {
+                          const c = e.target.value;
+                          useUiStore.getState().setShapeDefaults({ color: c });
+                          updateSelectedShapes({ color: c });
+                        }}
+                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                      />
+                    </label>
+                  </div>
+
+                  {showRadiusControls && (
+                    <>
+                      <div className="mb-1 flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                          Corner radius
+                        </span>
+                        <span className="text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                          {activeRadius}px
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 mb-2.5">
+                        {[0, 8, 16, 28].map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => {
+                              useUiStore.getState().setShapeDefaults({ rectRadius: r });
+                              updateSelectedShapes({ radius: r });
+                            }}
+                            className={`py-1 rounded text-[11px] font-medium transition cursor-pointer ${
+                              activeRadius === r
+                                ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                                : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                            }`}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                      Fill
+                    </span>
+                    {activeFillColor && activeFillColor !== 'none' && (
+                      <div className="flex items-center gap-1">
+                        {[
+                          { label: 'Tint', value: 0.24 },
+                          { label: 'Solid', value: 0.88 },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => {
+                              useUiStore.getState().setShapeDefaults({ fillOpacity: opt.value });
+                              updateSelectedShapes({ fillOpacity: opt.value });
+                            }}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition cursor-pointer ${
+                              Math.abs(activeFillOpacity - opt.value) < 0.15
+                                ? 'bg-black/[0.08] dark:bg-white/[0.12] text-gray-900 dark:text-white'
+                                : 'text-neutral-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    {fillSwatches.map((swatch) => {
+                      const isActive = activeFillColor === swatch.value;
+                      return (
+                        <button
+                          key={swatch.label}
+                          type="button"
+                          title={swatch.label}
+                          onClick={() => {
+                            useUiStore.getState().setShapeDefaults({ fillColor: swatch.value });
+                            updateSelectedShapes({ fillColor: swatch.value });
+                          }}
+                          className={`w-5 h-5 rounded-full border transition-transform hover:scale-110 cursor-pointer flex items-center justify-center text-[9px] font-bold ${
+                            swatch.value === undefined
+                              ? 'bg-[var(--ui-selection)] text-[var(--ui-muted)] border-black/15 dark:border-white/25'
+                              : swatch.value === 'none'
+                              ? 'bg-transparent text-[var(--ui-muted)] border-black/20 dark:border-white/25'
+                              : 'border-black/15 dark:border-white/20'
+                          } ${isActive ? 'ring-2 ring-[var(--ui-accent)] ring-offset-1 dark:ring-offset-neutral-900' : ''}`}
+                          style={
+                            swatch.value && swatch.value !== 'none'
+                              ? { backgroundColor: swatch.value }
+                              : undefined
+                          }
+                        >
+                          {swatch.value === undefined ? 'A' : swatch.value === 'none' ? '∅' : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <Separator />
+              </>
+            );
+          })()}
+
           <MenuItem icon={<Scissors size={14} />} label="Cut" shortcut="⌘X" onClick={run(handleCut)} />
           <MenuItem
             icon={<Copy size={14} />}
             label="Copy"
             shortcut="⌘C"
             onClick={run(() => copyElements(selection))}
+          />
+          <MenuItem
+            icon={<Link2 size={14} />}
+            label="Copy link"
+            onClick={run(() => {
+              if (!sectionId) return;
+              void copyInternalLinkToClipboard(sectionId, element.id, getElementLabelPreview(element));
+            })}
           />
           <MenuItem
             icon={<ClipboardPaste size={14} />}

@@ -241,28 +241,148 @@ function drawVectorRect(
   GStateCtor: new (opts: { opacity: number }) => unknown
 ) {
   const strokeCss = resolveShapeColor(el.color, pageIsDark);
-  const rgb = parseColorRgb(strokeCss, { r: 17, g: 24, b: 39 });
+  const strokeRgb = parseColorRgb(strokeCss, { r: 17, g: 24, b: 39 });
+  const hasExplicitFill = el.fillColor !== undefined;
+  const isNoFill = el.fillColor === 'none';
+  const fillCss = hasExplicitFill && !isNoFill ? resolveShapeColor(el.fillColor, pageIsDark) : strokeCss;
+  const fillRgb = parseColorRgb(fillCss, strokeRgb);
+  const fillAlpha = isNoFill
+    ? 0
+    : hasExplicitFill
+    ? Math.max(0, Math.min(1, el.fillOpacity ?? 0.24))
+    : pageIsDark
+    ? 0.14
+    : 0.08;
+
   const xMm = (el.x - rect.x) * MM_PER_PX;
   const yMm = (el.y - rect.y) * MM_PER_PX;
   const wMm = Math.max(0.5, el.width * MM_PER_PX);
   const hMm = Math.max(0.5, el.height * MM_PER_PX);
+  const kind = el.shapeKind ?? 'rectangle';
   const rMm = Math.max(
     0,
-    Math.min(el.radius, el.width / 2, el.height / 2) * MM_PER_PX
+    Math.min(kind === 'pill' ? Math.min(el.width, el.height) / 2 : el.radius, el.width / 2, el.height / 2) *
+      MM_PER_PX
   );
 
-  doc.saveGraphicsState();
-  try {
-    doc.setGState(new GStateCtor({ opacity: pageIsDark ? 0.14 : 0.08 }) as never);
-    doc.setFillColor(rgb.r, rgb.g, rgb.b);
-    doc.roundedRect(xMm, yMm, wMm, hMm, rMm, rMm, 'F');
-  } finally {
-    doc.restoreGraphicsState();
+  const getPolyPoints = (): Array<[number, number]> | null => {
+    const cx = xMm + wMm / 2;
+    const cy = yMm + hMm / 2;
+    if (kind === 'diamond') {
+      return [[cx, yMm], [xMm + wMm, cy], [cx, yMm + hMm], [xMm, cy]];
+    }
+    if (kind === 'triangle') {
+      return [[cx, yMm], [xMm + wMm, yMm + hMm], [xMm, yMm + hMm]];
+    }
+    if (kind === 'parallelogram') {
+      const skew = Math.min(wMm * 0.22, hMm * 0.45);
+      return [[xMm + skew, yMm], [xMm + wMm, yMm], [xMm + wMm - skew, yMm + hMm], [xMm, yMm + hMm]];
+    }
+    if (kind === 'hexagon') {
+      const dx = Math.min(wMm * 0.22, hMm * 0.45);
+      return [
+        [xMm + dx, yMm],
+        [xMm + wMm - dx, yMm],
+        [xMm + wMm, cy],
+        [xMm + wMm - dx, yMm + hMm],
+        [xMm + dx, yMm + hMm],
+        [xMm, cy],
+      ];
+    }
+    if (kind === 'star') {
+      const rx = wMm / 2;
+      const ry = hMm / 2;
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i < 10; i++) {
+        const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+        const factor = i % 2 === 0 ? 1 : 0.42;
+        pts.push([cx + Math.cos(angle) * rx * factor, cy + Math.sin(angle) * ry * factor]);
+      }
+      return pts;
+    }
+    if (kind === 'callout') {
+      const tailH = Math.min(Math.max(2, hMm * 0.18), hMm * 0.34);
+      const bodyH = Math.max(2, hMm - tailH);
+      const tailLeft = xMm + wMm * 0.24;
+      const tailTipX = xMm + wMm * 0.18;
+      const tailRight = tailLeft + Math.max(3, tailH * 1.1);
+      const bottom = yMm + bodyH;
+      return [
+        [xMm, yMm],
+        [xMm + wMm, yMm],
+        [xMm + wMm, bottom],
+        [tailRight, bottom],
+        [tailTipX, yMm + hMm],
+        [tailLeft, bottom],
+        [xMm, bottom],
+      ];
+    }
+    return null;
+  };
+
+  const poly = getPolyPoints();
+
+  const drawPolygon = (style: 'F' | 'S') => {
+    if (!poly || poly.length < 3) return;
+    const vectors: Array<[number, number]> = [];
+    for (let i = 1; i < poly.length; i++) {
+      vectors.push([poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]]);
+    }
+    doc.lines(vectors, poly[0][0], poly[0][1], [1, 1], style, true);
+  };
+
+  const drawShape = (style: 'F' | 'S') => {
+    if (kind === 'ellipse') {
+      doc.ellipse(xMm + wMm / 2, yMm + hMm / 2, wMm / 2, hMm / 2, style);
+    } else if (poly) {
+      drawPolygon(style);
+    } else {
+      doc.roundedRect(xMm, yMm, wMm, hMm, rMm, rMm, style);
+    }
+  };
+
+  if (fillAlpha > 0) {
+    doc.saveGraphicsState();
+    try {
+      doc.setGState(new GStateCtor({ opacity: fillAlpha }) as never);
+      doc.setFillColor(fillRgb.r, fillRgb.g, fillRgb.b);
+      drawShape('F');
+    } finally {
+      doc.restoreGraphicsState();
+    }
   }
 
-  doc.setDrawColor(rgb.r, rgb.g, rgb.b);
-  doc.setLineWidth(Math.max(0.2, el.strokeWidth * MM_PER_PX));
-  doc.roundedRect(xMm, yMm, wMm, hMm, rMm, rMm, 'S');
+  if (el.strokeWidth > 0) {
+    doc.saveGraphicsState();
+    try {
+      doc.setDrawColor(strokeRgb.r, strokeRgb.g, strokeRgb.b);
+      doc.setLineWidth(Math.max(0.2, el.strokeWidth * MM_PER_PX));
+      if (el.lineStyle === 'dashed') {
+        const dash = Math.max(0.6, el.strokeWidth * 3.5 * MM_PER_PX);
+        const gap = Math.max(0.5, el.strokeWidth * 2.5 * MM_PER_PX);
+        doc.setLineDashPattern([dash, gap], 0);
+      } else if (el.lineStyle === 'dotted') {
+        const dot = Math.max(0.15, 0.4 * MM_PER_PX);
+        const gap = Math.max(0.5, el.strokeWidth * 2.3 * MM_PER_PX);
+        doc.setLineDashPattern([dot, gap], 0);
+      }
+      drawShape('S');
+    } finally {
+      doc.setLineDashPattern([], 0);
+      doc.restoreGraphicsState();
+    }
+  }
+
+  if (el.label) {
+    const textRgb = pageIsDark ? { r: 241, g: 245, b: 249 } : { r: 17, g: 24, b: 39 };
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13 * PT_PER_PX);
+    doc.setTextColor(textRgb.r, textRgb.g, textRgb.b);
+    const maxTextW = Math.max(6, wMm - 6);
+    const lines = doc.splitTextToSize(el.label, maxTextW) as string[];
+    const centerY = kind === 'callout' ? yMm + (hMm * 0.82) / 2 : yMm + hMm / 2;
+    doc.text(lines, xMm + wMm / 2, centerY, { align: 'center', baseline: 'middle' });
+  }
 }
 
 function drawVectorArrow(

@@ -22,6 +22,7 @@ import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/
 import { insertElementsAt, isCopiedPlainText, pasteElementsCentered } from './utils/elementActions';
 import { ImageElement, PdfPageTextLayer, TextElement } from './types';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
+import { BacklinksPanel } from './components/Backlinks/BacklinksPanel';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
 import { ResourceSidebar } from './components/ResourceSidebar/ResourceSidebar';
 import { useAiStore } from './store/aiStore';
@@ -948,11 +949,35 @@ export default function App() {
                         }
                       >
                         <FloatingToolbar
+                          docked={docked}
                           onNewNote={() => {
                             const activeCtx = getActivePaneTarget();
                             if (!activeCtx) return;
                             const { x, y } = getCanvasCenter(activeCtx.viewport, activeCtx.paneId);
                             handleDoubleClickCanvas(x - 160, y - 24, activeCtx.target);
+                          }}
+                          onInsertStickyNote={(preset) => {
+                            const activeCtx = getActivePaneTarget();
+                            if (!activeCtx) return;
+                            const { x, y } = getCanvasCenter(activeCtx.viewport, activeCtx.paneId);
+                            const { textDefaults } = useUiStore.getState();
+                            const stickyEl: TextElement = {
+                              id: crypto.randomUUID(),
+                              type: 'text',
+                              x: Math.round(x - preset.defaultWidth / 2),
+                              y: Math.round(y - preset.minHeight / 2),
+                              width: preset.defaultWidth,
+                              height: null,
+                              content: '<p></p>',
+                              fontFamily: textDefaults.fontFamily,
+                              fontSize: textDefaults.fontSize,
+                              isBold: textDefaults.isBold,
+                              stickyStyle: preset.id,
+                              zIndex: 1000,
+                            };
+                            addElement(stickyEl, activeCtx.target);
+                            setSelectedId(stickyEl.id, activeCtx.paneId);
+                            setEditingId(stickyEl.id, activeCtx.paneId);
                           }}
                           onAddDocumentClick={handleImportClick}
                         />
@@ -966,6 +991,8 @@ export default function App() {
                     onExportPdfClick={handleExportPdfClick}
                     onGoToLibrary={handleGoToLibrary}
                   />
+
+                  <BacklinksPanel />
 
                   {isImporting && importProgress && (
                     <div className="board-import-progress">

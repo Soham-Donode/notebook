@@ -1,10 +1,15 @@
-import { type FC, memo, useCallback, useRef } from 'react';
+import { type FC, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { type CanvasElement, type RectElement } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { useThemeStore } from '../../store/useThemeStore';
-import { resolveShapeColor, withAlpha } from '../../utils/color';
+import { resolveShapeColor } from '../../utils/color';
+import {
+  buildShapeSvgPath,
+  getShapeDashArray,
+  resolveShapeFill,
+} from '../../utils/shapeGeometry';
 import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
 import { type CanvasBox, getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
@@ -74,6 +79,12 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const moveElements = useNotesStore((state) => state.moveElements);
 
   const cardRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const pathRef = useRef<SVGPathElement>(null);
+  const labelInputRef = useRef<HTMLTextAreaElement>(null);
+
+  const [isEditingLabel, setIsEditingLabel] = useState(false);
+  const [labelDraft, setLabelDraft] = useState(element.label ?? '');
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
   const isMultiSelected = selectedIds.length > 1;
@@ -98,17 +109,73 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
   const liveGeometryRef = useRef<RectGeometry | null>(null);
 
   const color = resolveShapeColor(element.color, isDark);
+  const shapeKind = element.shapeKind ?? 'rectangle';
   const radius = Math.max(0, Math.min(element.radius, element.width / 2, element.height / 2));
+  const fill = resolveShapeFill(element, color, isDark);
+  const dashArray = getShapeDashArray(element.lineStyle, element.strokeWidth);
+  const svgPath = buildShapeSvgPath(shapeKind, 0, 0, element.width, element.height, radius);
+
+  useEffect(() => {
+    const onEditLabel = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; paneId?: string }>).detail;
+      if (detail?.id === element.id && (!detail.paneId || detail.paneId === paneId)) {
+        setLabelDraft(element.label ?? '');
+        setIsEditingLabel(true);
+      }
+    };
+    window.addEventListener('notebook-edit-shape-label', onEditLabel);
+    return () => window.removeEventListener('notebook-edit-shape-label', onEditLabel);
+  }, [element.id, element.label, paneId]);
+
+  useEffect(() => {
+    if (isEditingLabel) {
+      const input = labelInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+  }, [isEditingLabel]);
+
+  const commitLabel = useCallback(() => {
+    setIsEditingLabel(false);
+    const trimmed = labelDraft.trim();
+    if (trimmed !== (element.label ?? '')) {
+      updateElement(element.id, { label: trimmed || undefined }, true, paneTarget);
+    }
+  }, [labelDraft, element.id, element.label, updateElement, paneTarget]);
 
   /** Applies geometry straight to the DOM so dragging stays at frame rate. */
-  const applyLiveGeometry = useCallback((geometry: RectGeometry) => {
-    const node = cardRef.current;
-    if (!node) return;
-    node.style.transform = `translate(${geometry.x}px, ${geometry.y}px)`;
-    node.style.width = `${geometry.width}px`;
-    node.style.height = `${geometry.height}px`;
-    liveGeometryRef.current = geometry;
-  }, []);
+  const applyLiveGeometry = useCallback(
+    (geometry: RectGeometry) => {
+      const node = cardRef.current;
+      if (!node) return;
+      node.style.transform = `translate(${geometry.x}px, ${geometry.y}px)`;
+      node.style.width = `${geometry.width}px`;
+      node.style.height = `${geometry.height}px`;
+      if (svgRef.current) {
+        svgRef.current.setAttribute(
+          'viewBox',
+          `0 0 ${Math.max(1, geometry.width)} ${Math.max(1, geometry.height)}`
+        );
+      }
+      if (pathRef.current) {
+        pathRef.current.setAttribute(
+          'd',
+          buildShapeSvgPath(
+            shapeKind,
+            0,
+            0,
+            geometry.width,
+            geometry.height,
+            element.radius
+          )
+        );
+      }
+      liveGeometryRef.current = geometry;
+    },
+    [shapeKind, element.radius]
+  );
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (activeTool !== 'select') return;
@@ -352,24 +419,78 @@ const RectCardInner: FC<RectCardProps> = ({ element }) => {
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onDoubleClick={(e) => {
-        if (activeTool !== 'select' || !isGroupedAtScope) return;
+        if (activeTool !== 'select') return;
         e.stopPropagation();
-        enterGroupFromElement(element, paneTarget);
+        if (isGroupedAtScope) {
+          enterGroupFromElement(element, paneTarget);
+          return;
+        }
+        setLabelDraft(element.label ?? '');
+        setIsEditingLabel(true);
       }}
       className={`group absolute top-0 left-0 select-none ${
-        isSelected ? 'ring-1 ring-[var(--ui-accent)]' : 'hover:ring-1 hover:ring-gray-400/40'
+        isSelected ? 'ring-1 ring-[var(--ui-accent)]/65 rounded-[4px]' : 'hover:ring-1 hover:ring-gray-400/35 hover:rounded-[4px]'
       }`}
       style={{
         transform: `translate(${element.x}px, ${element.y}px)`,
         width: element.width,
         height: element.height,
-        borderRadius: radius,
-        border: `${element.strokeWidth}px solid ${color}`,
-        backgroundColor: withAlpha(color, isDark ? 0.14 : 0.08),
         zIndex: element.zIndex,
         cursor: activeTool === 'select' ? 'move' : 'crosshair',
       }}
     >
+      <svg
+        ref={svgRef}
+        className="pointer-events-none block h-full w-full overflow-visible"
+        viewBox={`0 0 ${Math.max(1, element.width)} ${Math.max(1, element.height)}`}
+      >
+        <path
+          ref={pathRef}
+          d={svgPath}
+          fill={fill}
+          stroke={element.strokeWidth > 0 ? color : 'none'}
+          strokeWidth={element.strokeWidth}
+          strokeDasharray={dashArray}
+          strokeLinecap={element.lineStyle === 'dotted' ? 'round' : 'butt'}
+          strokeLinejoin="round"
+        />
+      </svg>
+
+      {/* Centered shape label */}
+      {(isEditingLabel || element.label) && (
+        <div
+          className={`pointer-events-none absolute inset-0 flex items-center justify-center px-3 text-center ${
+            shapeKind === 'callout' ? 'pb-[18%]' : ''
+          }`}
+        >
+          {isEditingLabel ? (
+            <textarea
+              ref={labelInputRef}
+              value={labelDraft}
+              onChange={(e) => setLabelDraft(e.target.value)}
+              onPointerDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  commitLabel();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setIsEditingLabel(false);
+                }
+              }}
+              onBlur={commitLabel}
+              rows={2}
+              placeholder="Label…"
+              className="pointer-events-auto w-full max-h-full resize-none rounded bg-white/85 dark:bg-neutral-900/85 px-1.5 py-0.5 text-center text-[13px] font-medium leading-snug text-neutral-900 dark:text-neutral-100 outline-none ring-1 ring-[var(--ui-accent)]"
+            />
+          ) : (
+            <span className="max-w-full whitespace-pre-wrap break-words text-[13px] font-medium leading-snug text-neutral-900 dark:text-neutral-100">
+              {element.label}
+            </span>
+          )}
+        </div>
+      )}
       {/* Resize handles — corners and edges, all live-scaling */}
       {isSelected && !isMultiSelected && (
         <>
@@ -402,9 +523,14 @@ export const RectCard = memo(RectCardInner, (prev, next) => {
     pe.y === ne.y &&
     pe.width === ne.width &&
     pe.height === ne.height &&
+    pe.shapeKind === ne.shapeKind &&
     pe.radius === ne.radius &&
     pe.color === ne.color &&
+    pe.fillColor === ne.fillColor &&
+    pe.fillOpacity === ne.fillOpacity &&
+    pe.lineStyle === ne.lineStyle &&
     pe.strokeWidth === ne.strokeWidth &&
+    pe.label === ne.label &&
     pe.zIndex === ne.zIndex &&
     pe.groupIds === ne.groupIds
   );

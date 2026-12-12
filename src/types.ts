@@ -130,6 +130,20 @@ export interface BaseElement {
   groupIds?: string[];
 }
 
+export type StickyNotePresetId =
+  | 'kraft-pad'
+  | 'spiral-top'
+  | 'spiral-side'
+  | 'terracotta-ruled'
+  | 'kraft-ruled'
+  | 'grid-sheet'
+  | 'blush-grid'
+  | 'espresso-dots'
+  | 'folded-corner'
+  | 'polaroid-frame'
+  | 'terracotta-stack'
+  | 'rounded-kraft';
+
 export interface TextElement extends BaseElement {
   type: 'text';
   width: number;
@@ -142,6 +156,7 @@ export interface TextElement extends BaseElement {
   favorite?: boolean;
   pinned?: boolean;
   tags?: string[];
+  stickyStyle?: StickyNotePresetId;
 }
 
 export interface PdfTextSpan {
@@ -215,13 +230,29 @@ export interface ArrowElement extends BaseElement {
   arrowHeadPosition?: ArrowHeadPosition;
 }
 
+export type ShapeKind =
+  | 'rectangle'
+  | 'ellipse'
+  | 'diamond'
+  | 'triangle'
+  | 'pill'
+  | 'parallelogram'
+  | 'hexagon'
+  | 'star'
+  | 'callout';
+
 export interface RectElement extends BaseElement {
   type: 'rect';
+  shapeKind?: ShapeKind;   // defaults to 'rectangle' when omitted
   width: number;
   height: number;
   radius: number;          // corner radius in canvas units (rounded by default)
   color?: string;          // stroke colour; empty = theme default
+  fillColor?: string;      // 'none' = transparent, undefined = auto-tinted, hex = custom fill
+  fillOpacity?: number;    // 0..1 when fillColor is set
+  lineStyle?: ConnectorLineStyle;
   strokeWidth: number;
+  label?: string;
 }
 
 export type InkBrush = 'pen' | 'fountain' | 'ballpoint' | 'pencil' | 'highlighter';
@@ -270,6 +301,11 @@ export interface TextDefaults {
 /** Last-used shape styling, applied to newly drawn arrows and rectangles. */
 export interface ShapeDefaults {
   color: string;
+  shapeKind?: ShapeKind;
+  fillColor?: string;
+  fillOpacity?: number;
+  rectStrokeWidth?: number;
+  rectRadius?: number;
   routing?: ConnectorRouting;
   lineStyle?: ConnectorLineStyle;
   strokeWidth?: number;
@@ -353,6 +389,7 @@ export interface UiState {
   isSidebarOpen: boolean;
   isAiSidebarOpen: boolean;
   isResourceSidebarOpen: boolean;
+  isBacklinksPanelOpen?: boolean;
   isImporting: boolean;
   importProgress: { done: number; total: number } | null;
   activeTool: ToolMode;

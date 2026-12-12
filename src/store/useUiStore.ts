@@ -86,6 +86,8 @@ interface UiStore extends UiState {
   toggleAiSidebar: () => void;
   setResourceSidebarOpen: (isOpen: boolean) => void;
   toggleResourceSidebar: () => void;
+  setBacklinksPanelOpen: (isOpen: boolean) => void;
+  toggleBacklinksPanel: () => void;
   setIsImporting: (isImporting: boolean) => void;
   setImportProgress: (progress: { done: number; total: number } | null) => void;
   setActiveTool: (tool: ToolMode) => void;
@@ -131,7 +133,12 @@ const DEFAULT_TEXT_DEFAULTS: TextDefaults = {
 
 const DEFAULT_SHAPE_DEFAULTS: ShapeDefaults = {
   color: '',
-  routing: 'curved',
+  shapeKind: 'rectangle',
+  fillColor: undefined,
+  fillOpacity: undefined,
+  rectStrokeWidth: 2,
+  rectRadius: 12,
+  routing: 'straight',
   lineStyle: 'solid',
   strokeWidth: 1.8,
   arrowHeadPosition: 'end',
@@ -170,6 +177,7 @@ const initialState: UiState = {
   isSidebarOpen: true,
   isAiSidebarOpen: false,
   isResourceSidebarOpen: false,
+  isBacklinksPanelOpen: false,
   isImporting: false,
   importProgress: null,
   activeTool: 'select',
@@ -369,6 +377,21 @@ export const useUiStore = create<UiStore>((set, get) => ({
       return {
         isResourceSidebarOpen: next,
         isAiSidebarOpen: next ? false : state.isAiSidebarOpen,
+      };
+    }),
+  setBacklinksPanelOpen: (isOpen) =>
+    set((state) => ({
+      isBacklinksPanelOpen: isOpen,
+      isAiSidebarOpen: isOpen ? false : state.isAiSidebarOpen,
+      isResourceSidebarOpen: isOpen ? false : state.isResourceSidebarOpen,
+    })),
+  toggleBacklinksPanel: () =>
+    set((state) => {
+      const next = !state.isBacklinksPanelOpen;
+      return {
+        isBacklinksPanelOpen: next,
+        isAiSidebarOpen: next ? false : state.isAiSidebarOpen,
+        isResourceSidebarOpen: next ? false : state.isResourceSidebarOpen,
       };
     }),
   setIsImporting: (isImporting) => set({ isImporting }),

@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { InkBrush, InkTool, ToolMode } from '../../types';
 import { useInkStore } from '../../store/useInkStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -58,11 +58,24 @@ const otherTools: Array<{ tool: InkTool; label: string }> = [
   { tool: 'ink-lasso', label: 'Ink lasso' },
 ];
 
-export function DrawingToolbar() {
+export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
   const activeTool = useUiStore((state) => state.activeTool);
   const settings = useInkStore();
   const hasSelection = useUiStore((state) => Boolean(state.selectedId || state.selectedIds.length));
   const [optionsOpen, setOptionsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setOptionsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [optionsOpen]);
   const { brush, styles, presets } = settings;
   const style = styles[brush];
   const preview = useMemo(() => {
@@ -80,7 +93,167 @@ export function DrawingToolbar() {
     chooseTool('ink');
   }
 
-  if (!isInkTool(activeTool)) return null;
+  if (!docked && !isInkTool(activeTool)) return null;
+
+  const optionsPopover = optionsOpen && (
+    <div
+      className={`ink-options app-material ${docked ? 'ink-options-docked' : ''}`}
+      aria-label="Brush settings"
+    >
+      <div className="ink-options-preview" aria-label={`${BRUSH_NAMES[brush]} preview`}>
+        <svg viewBox="0 0 180 40" aria-hidden="true">
+          <path d={preview} fill={style.color === 'auto' ? 'var(--ui-ink)' : inkColor(style.color, false)} opacity={style.opacity} />
+        </svg>
+      </div>
+      <label className="ink-option-row">
+        {erasing ? 'Eraser size' : 'Thickness'}
+        <input type="range" min={erasing ? 4 : 0.5} max={erasing ? 80 : 64} step={0.5}
+          value={erasing ? settings.eraserSize : style.thickness}
+          onChange={(event) => erasing ? settings.setEraserSize(+event.target.value) : settings.setStyle({ thickness: +event.target.value })} />
+        <output>{erasing ? settings.eraserSize : style.thickness} px</output>
+      </label>
+      <label className="ink-option-row">
+        Opacity
+        <input type="range" min={5} max={brush === 'highlighter' ? 60 : 100} step={1}
+          value={Math.round(style.opacity * 100)}
+          onChange={(event) => settings.setStyle({ opacity: +event.target.value / 100 })} />
+        <output>{Math.round(style.opacity * 100)}%</output>
+      </label>
+      <div className="ink-option-row">
+        <span>Color</span>
+        <div role="group" aria-label="Ink colors" className="ink-options-colors">
+          {colors.map(([name, value]) => (
+            <button key={value} className="ink-swatch" title={name} aria-label={name}
+              style={{ '--ink-color': value === 'auto' ? 'var(--ui-ink)' : value } as CSSProperties}
+              aria-pressed={style.color === value} onClick={() => settings.setStyle({ color: value })} />
+          ))}
+          <input type="color" aria-label="Custom ink color" value={inkColor(style.color, false)}
+            onChange={(event) => settings.setStyle({ color: event.target.value })} />
+        </div>
+      </div>
+      <label className="ink-option-row">
+        Recognize shapes
+        <input type="checkbox" checked={settings.recognizeShapes} onChange={(event) => settings.setRecognizeShapes(event.target.checked)} />
+      </label>
+      <label className="ink-option-row" title="With a detected pen, fingers navigate the canvas">
+        Draw with touch
+        <input type="checkbox" checked={settings.fingerDrawing} onChange={(event) => settings.setFingerDrawing(event.target.checked)} />
+      </label>
+      <div className="ink-preset-heading">
+        <strong>Presets</strong>
+        <button className={toolButton} title="Save brush preset" aria-label="Save brush preset" disabled={presets.length >= 12}
+          onClick={settings.savePreset}><Plus size={16} /></button>
+      </div>
+      {presets.length > 0 && <ul className="ink-presets">
+        {presets.map((preset) => (
+          <li key={preset.id}>
+            <button className="ink-preset" onClick={() => { settings.applyPreset(preset); chooseTool('ink'); }}>
+              <span className="ink-preset-dot" style={{ backgroundColor: preset.color === 'auto' ? 'var(--ui-ink)' : preset.color }} />
+              {BRUSH_NAMES[preset.brush]} · {preset.thickness} px
+            </button>
+            <button className={toolButton} aria-label={`Remove ${BRUSH_NAMES[preset.brush]} preset`} onClick={() => settings.removePreset(preset.id)}>
+              <Trash2 size={14} />
+            </button>
+          </li>
+        ))}
+      </ul>}
+    </div>
+  );
+
+  if (docked) {
+    const dockedBtn =
+      'app-control split-tool-button flex size-[30px] shrink-0 items-center justify-center rounded-lg transition-colors';
+    return (
+      <div
+        className="flex flex-col items-center gap-0.5"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && optionsOpen) {
+            event.stopPropagation();
+            setOptionsOpen(false);
+          }
+        }}
+      >
+        <span className="my-1.5 h-px w-5 shrink-0 bg-[var(--ui-line)]" aria-hidden="true" />
+        {(Object.keys(BRUSH_NAMES) as InkBrush[]).map((item) => (
+          <button
+            key={item}
+            type="button"
+            className={dockedBtn}
+            title={BRUSH_NAMES[item]}
+            aria-label={BRUSH_NAMES[item]}
+            aria-pressed={activeTool === 'ink' && brush === item}
+            onClick={() => selectBrush(item)}
+          >
+            <InkIcon tool={item} size={16} />
+          </button>
+        ))}
+        {otherTools.map(({ tool, label }) => (
+          <button
+            key={tool}
+            type="button"
+            className={dockedBtn}
+            title={label}
+            aria-label={label}
+            aria-pressed={activeTool === tool}
+            onClick={() => chooseTool(tool)}
+          >
+            <InkIcon tool={tool} size={16} />
+          </button>
+        ))}
+        {activeTool === 'ink-lasso' && hasSelection && (
+          <>
+            <button
+              type="button"
+              className={dockedBtn}
+              title="Duplicate selected ink"
+              aria-label="Duplicate selected ink"
+              onClick={() => duplicateElements(getSelectedElements().filter((item) => item.type === 'ink'))}
+            >
+              <CopyPlus size={15} />
+            </button>
+            <button
+              type="button"
+              className={dockedBtn}
+              title="Delete selected ink"
+              aria-label="Delete selected ink"
+              onClick={() => removeElements(getSelectedElements().filter((item) => item.type === 'ink'))}
+            >
+              <Trash2 size={15} />
+            </button>
+          </>
+        )}
+        <span className="my-1.5 h-px w-5 shrink-0 bg-[var(--ui-line)]" aria-hidden="true" />
+        <div className="flex flex-col items-center gap-0.5" role="group" aria-label="Quick ink colors">
+          {colors.map(([name, value]) => (
+            <button
+              key={value}
+              type="button"
+              className="ink-swatch ink-swatch-docked"
+              title={name}
+              aria-label={name}
+              style={{ '--ink-color': value === 'auto' ? 'var(--ui-ink)' : value } as CSSProperties}
+              aria-pressed={style.color === value}
+              onClick={() => {
+                settings.setStyle({ color: value });
+                chooseTool('ink');
+              }}
+            />
+          ))}
+        </div>
+        <button
+          type="button"
+          className={`${dockedBtn} mt-0.5`}
+          title="Brush settings"
+          aria-label="Brush settings"
+          aria-expanded={optionsOpen}
+          onClick={() => setOptionsOpen(!optionsOpen)}
+        >
+          <InkIcon tool="settings" size={16} />
+        </button>
+        {optionsPopover}
+      </div>
+    );
+  }
 
   return (
     <div className="ink-toolbar-dock" onKeyDown={(event) => {
@@ -131,67 +304,7 @@ export function DrawingToolbar() {
           </button>
         </div>
       )}
-      {optionsOpen && (
-        <div className="ink-options app-material" aria-label="Brush settings">
-          <div className="ink-options-preview" aria-label={`${BRUSH_NAMES[brush]} preview`}>
-            <svg viewBox="0 0 180 40" aria-hidden="true">
-              <path d={preview} fill={style.color === 'auto' ? 'var(--ui-ink)' : inkColor(style.color, false)} opacity={style.opacity} />
-            </svg>
-          </div>
-          <label className="ink-option-row">
-            {erasing ? 'Eraser size' : 'Thickness'}
-            <input type="range" min={erasing ? 4 : 0.5} max={erasing ? 80 : 64} step={0.5}
-              value={erasing ? settings.eraserSize : style.thickness}
-              onChange={(event) => erasing ? settings.setEraserSize(+event.target.value) : settings.setStyle({ thickness: +event.target.value })} />
-            <output>{erasing ? settings.eraserSize : style.thickness} px</output>
-          </label>
-          <label className="ink-option-row">
-            Opacity
-            <input type="range" min={5} max={brush === 'highlighter' ? 60 : 100} step={1}
-              value={Math.round(style.opacity * 100)}
-              onChange={(event) => settings.setStyle({ opacity: +event.target.value / 100 })} />
-            <output>{Math.round(style.opacity * 100)}%</output>
-          </label>
-          <div className="ink-option-row">
-            <span>Color</span>
-            <div role="group" aria-label="Ink colors" className="ink-options-colors">
-              {colors.map(([name, value]) => (
-                <button key={value} className="ink-swatch" title={name} aria-label={name}
-                  style={{ '--ink-color': value === 'auto' ? 'var(--ui-ink)' : value } as CSSProperties}
-                  aria-pressed={style.color === value} onClick={() => settings.setStyle({ color: value })} />
-              ))}
-              <input type="color" aria-label="Custom ink color" value={inkColor(style.color, false)}
-                onChange={(event) => settings.setStyle({ color: event.target.value })} />
-            </div>
-          </div>
-          <label className="ink-option-row">
-            Recognize shapes
-            <input type="checkbox" checked={settings.recognizeShapes} onChange={(event) => settings.setRecognizeShapes(event.target.checked)} />
-          </label>
-          <label className="ink-option-row" title="With a detected pen, fingers navigate the canvas">
-            Draw with touch
-            <input type="checkbox" checked={settings.fingerDrawing} onChange={(event) => settings.setFingerDrawing(event.target.checked)} />
-          </label>
-          <div className="ink-preset-heading">
-            <strong>Presets</strong>
-            <button className={toolButton} title="Save brush preset" aria-label="Save brush preset" disabled={presets.length >= 12}
-              onClick={settings.savePreset}><Plus size={16} /></button>
-          </div>
-          {presets.length > 0 && <ul className="ink-presets">
-            {presets.map((preset) => (
-              <li key={preset.id}>
-                <button className="ink-preset" onClick={() => { settings.applyPreset(preset); chooseTool('ink'); }}>
-                  <span className="ink-preset-dot" style={{ backgroundColor: preset.color === 'auto' ? 'var(--ui-ink)' : preset.color }} />
-                  {BRUSH_NAMES[preset.brush]} · {preset.thickness} px
-                </button>
-                <button className={toolButton} aria-label={`Remove ${BRUSH_NAMES[preset.brush]} preset`} onClick={() => settings.removePreset(preset.id)}>
-                  <Trash2 size={14} />
-                </button>
-              </li>
-            ))}
-          </ul>}
-        </div>
-      )}
+      {optionsPopover}
     </div>
   );
 }

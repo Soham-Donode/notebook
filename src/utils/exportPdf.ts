@@ -12,7 +12,12 @@ import {
   TextElement,
 } from '../types';
 import { acquirePageImageUrl } from '../store/imageStore';
-import { resolveShapeColor, withAlpha } from './color';
+import { resolveShapeColor } from './color';
+import {
+  buildShapeSvgPath,
+  getShapeDashArray,
+  resolveShapeFill,
+} from './shapeGeometry';
 import { drawVectorInk } from './exportInk';
 import { boundsIntersect, cachedInkPath, inkColor } from './inkGeometry';
 import { computeConnectorGeometry, type ComputedConnectorGeometry } from './connectorGeometry';
@@ -674,18 +679,63 @@ function buildPageElement(
     if (el.type === 'rect') {
       const rect = el as RectElement;
       const stroke = resolveExportInk(resolveShapeColor(rect.color, false), palette.isDark);
-      const node = document.createElement('div');
-      node.style.position = 'absolute';
-      node.style.left = `${left}px`;
-      node.style.top = `${top}px`;
-      node.style.width = `${rect.width * scale}px`;
-      node.style.height = `${rect.height * scale}px`;
-      node.style.border = `${Math.max(0.75, rect.strokeWidth * scale)}px solid ${stroke}`;
-      node.style.background = withAlpha(stroke, 0.1);
-      node.style.borderRadius = `${Math.min(rect.radius, rect.width / 2, rect.height / 2) * scale}px`;
-      node.style.boxSizing = 'border-box';
-      node.style.zIndex = String(el.zIndex);
-      content.appendChild(node);
+      const fillBase = resolveShapeFill(rect, stroke, palette.isDark);
+      const shapeKind = rect.shapeKind ?? 'rectangle';
+      const sw = Math.max(0, rect.strokeWidth) * scale;
+      const radius = Math.min(rect.radius, rect.width / 2, rect.height / 2);
+      const pathD = buildShapeSvgPath(shapeKind, 0, 0, rect.width, rect.height, radius);
+      const dashArray = getShapeDashArray(rect.lineStyle, rect.strokeWidth);
+
+      const container = document.createElement('div');
+      container.style.position = 'absolute';
+      container.style.left = `${left}px`;
+      container.style.top = `${top}px`;
+      container.style.width = `${rect.width * scale}px`;
+      container.style.height = `${rect.height * scale}px`;
+      container.style.zIndex = String(el.zIndex);
+
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${Math.max(1, rect.width)} ${Math.max(1, rect.height)}`);
+      svg.setAttribute('width', String(rect.width * scale));
+      svg.setAttribute('height', String(rect.height * scale));
+      svg.style.overflow = 'visible';
+      svg.style.display = 'block';
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', pathD);
+      path.setAttribute('fill', fillBase);
+      path.setAttribute('stroke', rect.strokeWidth > 0 ? stroke : 'none');
+      path.setAttribute('stroke-width', String(rect.strokeWidth));
+      if (dashArray) path.setAttribute('stroke-dasharray', dashArray);
+      path.setAttribute('stroke-linecap', rect.lineStyle === 'dotted' ? 'round' : 'butt');
+      path.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(path);
+      container.appendChild(svg);
+
+      if (rect.label) {
+        const labelEl = document.createElement('div');
+        labelEl.textContent = rect.label;
+        labelEl.style.position = 'absolute';
+        labelEl.style.inset = '0';
+        labelEl.style.display = 'flex';
+        labelEl.style.alignItems = 'center';
+        labelEl.style.justifyContent = 'center';
+        labelEl.style.padding = `${4 * scale}px ${10 * scale}px`;
+        if (shapeKind === 'callout') {
+          labelEl.style.paddingBottom = `${rect.height * 0.18 * scale}px`;
+        }
+        labelEl.style.textAlign = 'center';
+        labelEl.style.fontSize = `${13 * scale}px`;
+        labelEl.style.fontWeight = '600';
+        labelEl.style.lineHeight = '1.3';
+        labelEl.style.color = palette.isDark ? '#f1f5f9' : '#111827';
+        labelEl.style.whiteSpace = 'pre-wrap';
+        labelEl.style.wordBreak = 'break-word';
+        container.appendChild(labelEl);
+      }
+
+      void sw;
+      content.appendChild(container);
       continue;
     }
 

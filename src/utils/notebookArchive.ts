@@ -24,6 +24,7 @@ import { readFile, stat } from '@tauri-apps/plugin-fs';
 import { writeExportFile } from '../services/exportFile';
 import { type CanvasElement, type Notebook, type NotebookResource, type Section, SCHEMA_VERSION } from '../types';
 import { normalizeA4PageStyle } from './a4Pages';
+import { remapInternalLinksInHtml } from './links';
 import { cachePageImage, deleteCachedPageImage, getPageBlob } from '../store/imageStore';
 import { useNotesStore } from '../store/useNotesStore';
 import {
@@ -427,6 +428,16 @@ function regenerateNotebookIds(notebook: Notebook): {
   const pdfIdMap = new Map<string, string>();
   const groupIdMap = new Map<string, string>();
   const elementGroupIdMap = new Map<string, string>();
+  const sectionIdMap = new Map<string, string>();
+  const globalElementIdMap = new Map<string, string>();
+  for (const section of notebook.sections) {
+    sectionIdMap.set(section.id, crypto.randomUUID());
+    for (const element of section.elements) {
+      if (element.id) {
+        globalElementIdMap.set(element.id, crypto.randomUUID());
+      }
+    }
+  }
   const sectionGroups = notebook.sectionGroups?.map((group) => {
     const id = crypto.randomUUID();
     groupIdMap.set(group.id, id);
@@ -438,7 +449,7 @@ function regenerateNotebookIds(notebook: Notebook): {
     for (const element of section.elements) {
       if (!element.id) continue;
       if (elementIdMap.has(element.id)) throw new Error('The archive contains duplicate canvas item IDs.');
-      elementIdMap.set(element.id, crypto.randomUUID());
+      elementIdMap.set(element.id, globalElementIdMap.get(element.id) ?? crypto.randomUUID());
     }
 
     const pageIdMap = new Map<string, string>();
@@ -450,7 +461,7 @@ function regenerateNotebookIds(notebook: Notebook): {
 
     return {
       ...section,
-      id: crypto.randomUUID(),
+      id: sectionIdMap.get(section.id) ?? crypto.randomUUID(),
       groupId: section.groupId ? groupIdMap.get(section.groupId) : undefined,
       ...(a4Pages ? { a4Pages } : {}),
       ...(section.activePageId && pageIdMap.has(section.activePageId)
@@ -461,6 +472,10 @@ function regenerateNotebookIds(notebook: Notebook): {
           ...element,
           id: elementIdMap.get(element.id) ?? crypto.randomUUID(),
         } as CanvasElement;
+
+        if (next.type === 'text' && next.content) {
+          next.content = remapInternalLinksInHtml(next.content, sectionIdMap, globalElementIdMap);
+        }
 
         if (next.type === 'arrow') {
           if (next.startBinding) {

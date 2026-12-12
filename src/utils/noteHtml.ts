@@ -11,8 +11,11 @@ export function sanitizedNoteContent(html: string): DocumentFragment {
     ],
     ALLOWED_ATTR: [
       'style', 'class', 'start', 'href', 'data-type', 'data-checked', 'data-latex',
+      'data-internal-link', 'data-target-notebook-id', 'data-target-section-id',
+      'data-target-element-id', 'data-link-label',
       'type', 'checked', 'colspan', 'rowspan', 'colwidth',
     ],
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|notebook):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
@@ -26,6 +29,8 @@ export function sanitizedNoteContent(html: string): DocumentFragment {
       const langClass = Array.from(node.classList).find((cls) => /^language-[a-z0-9_+-]+$/i.test(cls));
       node.removeAttribute('class');
       if (langClass) node.className = langClass;
+    } else if (node.tagName === 'A' && node.getAttribute('data-internal-link') === 'true') {
+      node.className = 'internal-link';
     } else {
       node.removeAttribute('class');
     }

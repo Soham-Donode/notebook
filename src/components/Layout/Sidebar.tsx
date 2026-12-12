@@ -18,10 +18,12 @@ import {
   Pencil,
   Search,
   Folder,
+  Copy,
   FolderPlus,
   ChevronRight,
   Star,
 } from '../Common/Icons';
+import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
 import { LiquidGlassSelect } from '../Common/LiquidGlassSelect';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -638,6 +640,10 @@ export const Sidebar: FC<SidebarProps> = ({
               setSectionOptions(null);
               handleStartRename(optionsSection.id, optionsSection.name);
             }}><Pencil size={16} /> Rename section</button>
+            <button type="button" className="section-option-row app-control" onClick={() => {
+              setSectionOptions(null);
+              void copyInternalLinkToClipboard(optionsSection.id, undefined, optionsSection.name);
+            }}><Copy size={16} /> Copy link</button>
             <button type="button" className="section-option-row app-control" onClick={() => {
               setSectionOptions(null);
               setGroupEditor({ name: '', sectionId: optionsSection.id });

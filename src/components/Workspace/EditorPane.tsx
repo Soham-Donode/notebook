@@ -15,6 +15,8 @@ interface EditorPaneProps {
   pane: EditorLeafNode;
   isActivePane: boolean;
   isTopLeftPane: boolean;
+  isTopRightEdge?: boolean;
+  isBelowRightEdge?: boolean;
   leafCount: number;
   isMaximized: boolean;
   hasMultipleNotebooksInWorkspace: boolean;
@@ -40,6 +42,8 @@ export const EditorPane: FC<EditorPaneProps> = ({
   pane,
   isActivePane,
   isTopLeftPane,
+  isTopRightEdge = false,
+  isBelowRightEdge = false,
   leafCount,
   isMaximized,
   hasMultipleNotebooksInWorkspace,
@@ -105,7 +109,9 @@ export const EditorPane: FC<EditorPaneProps> = ({
       data-pane-active={isActivePane ? 'true' : 'false'}
       onPointerDownCapture={activatePane}
       onFocusCapture={activatePane}
-      className="relative flex h-full w-full min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--color-canvas)]"
+      className={`relative flex h-full w-full min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--color-canvas)] ${
+        leafCount > 1 && !isMaximized && isBelowRightEdge ? 'pr-10' : ''
+      }`}
     >
       <PaneTabBar
         pane={pane}
@@ -121,7 +127,9 @@ export const EditorPane: FC<EditorPaneProps> = ({
 
       <div
         data-pane-body={pane.id}
-        className="relative min-h-0 flex-1 overflow-hidden"
+        className={`relative min-h-0 flex-1 overflow-hidden ${
+          leafCount > 1 && !isMaximized && isTopRightEdge ? 'mr-10' : ''
+        }`}
       >
         {activeTab && section ? (
           <PaneProvider value={contextValue}>

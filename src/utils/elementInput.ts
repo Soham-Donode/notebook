@@ -1,3 +1,5 @@
+import { isShapeKind } from './shapeGeometry';
+import { isStickyNotePresetId } from './stickyNotes';
 import type {
   ArrowHeadPosition,
   CanvasElement,
@@ -74,11 +76,38 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
         fontFamily: string(value.fontFamily, 'Comic Sans MS, Comic Neue, cursive, sans-serif'), color, isBold: value.isBold === true,
         favorite: value.favorite === true, pinned: value.pinned === true,
         tags: Array.isArray(value.tags) ? value.tags.filter((tag): tag is string => typeof tag === 'string') : undefined,
+        ...(isStickyNotePresetId(value.stickyStyle) ? { stickyStyle: value.stickyStyle } : {}),
       };
     }
-    case 'rect':
-      return { ...base, ...dimensions, type: 'rect', radius: Math.max(0, finite(value.radius)), color,
-        strokeWidth: positive(value.strokeWidth, 2) };
+    case 'rect': {
+      const shapeKind = isShapeKind(value.shapeKind) ? value.shapeKind : undefined;
+      const fillColor = typeof value.fillColor === 'string' ? value.fillColor.slice(0, 64) : undefined;
+      const fillOpacity =
+        typeof value.fillOpacity === 'number' && Number.isFinite(value.fillOpacity)
+          ? Math.max(0, Math.min(1, value.fillOpacity))
+          : undefined;
+      const lineStyle: ConnectorLineStyle | undefined =
+        value.lineStyle === 'solid' || value.lineStyle === 'dashed' || value.lineStyle === 'dotted'
+          ? value.lineStyle
+          : undefined;
+      const rawLabel = typeof value.label === 'string' ? value.label.slice(0, 400) : '';
+      const rawSw = typeof value.strokeWidth === 'number' && Number.isFinite(value.strokeWidth)
+        ? Math.max(0, value.strokeWidth)
+        : 2;
+      return {
+        ...base,
+        ...dimensions,
+        type: 'rect',
+        ...(shapeKind ? { shapeKind } : {}),
+        radius: Math.max(0, finite(value.radius)),
+        color,
+        ...(fillColor !== undefined ? { fillColor } : {}),
+        ...(fillOpacity !== undefined ? { fillOpacity } : {}),
+        ...(lineStyle ? { lineStyle } : {}),
+        strokeWidth: rawSw,
+        ...(rawLabel ? { label: rawLabel } : {}),
+      };
+    }
     case 'ink': {
       const style = readInkStyle(value.style);
       if (!style || !Array.isArray(value.points) || !value.points.length || value.points.length > MAX_INK_POINTS) return null;

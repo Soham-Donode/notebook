@@ -16,10 +16,16 @@ async function loadModule(path, dependencies) {
 }
 
 const inkGeometry = await loadModule('../src/utils/inkGeometry.ts', {});
+const colorMod = await loadModule('../src/utils/color.ts', {});
+const shapeGeometry = await loadModule('../src/utils/shapeGeometry.ts', { './color': colorMod });
+const stickyNotes = await loadModule('../src/utils/stickyNotes.ts', {});
+const linksMod = await loadModule('../src/utils/links.ts', {});
 const types = await loadModule('../src/types.ts', {});
 const { isRecord, readCanvasElement, parseClipboardElements } = await loadModule('../src/utils/elementInput.ts', {
   './noteHtml': {},
   './inkGeometry': inkGeometry,
+  './shapeGeometry': shapeGeometry,
+  './stickyNotes': stickyNotes,
 });
 const { parseExternalUrl } = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
 const VALID_A4_STYLES = new Set(['blank', 'ruled', 'dotted', 'grid', 'realistic']);
@@ -40,6 +46,7 @@ const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive
     normalizeA4PageStyle: (val) => (typeof val === 'string' && VALID_A4_STYLES.has(val) ? val : 'blank'),
   },
   './elementInput': { isRecord, readCanvasElement },
+  './links': linksMod,
   './resourceUrl': { parseExternalUrl },
   './canvasMath': { clamp: (x, min, max) => Math.min(max, Math.max(min, x)), MIN_ZOOM: 0.25, MAX_ZOOM: 3 },
 });

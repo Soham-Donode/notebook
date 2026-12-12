@@ -38,6 +38,12 @@ import {
 } from '../../utils/a4Pages';
 import { clamp, MAX_ZOOM, MIN_ZOOM, screenToCanvas } from '../../utils/canvasMath';
 import {
+  buildShapeSvgPath,
+  getShapeDashArray,
+  resolveShapeDrawBox,
+  resolveShapeFill,
+} from '../../utils/shapeGeometry';
+import {
   expandSelectionWithGroups,
   getGroupMemberElements,
   getParentGroupId,
@@ -54,7 +60,7 @@ import {
   selectElementAtScope,
   ungroupSelection,
 } from '../../utils/elementActions';
-import { isDarkColor, resolveShapeColor, withAlpha } from '../../utils/color';
+import { isDarkColor, resolveShapeColor } from '../../utils/color';
 import { isInkTool } from '../../utils/inkGeometry';
 import { toggleDrawingTool } from '../Layout/DrawingToolbar';
 import { InkInteraction, type InkNavigation } from './InkInteraction';
@@ -721,7 +727,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       const flip = isFlipped ? -1 : 1;
       const baseH = Math.max(28, Math.min(260, dist * 0.28));
       const defaults = useUiStore.getState().shapeDefaults;
-      const routing = defaults.routing ?? 'curved';
+      const routing = defaults.routing ?? 'straight';
 
       const newArrow: ArrowElement = {
         id: crypto.randomUUID(),
@@ -755,22 +761,27 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   );
 
   const commitRect = useCallback(
-    (startX: number, startY: number, endX: number, endY: number) => {
-      const x = Math.min(startX, endX);
-      const y = Math.min(startY, endY);
-      const width = Math.abs(endX - startX);
-      const height = Math.abs(endY - startY);
+    (startX: number, startY: number, endX: number, endY: number, preserveAspect = false) => {
+      const box = resolveShapeDrawBox(startX, startY, endX, endY, preserveAspect);
+      const { shapeDefaults } = useUiStore.getState();
+      const shapeKind = shapeDefaults.shapeKind ?? 'rectangle';
+      const strokeWidth = shapeDefaults.rectStrokeWidth ?? 2;
+      const radius = shapeDefaults.rectRadius ?? DEFAULT_RECT_RADIUS;
 
       const newRect: RectElement = {
         id: crypto.randomUUID(),
         type: 'rect',
-        x: Math.round(x),
-        y: Math.round(y),
-        width: Math.max(MIN_RECT_SIZE, Math.round(width)),
-        height: Math.max(MIN_RECT_SIZE, Math.round(height)),
-        radius: DEFAULT_RECT_RADIUS,
-        color: useUiStore.getState().shapeDefaults.color || '',
-        strokeWidth: 2,
+        shapeKind,
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.max(MIN_RECT_SIZE, Math.round(box.width)),
+        height: Math.max(MIN_RECT_SIZE, Math.round(box.height)),
+        radius,
+        color: shapeDefaults.color || '',
+        ...(shapeDefaults.fillColor !== undefined ? { fillColor: shapeDefaults.fillColor } : {}),
+        ...(shapeDefaults.fillOpacity !== undefined ? { fillOpacity: shapeDefaults.fillOpacity } : {}),
+        ...(shapeDefaults.lineStyle ? { lineStyle: shapeDefaults.lineStyle } : {}),
+        strokeWidth,
         zIndex: 150,
       };
 
@@ -911,7 +922,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
 
       if (activeTool === 'rect' && rectDraftRef.current) {
         const coords = screenToCanvas(e.clientX, e.clientY, vp, rect);
-        const updated = { ...rectDraftRef.current, currentX: coords.x, currentY: coords.y };
+        const updated = { ...rectDraftRef.current, currentX: coords.x, currentY: coords.y, shiftKey: e.shiftKey };
         rectDraftRef.current = updated;
         setRectDraft(updated);
         return;
@@ -1021,7 +1032,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
             Math.abs(coords.x - draft.startX) * vp.zoom >= MIN_RECT_DRAG ||
             Math.abs(coords.y - draft.startY) * vp.zoom >= MIN_RECT_DRAG
           ) {
-            commitRect(draft.startX, draft.startY, coords.x, coords.y);
+            commitRect(draft.startX, draft.startY, coords.x, coords.y, e.shiftKey);
           }
         }
         return;
@@ -1404,7 +1415,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
             const dist = Math.hypot(currentX - startX, currentY - startY);
             const flip = isFlipped ? -1 : 1;
             const baseH = Math.max(28, Math.min(260, dist * 0.28));
-            const routing = shapeDefaults.routing ?? 'curved';
+            const routing = shapeDefaults.routing ?? 'straight';
             const geo = computeConnectorGeometry({
               startX,
               startY,
@@ -1448,28 +1459,50 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
             );
           })()}
 
-          {/* Rectangle Draft Preview */}
+          {/* Shape Draft Preview */}
           {rectDraft && (() => {
-            const x = Math.min(rectDraft.startX, rectDraft.currentX);
-            const y = Math.min(rectDraft.startY, rectDraft.currentY);
-            const width = Math.abs(rectDraft.currentX - rectDraft.startX);
-            const height = Math.abs(rectDraft.currentY - rectDraft.startY);
-            if (width < 1 && height < 1) return null;
+            const box = resolveShapeDrawBox(
+              rectDraft.startX,
+              rectDraft.startY,
+              rectDraft.currentX,
+              rectDraft.currentY,
+              Boolean((rectDraft as { shiftKey?: boolean }).shiftKey)
+            );
+            if (box.width < 1 && box.height < 1) return null;
             const draftColor = resolveShapeColor(shapeDefaults.color, false);
+            const strokeWidth = shapeDefaults.rectStrokeWidth ?? 2;
+            const shapeKind = shapeDefaults.shapeKind ?? 'rectangle';
+            const radius = shapeDefaults.rectRadius ?? DEFAULT_RECT_RADIUS;
+            const fill = resolveShapeFill(
+              { fillColor: shapeDefaults.fillColor, fillOpacity: shapeDefaults.fillOpacity },
+              draftColor,
+              false
+            );
+            const path = buildShapeSvgPath(shapeKind, 0, 0, box.width, box.height, radius);
+            const dashArray = getShapeDashArray(shapeDefaults.lineStyle, strokeWidth);
+
             return (
-              <div
-                className="pointer-events-none absolute"
+              <svg
+                className="pointer-events-none absolute overflow-visible"
                 style={{
-                  left: x,
-                  top: y,
-                  width,
-                  height,
-                  borderRadius: Math.min(DEFAULT_RECT_RADIUS, width / 2, height / 2),
-                  border: `2px solid ${draftColor}`,
-                  backgroundColor: withAlpha(draftColor, 0.08),
+                  left: box.x,
+                  top: box.y,
+                  width: box.width,
+                  height: box.height,
                   zIndex: 9999,
                 }}
-              />
+                viewBox={`0 0 ${Math.max(1, box.width)} ${Math.max(1, box.height)}`}
+              >
+                <path
+                  d={path}
+                  fill={fill}
+                  stroke={strokeWidth > 0 ? draftColor : 'none'}
+                  strokeWidth={strokeWidth}
+                  strokeDasharray={dashArray}
+                  strokeLinecap={shapeDefaults.lineStyle === 'dotted' ? 'round' : 'butt'}
+                  strokeLinejoin="round"
+                />
+              </svg>
             );
           })()}
 
