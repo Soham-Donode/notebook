@@ -763,6 +763,127 @@
     inset: var(--board-top) auto 48px var(--board-edge-inset);
   }
 
+  [data-ink-tool] {
+    touch-action: none;
+    cursor: crosshair;
+  }
+  [data-ink-tool] [data-element-id] { cursor: inherit; }
+  .ink-stroke, .ink-feedback {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .ink-stroke > path[pointer-events="visiblePainted"] { cursor: pointer; }
+  .ink-feedback { z-index: 2147483000; }
+  .ink-lasso-draft, .ink-selection {
+    stroke: var(--ui-accent);
+    stroke-width: 1.5;
+    fill: var(--ui-selection);
+  }
+  .ink-lasso-draft, .ink-selection > rect { stroke-dasharray: 5 4; }
+  .ink-selection > rect { pointer-events: all; cursor: move; }
+  .ink-selection > circle { pointer-events: all; fill: var(--ui-surface); cursor: grab; }
+  .ink-selection > [data-ink-transform="scale"] { cursor: nwse-resize; }
+  .ink-eraser-cursor {
+    stroke: var(--ui-accent);
+    stroke-width: 1.5;
+    fill: var(--ui-selection);
+  }
+  .ink-toolbar-dock {
+    position: absolute;
+    top: 46px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 34;
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    width: max-content;
+    max-width: calc(100% - 78px);
+    pointer-events: none;
+  }
+  .ink-toolbar, .ink-lasso-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    padding: 4px;
+    border-radius: 16px;
+    pointer-events: auto;
+    color: var(--ui-ink);
+  }
+  .ink-toolbar { overflow-x: auto; scrollbar-width: thin; }
+  .ink-toolbar-button {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .ink-toolbar-button:disabled { opacity: 0.45; cursor: default; }
+  .ink-toolbar-button:not(:disabled):hover, .ink-preset:hover { background: var(--ui-fill); }
+  .ink-toolbar-button[aria-pressed="true"] { color: var(--ui-accent); background: var(--ui-selection); }
+  .ink-tool-divider { flex: 0 0 1px; height: 18px; margin: 0 4px; background: var(--ui-line); }
+  .ink-quick-colors, .ink-options-colors { display: flex; align-items: center; gap: 4px; }
+  .ink-swatch {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 23px;
+    height: 28px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .ink-swatch::before {
+    content: "";
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--ink-color);
+  }
+  .ink-swatch[aria-pressed="true"]::before { box-shadow: 0 0 0 2px var(--ui-surface), 0 0 0 3.5px var(--ink-color); }
+  .ink-options {
+    justify-self: end;
+    width: min(285px, 100%);
+    max-height: min(55vh, 425px);
+    overflow: auto;
+    padding: 12px;
+    border-radius: 16px;
+    color: var(--ui-ink);
+    pointer-events: auto;
+    font-size: 12px;
+  }
+  .ink-options-preview {
+    display: grid;
+    place-items: center;
+    height: 46px;
+    margin-bottom: 6px;
+    border-radius: 8px;
+    background: var(--ui-fill);
+  }
+  .ink-options-preview > svg { width: 180px; height: 40px; }
+  .ink-option-row, .ink-preset-heading {
+    display: flex;
+    min-height: 29px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ink-option-row input[type="range"] { flex: 1; min-width: 40px; }
+  .ink-option-row input[type="color"] { width: 22px; height: 23px; cursor: pointer; }
+  .ink-option-row output { width: 49px; text-align: right; font-variant-numeric: tabular-nums; }
+  .ink-option-row input { accent-color: var(--ui-accent); }
+  .ink-preset-heading { border-top: 1px solid var(--ui-line); margin-top: 6px; padding-top: 4px; }
+  .ink-presets > li { display: flex; align-items: center; gap: 4px; }
+  .ink-preset { flex: 1; text-align: left; border-radius: 8px; padding: 5px 7px; cursor: pointer; }
+  .ink-preset-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }
+  @media (max-width: 830px) {
+    .ink-quick-colors { display: none; }
+  }
   .board-tools {
     display: flex;
     flex-direction: column;

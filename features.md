@@ -45,6 +45,15 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - **Document pages.** Import PDF, `.docx`, or `.pptx` from **Import file**. Pages and slides become locked image-backed cards that can be unlocked for rearranging. PDF pages with an extracted text layer support selecting and copying text. Word and PowerPoint pages are rendered as images.
 - **Import limits.** Documents stay with the section where the import began. Each document is limited to **128 MiB** and **1,000 pages or slides**. Save legacy `.doc` and `.ppt` files in a current Office format or as PDF first. Rendering can vary by file, especially for some generated PowerPoint decks.
 
+## Drawing and handwriting
+
+- Open **Drawing tools** in the canvas toolbar or press `P`. Draw on the Infinite Canvas or A4 sheets, including over notes, imported document pages, slides, and images.
+- Choose **Pen**, **Fountain Pen**, **Ballpoint Pen**, **Pencil**, or a translucent **Highlighter**. Set color, thickness, and opacity with a live brush preview. Save up to 12 presets and reuse them across notebooks.
+- Use **Stroke Eraser** to remove whole strokes or **Partial Eraser** to cut out just the area you cross. Circle ink with **Ink Lasso**, then drag to move it, pull the corner to resize it, or use the top handle to rotate it. Duplicate or delete the selection in the lasso controls.
+- Turn on **Recognize shapes** in brush settings to straighten lines and clean up rectangles, circles, ovals, and arrows as you finish a stroke.
+- Draw with a mouse, touch, or a stylus. Stylus pressure, tilt, and the eraser tip work where the device and webview report them. Once Notebook detects a pen, fingers pan and pinch to zoom while the pen writes. Notebook uses hardware palm filtering when available and ignores nearby or broad touch contacts around an active pen.
+- Ink stays editable in the notebook and in shared `.notebook` archives. A completed drawing, erase, or lasso transform is one undo step. A4 PDFs keep ink as vectors. Infinite Canvas PDFs keep ink as vectors where the layer order allows it.
+
 ## Resources & embeds
 
 - Click the bottom-right bookmark button to open **Resources & Embeds**. Save links and optional titles per notebook.
@@ -103,6 +112,7 @@ The table uses **Mod** for Command on macOS and Ctrl on Windows and Linux. Searc
 | Close active tab or split pane | `Mod+W` |
 | Close the desktop window | `Mod+Shift+W` |
 | Select / Hand / Arrow / Rectangle | `V` / `H` / `A` / `R` |
+| Toggle drawing tools | `P` |
 | Create a note | `T` or double-click empty space |
 | Pan temporarily | Hold Space and drag |
 | Flip a curved arrow while drawing | `A` |

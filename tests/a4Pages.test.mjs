@@ -260,3 +260,24 @@ test('computeA4PageRects resolves paper styles and realistic warm paper defaults
   assert.equal(rects[2].pageStyle, 'realistic');
   assert.equal(rects[2].backgroundColor, '#111827');
 });
+
+test('A4 page orientation and reordering keep ink anchored to the paper', () => {
+  const config = getResolvedA4Config(null);
+  const pages = [{ id: 'first' }, { id: 'ink-page' }];
+  const original = computeA4PageRects(pages, config)[1];
+  const ink = {
+    id: 'ink', type: 'ink', x: original.x + 90, y: original.y + 120, width: 200, height: 20,
+    sourceWidth: 200, sourceHeight: 20, zIndex: 100,
+    points: [{ x: 6, y: 6, pressure: 0.3 }, { x: 190, y: 11, pressure: 0.9 }],
+    style: { brush: 'fountain', thickness: 4, opacity: 1, color: 'auto' },
+  };
+  const landscape = [pages[0], { ...pages[1], orientation: 'landscape' }];
+  const resized = a4Pages.updateA4OrientationOp(pages, [ink], config, config, landscape, () => null);
+  const reordered = reorderA4PageOp(landscape, resized, config, 1, 0, () => null);
+  const destination = computeA4PageRects(reordered.pages, config)[0];
+  assert.equal(reordered.pages[0].id, 'ink-page');
+  assert.equal(reordered.elements[0].x - destination.x, 90);
+  assert.equal(reordered.elements[0].y - destination.y, 120);
+  assert.equal(reordered.elements[0].points, ink.points);
+  assert.equal(reordered.elements[0].width, ink.width);
+});

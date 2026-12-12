@@ -1,4 +1,4 @@
-import { type FC, useState } from 'react';
+import { type FC, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -39,23 +39,26 @@ export const A4PageThumbnailRail: FC<A4PageThumbnailRailProps> = ({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
 
-  // Bucket simplified element silhouettes per page index once per render
-  const elementsByPage: Array<Array<{ x: number; y: number; w: number; h: number; type: CanvasElement['type'] }>> =
-    pageRects.map(() => []);
+  const elementsByPage = useMemo(() => {
+    if (!isOpen) return [];
+    const items: Array<Array<{ x: number; y: number; w: number; h: number; type: CanvasElement['type'] }>> =
+      pageRects.map(() => []);
 
-  for (const el of elements) {
-    const b = measureElementBounds(el);
-    const idx = getElementPageIndex(b, pageRects);
-    const rect = pageRects[idx];
-    if (!rect) continue;
-    elementsByPage[idx].push({
-      x: (b.minX - rect.x) / rect.width,
-      y: (b.minY - rect.y) / rect.height,
-      w: (b.maxX - b.minX) / rect.width,
-      h: (b.maxY - b.minY) / rect.height,
-      type: el.type,
-    });
-  }
+    for (const el of elements) {
+      const b = measureElementBounds(el);
+      const idx = getElementPageIndex(b, pageRects);
+      const rect = pageRects[idx];
+      if (!rect) continue;
+      items[idx].push({
+        x: (b.minX - rect.x) / rect.width,
+        y: (b.minY - rect.y) / rect.height,
+        w: (b.maxX - b.minX) / rect.width,
+        h: (b.maxY - b.minY) / rect.height,
+        type: el.type,
+      });
+    }
+    return items;
+  }, [elements, isOpen, pageRects]);
 
   return (
     <div

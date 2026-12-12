@@ -13,6 +13,8 @@ import {
 } from '../types';
 import { acquirePageImageUrl } from '../store/imageStore';
 import { resolveShapeColor, withAlpha } from './color';
+import { drawVectorInk } from './exportInk';
+import { boundsIntersect, cachedInkPath, inkColor } from './inkGeometry';
 import { computeConnectorGeometry, type ComputedConnectorGeometry } from './connectorGeometry';
 
 /* -------------------------------------------------------------------------- */
@@ -358,6 +360,8 @@ function elementBox(el: CanvasElement, textHeights: Map<string, number>): Box {
       const height = textHeights.get(el.id) ?? el.height ?? Math.max(80, (el.fontSize || 18) * 4);
       return { x: el.x, y: el.y, w: width, h: height };
     }
+    case 'ink':
+      return { x: el.x, y: el.y, w: el.width, h: el.height };
     case 'pdf-page':
     case 'image':
     case 'rect':
@@ -570,7 +574,8 @@ function buildPageElement(
   layout: PdfLayout,
   meta: PageMeta,
   imageUrls: Map<string, string>,
-  palette: ExportPalette
+  palette: ExportPalette,
+  vectorIds: ReadonlySet<string>
 ): HTMLDivElement {
   const root = document.createElement('div');
   root.style.cssText = `position:absolute;left:-12000px;top:0;width:${layout.paperUnitsW}px;height:${layout.paperUnitsH}px;background:${palette.background};overflow:hidden;pointer-events:none;z-index:-1;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;`;
@@ -591,7 +596,7 @@ function buildPageElement(
 
   const { scale, region } = page;
   const sorted = [...page.elements]
-    .filter((el) => el.type !== 'arrow')
+    .filter((el) => el.type !== 'arrow' && !vectorIds.has(el.id))
     .sort((a, b) => a.zIndex - b.zIndex);
 
   for (const el of sorted) {
@@ -684,6 +689,21 @@ function buildPageElement(
       continue;
     }
 
+    if (el.type === 'ink') {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${el.sourceWidth} ${el.sourceHeight}`);
+      svg.setAttribute('width', String(el.width * scale));
+      svg.setAttribute('height', String(el.height * scale));
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.style.cssText = `position:absolute;left:${left}px;top:${top}px;z-index:${el.zIndex};`;
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', cachedInkPath(el));
+      path.setAttribute('fill', inkColor(el.style.color, palette.isDark));
+      path.setAttribute('opacity', String(el.style.opacity));
+      svg.appendChild(path);
+      content.appendChild(svg);
+    }
     // Arrows are composited after rasterisation so their curves stay crisp.
   }
 
@@ -769,7 +789,7 @@ export async function exportSectionToPdf(
   }
 
   assertLive(signal);
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+  const [{ default: html2canvas }, { jsPDF, GState }] = await Promise.all([
     import('html2canvas-pro'),
     import('jspdf'),
   ]);
@@ -837,6 +857,19 @@ export async function exportSectionToPdf(
       await nextFrame();
       assertLive(signal);
 
+      // Keep consecutive top layers as ink vectors. An ink stroke covered by a
+      // raster layer needs to be painted into that same raster to preserve z order.
+      const ordered = [...page.elements].reverse().sort((a, b) => b.zIndex - a.zIndex);
+      const blockers: Array<{ x: number; y: number; width: number; height: number }> = [];
+      const vectorInk = [];
+      for (const element of ordered) {
+        const { x, y, w, h } = elementBox(element, textHeights);
+        const bounds = { x, y, width: w, height: h };
+        if (element.type === 'ink' && !blockers.some((other) => boundsIntersect(bounds, other))) {
+          vectorInk.push(element);
+        } else blockers.push(bounds);
+      }
+      vectorInk.reverse();
       const pageElement = buildPageElement(
         page,
         layout,
@@ -849,7 +882,8 @@ export async function exportSectionToPdf(
           totalPages: layout.pages.length,
         },
         imageUrls,
-        palette
+        palette,
+        new Set(vectorInk.map((ink) => ink.id))
       );
 
       document.body.appendChild(pageElement);
@@ -912,6 +946,25 @@ export async function exportSectionToPdf(
         if (index > 0) doc.addPage();
         const dataUrl = canvas.toDataURL('image/png');
         doc.addImage(dataUrl, 'PNG', 0, 0, pageWidthMm, pageHeightMm, undefined, 'FAST');
+
+        if (vectorInk.length > 0) {
+          const unitsPerMm = layout.paperUnitsW / pageWidthMm;
+          const origin = {
+            x: page.region.left - layout.marginUnits.left / page.scale,
+            y: page.region.top - layout.marginUnits.top / page.scale,
+          };
+          doc.saveGraphicsState();
+          try {
+            doc.rect(layout.marginUnits.left / unitsPerMm, layout.marginUnits.top / unitsPerMm,
+              layout.contentUnits.width / unitsPerMm, layout.contentUnits.height / unitsPerMm, null);
+            doc.clip().discardPath();
+            for (const stroke of vectorInk) {
+              drawVectorInk(doc, stroke, origin, page.scale / unitsPerMm, palette.isDark, GState);
+            }
+          } finally {
+            doc.restoreGraphicsState();
+          }
+        }
 
         // Release the large backing store as soon as the page is embedded.
         canvas.width = 0;

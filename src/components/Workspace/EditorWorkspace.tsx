@@ -1,4 +1,4 @@
-import { type FC, useEffect, useMemo, useRef } from 'react';
+import { type FC, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { FileText, Layers } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -8,6 +8,7 @@ import { EditorPane } from './EditorPane';
 import { SplitContainer } from './SplitContainer';
 
 interface EditorWorkspaceProps {
+  renderTools: (docked: boolean) => ReactNode;
   onDoubleClickCanvas: (
     canvasX: number,
     canvasY: number,
@@ -36,6 +37,7 @@ function resolvePaneDropZone(rect: DOMRect, clientX: number, clientY: number): P
 }
 
 export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
+  renderTools,
   onDoubleClickCanvas,
   onPageSettingsClick,
   onExportPdfClick,
@@ -44,6 +46,7 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
   const editorLayout = useNotesStore((s) => s.editorLayout);
   const editorDrag = useUiStore((s) => s.editorDrag);
   const ghostRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
 
   const leaves = useMemo(() => getAllLeaves(editorLayout.root), [editorLayout.root]);
   const leafCount = leaves.length;
@@ -63,6 +66,24 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
     if (!editorLayout.maximizedPaneId || leafCount <= 1) return null;
     return findLeaf(editorLayout.root, editorLayout.maximizedPaneId);
   }, [editorLayout.root, editorLayout.maximizedPaneId, leafCount]);
+  const docked = leafCount > 1 && !maximizedPane;
+
+  useLayoutEffect(() => {
+    if (!docked) return;
+    const tools = toolsRef.current;
+    const shell = tools?.closest<HTMLElement>('.workspace-shell');
+    if (!tools || !shell) return;
+
+    // The side panels are workspace overlays. Keep their top edges below the dock.
+    const update = () => shell.style.setProperty('--workspace-dock-height', `${tools.offsetHeight}px`);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
+    observer?.observe(tools, { box: 'border-box' });
+    return () => {
+      observer?.disconnect();
+      shell.style.removeProperty('--workspace-dock-height');
+    };
+  }, [docked]);
 
   const topLeftPaneId = useMemo(() => {
     let cur = editorLayout.root;
@@ -230,63 +251,63 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
     };
   }, [editorDrag?.pointerId]);
 
-  if (!editorLayout.root) {
-    return (
-      <div className="workspace-editor-stage items-center justify-center text-xs text-[var(--ui-muted)]">
-        No section open
-      </div>
-    );
-  }
-
   return (
-    <div className="workspace-editor-stage">
-      {maximizedPane ? (
-        <EditorPane
-          pane={maximizedPane}
-          isActivePane={maximizedPane.id === editorLayout.activePaneId}
-          isTopLeftPane
-          leafCount={leafCount}
-          isMaximized
-          hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
-          onDoubleClickCanvas={onDoubleClickCanvas}
-          onPageSettingsClick={onPageSettingsClick}
-          onExportPdfClick={onExportPdfClick}
-          onGoToLibrary={onGoToLibrary}
-        />
-      ) : (
-        <SplitContainer
-          node={editorLayout.root}
-          activePaneId={editorLayout.activePaneId}
-          topLeftPaneId={topLeftPaneId}
-          maximizedPaneId={editorLayout.maximizedPaneId}
-          leafCount={leafCount}
-          hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
-          onDoubleClickCanvas={onDoubleClickCanvas}
-          onPageSettingsClick={onPageSettingsClick}
-          onExportPdfClick={onExportPdfClick}
-          onGoToLibrary={onGoToLibrary}
-        />
-      )}
+    <div className="workspace-editor-layout" data-tools-placement={docked ? 'docked' : 'floating'}>
+      <div ref={toolsRef} className="board-controls">
+        {renderTools(docked)}
+      </div>
 
-      {editorDrag && (
-        <div
-          ref={ghostRef}
-          aria-hidden="true"
-          className="app-material pointer-events-none fixed left-0 top-0 z-[9999] flex max-w-[220px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ui-ink)] shadow-2xl"
-        >
-          {editorDrag.sectionKind === 'a4-pages' ? (
-            <FileText size={12.5} className="shrink-0 opacity-75" />
-          ) : (
-            <Layers size={12.5} className="shrink-0 opacity-75" />
-          )}
-          <span className="truncate">{editorDrag.label}</span>
-          {editorDrag.notebookName && (
-            <span className="truncate text-[10px] text-[var(--ui-muted)]">
-              · {editorDrag.notebookName}
-            </span>
-          )}
-        </div>
-      )}
+      <div id="canvas-work-area" className="workspace-editor-stage">
+        {maximizedPane ? (
+          <EditorPane
+            pane={maximizedPane}
+            isActivePane={maximizedPane.id === editorLayout.activePaneId}
+            isTopLeftPane
+            leafCount={leafCount}
+            isMaximized
+            hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
+            onDoubleClickCanvas={onDoubleClickCanvas}
+            onPageSettingsClick={onPageSettingsClick}
+            onExportPdfClick={onExportPdfClick}
+            onGoToLibrary={onGoToLibrary}
+          />
+        ) : editorLayout.root ? (
+          <SplitContainer
+            node={editorLayout.root}
+            activePaneId={editorLayout.activePaneId}
+            topLeftPaneId={topLeftPaneId}
+            maximizedPaneId={editorLayout.maximizedPaneId}
+            leafCount={leafCount}
+            hasMultipleNotebooksInWorkspace={hasMultipleNotebooksInWorkspace}
+            onDoubleClickCanvas={onDoubleClickCanvas}
+            onPageSettingsClick={onPageSettingsClick}
+            onExportPdfClick={onExportPdfClick}
+            onGoToLibrary={onGoToLibrary}
+          />
+        ) : (
+          <div className="flex w-full items-center justify-center text-xs text-[var(--ui-muted)]">No section open</div>
+        )}
+
+        {editorDrag && (
+          <div
+            ref={ghostRef}
+            aria-hidden="true"
+            className="app-material pointer-events-none fixed left-0 top-0 z-[9999] flex max-w-[220px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ui-ink)] shadow-2xl"
+          >
+            {editorDrag.sectionKind === 'a4-pages' ? (
+              <FileText size={12.5} className="shrink-0 opacity-75" />
+            ) : (
+              <Layers size={12.5} className="shrink-0 opacity-75" />
+            )}
+            <span className="truncate">{editorDrag.label}</span>
+            {editorDrag.notebookName && (
+              <span className="truncate text-[10px] text-[var(--ui-muted)]">
+                · {editorDrag.notebookName}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

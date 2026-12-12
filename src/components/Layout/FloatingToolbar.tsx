@@ -1,3 +1,4 @@
+import { DrawingModeButton } from './DrawingToolbar';
 import { type FC } from 'react';
 import {
   Paperclip,
@@ -45,6 +46,7 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
           <MousePointer2 size={16} />
         </button>
         <span aria-hidden="true" className="board-separator" />
+        <DrawingModeButton />
         <button
           type="button"
           className={toolbarButton}

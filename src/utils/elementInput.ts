@@ -6,6 +6,7 @@ import type {
   ConnectorRouting,
 } from '../types';
 import { sanitizedNoteContent } from './noteHtml';
+import { inkClamp, MAX_INK_POINTS, readInkStyle } from './inkGeometry';
 
 function clampUnit(value: unknown, fallback = 0.5): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -78,6 +79,24 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
     case 'rect':
       return { ...base, ...dimensions, type: 'rect', radius: Math.max(0, finite(value.radius)), color,
         strokeWidth: positive(value.strokeWidth, 2) };
+    case 'ink': {
+      const style = readInkStyle(value.style);
+      if (!style || !Array.isArray(value.points) || !value.points.length || value.points.length > MAX_INK_POINTS) return null;
+      const sourceWidth = finite(value.sourceWidth), sourceHeight = finite(value.sourceHeight);
+      const width = finite(value.width), height = finite(value.height);
+      if ([sourceWidth, sourceHeight, width, height].some((size) => size <= 0 || size > 10_000_000) ||
+          Math.abs(base.x) > 1_000_000_000 || Math.abs(base.y) > 1_000_000_000) return null;
+      const points = [];
+      for (const point of value.points) {
+        if (!isRecord(point)) return null;
+        const x = finite(point.x, -1), y = finite(point.y, -1), pressure = finite(point.pressure, -1);
+        if (x < 0 || x > sourceWidth || y < 0 || y > sourceHeight || pressure < 0 || pressure > 1) return null;
+        const tiltX = inkClamp(finite(point.tiltX), -90, 90);
+        const tiltY = inkClamp(finite(point.tiltY), -90, 90);
+        points.push({ x, y, pressure, ...(tiltX && { tiltX }), ...(tiltY && { tiltY }), ...(point.move === true && { move: true }) });
+      }
+      return { ...base, width, height, type: 'ink', sourceWidth, sourceHeight, points, style, ...(value.straight === true && { straight: true }) };
+    }
     case 'arrow': {
       const { startX, startY, endX, endY } = value;
       if (typeof startX !== 'number' || typeof startY !== 'number' ||

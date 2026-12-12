@@ -26,6 +26,8 @@ import { measureElementBounds } from './canvasGrouping';
 import { isDarkColor, resolveShapeColor } from './color';
 import { computeConnectorGeometry } from './connectorGeometry';
 import { PdfExportCancelled, type PdfExportProgress, type PdfExportResult } from './exportPdf';
+import { boundsIntersect } from './inkGeometry';
+import { drawVectorInk } from './exportInk';
 import { sanitizedNoteContent } from './noteHtml';
 
 export interface A4PdfExportOptions {
@@ -935,11 +937,14 @@ export async function exportA4SectionToPdf(
   // Bucket elements by page index once
   const elementsByPage = new Map<number, CanvasElement[]>();
   for (const el of section.elements) {
-    const idx = getElementPageIndex(measureElementBounds(el), allRects);
-    if (!selectedIndices.has(idx)) continue;
-    const list = elementsByPage.get(idx) ?? [];
-    list.push(el);
-    elementsByPage.set(idx, list);
+    const indices = el.type === 'ink'
+      ? allRects.filter((rect) => selectedIndices.has(rect.index) && boundsIntersect(el, rect)).map((rect) => rect.index)
+      : [getElementPageIndex(measureElementBounds(el), allRects)].filter((index) => selectedIndices.has(index));
+    for (const index of indices) {
+      const list = elementsByPage.get(index) ?? [];
+      list.push(el);
+      elementsByPage.set(index, list);
+    }
   }
 
   const first = selectedRects[0];
@@ -976,7 +981,9 @@ export async function exportA4SectionToPdf(
     const { imageData, textLayers } = await preloadPageAssets(pageElements, options.signal);
     assertLive(options.signal);
     for (const el of pageElements) {
-      if (el.type === 'rect') {
+      if (el.type === 'ink') {
+        drawVectorInk(doc, el, rect, MM_PER_PX, pageIsDark, GState);
+      } else if (el.type === 'rect') {
         drawVectorRect(doc, el, rect, pageIsDark, GState);
       } else if (el.type === 'arrow') {
         drawVectorArrow(doc, el, rect, pageIsDark);

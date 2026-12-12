@@ -8,6 +8,7 @@ import {
   type CanvasElement,
   type EditorWorkspaceLayout,
   type FolderColor,
+  type InkElement,
   type Notebook,
   type NotebookResource,
   type PageSettings,
@@ -305,6 +306,7 @@ interface NotesState {
 
   addElement: (element: CanvasElement, target?: StoreSectionTarget) => void;
   addElements: (elements: CanvasElement[], target?: StoreSectionTarget) => boolean;
+  replaceInkStrokes: (changes: ReadonlyMap<InkElement, readonly InkElement[]>, target: StoreSectionTarget) => boolean;
   updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo?: boolean, target?: StoreSectionTarget) => void;
   updateElementsBatch: (updates: Array<{ id: string; patch: Partial<CanvasElement> }>, commitUndo?: boolean, target?: StoreSectionTarget) => void;
   groupElements: (ids: string[], activeGroupId?: string | null, target?: StoreSectionTarget) => string | null;
@@ -1875,6 +1877,38 @@ export const useNotesStore = create<NotesState>()(
         return true;
       },
 
+      replaceInkStrokes: (changes, target) => {
+        if (!changes.size) return false;
+        const state = get();
+        const { notebookId, sectionId } = resolveSectionTarget(state, target);
+        const notebook = state.notebooks.find((item) => item.id === notebookId);
+        const section = notebook?.sections.find((item) => item.id === sectionId);
+        if (!notebook || !section) return false;
+
+        // Match the original objects so a gesture cannot overwrite changes from another pane.
+        let applied = false;
+        const elements = section.elements.flatMap((element) => {
+          const replacements = element.type === 'ink' ? changes.get(element) : undefined;
+          if (!replacements) return [element];
+          applied = true;
+          return [...replacements];
+        });
+        if (!applied) return false;
+
+        const nextElements = normalizeSectionGroups(elements);
+        const stack = state.undoStacks[section.id] ?? [];
+        set({
+          undoStacks: { ...state.undoStacks, [section.id]: [...stack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS) },
+          redoStacks: { ...state.redoStacks, [section.id]: [] },
+          notebooks: state.notebooks.map((item) => item === notebook ? {
+            ...item,
+            updatedAt: Date.now(),
+            sections: item.sections.map((part) => part === section ? { ...part, elements: nextElements } : part),
+          } : item),
+        });
+        return true;
+      },
+
       updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo = true, target) => {
         const state = get();
         const { notebookId: activeNotebookId, sectionId: activeSectionId } = resolveSectionTarget(state, target);
@@ -2569,6 +2603,7 @@ export const useNotesStore = create<NotesState>()(
         activeSectionId: s.activeSectionId,
         editorLayout: s.editorLayout,
       }),
+      // Version 10 adds the ink element. Older elements already match the current schema.
       migrate: (persisted) => {
         const state = persisted as Partial<Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' |
           'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId' | 'editorLayout'>> | undefined;

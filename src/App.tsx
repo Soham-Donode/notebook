@@ -13,6 +13,7 @@ import { PdfExportDialog } from './components/Screens/PdfExportDialog';
 import { SettingsDialog } from './components/Screens/SettingsDialog';
 import { PageSettingsDialog } from './components/Screens/PageSettingsDialog';
 import { Sidebar } from './components/Layout/Sidebar';
+import { DrawingToolbar } from './components/Layout/DrawingToolbar';
 import { FloatingToolbar } from './components/Layout/FloatingToolbar';
 import { EditorWorkspace } from './components/Workspace/EditorWorkspace';
 import { findLeaf, getAllLeaves, resolveActiveSelection } from './utils/editorLayout';
@@ -928,49 +929,36 @@ export default function App() {
                           }
                   }
                 >
-                  <motion.div
-                    id="canvas-work-area"
-                    className="board-controls"
-                    initial={reduceMotion ? false : { opacity: 0, y: -8 }}
-                    animate={
-                      isLeavingWorkspace
-                        ? reduceMotion
-                          ? { opacity: 0 }
-                          : { opacity: 0, y: -6 }
-                        : { opacity: 1, y: 0, transitionEnd: { transform: 'none' } }
-                    }
-                    transition={
-                      isLeavingWorkspace
-                        ? { duration: reduceMotion ? 0.12 : 0.15, ease: [0.32, 0, 0.67, 0] }
-                        : reduceMotion
-                          ? { duration: 0.16 }
-                          : { type: 'spring', bounce: 0, duration: 0.4, delay: 0.16 }
-                    }
-                  >
-                    <FloatingToolbar
-                      onNewNote={() => {
-                        const activeCtx = getActivePaneTarget();
-                        if (!activeCtx) return;
-                        const { x, y } = getCanvasCenter(activeCtx.viewport, activeCtx.paneId);
-                        handleDoubleClickCanvas(x - 160, y - 24, activeCtx.target);
-                      }}
-                      onAddDocumentClick={handleImportClick}
-                    />
-
-                    {isImporting && importProgress && (
-                      <div className="absolute bottom-8 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/10 bg-gray-900/90 px-5 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl animate-slide-up dark:bg-[#1E1E1E]/95 dark:text-gray-100">
-                        <span className="w-2 h-2 shrink-0 animate-ping rounded-full bg-white" />
-                        <span>
-                          {importProgress.done > 0
-                            ? `Importing page ${importProgress.done} of ${importProgress.total}…`
-                            : 'Importing document…'}
-                        </span>
-                      </div>
-                    )}
-                  </motion.div>
-
-                  {/* Recursive Split-View Editor Workspace */}
                   <EditorWorkspace
+                    renderTools={(docked) => (
+                      <motion.div
+                        className="board-tool-groups"
+                        initial={reduceMotion ? false : { opacity: 0, y: docked ? 0 : -8 }}
+                        animate={{
+                          opacity: isLeavingWorkspace ? 0 : 1,
+                          y: isLeavingWorkspace && !reduceMotion && !docked ? -6 : 0,
+                          transitionEnd: { transform: 'none' },
+                        }}
+                        transition={
+                          isLeavingWorkspace
+                            ? { duration: reduceMotion ? 0.12 : 0.15, ease: [0.32, 0, 0.67, 0] }
+                            : reduceMotion
+                            ? { duration: 0.16 }
+                            : { type: 'spring', bounce: 0, duration: 0.4, delay: 0.16 }
+                        }
+                      >
+                        <FloatingToolbar
+                          onNewNote={() => {
+                            const activeCtx = getActivePaneTarget();
+                            if (!activeCtx) return;
+                            const { x, y } = getCanvasCenter(activeCtx.viewport, activeCtx.paneId);
+                            handleDoubleClickCanvas(x - 160, y - 24, activeCtx.target);
+                          }}
+                          onAddDocumentClick={handleImportClick}
+                        />
+                        <DrawingToolbar docked={docked} />
+                      </motion.div>
+                    )}
                     onDoubleClickCanvas={handleDoubleClickCanvas}
                     onPageSettingsClick={(nbId, secId) =>
                       setPageSettingsTarget({ notebookId: nbId, sectionId: secId })
@@ -978,6 +966,19 @@ export default function App() {
                     onExportPdfClick={handleExportPdfClick}
                     onGoToLibrary={handleGoToLibrary}
                   />
+
+                  {isImporting && importProgress && (
+                    <div className="board-import-progress">
+                      <div role="status" className="flex items-center gap-3 rounded-full border border-white/10 bg-gray-900/90 px-5 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl animate-slide-up dark:bg-[#1E1E1E]/95 dark:text-gray-100">
+                        <span className="size-2 shrink-0 animate-ping rounded-full bg-white" />
+                        <span>
+                          {importProgress.done > 0
+                            ? `Importing page ${importProgress.done} of ${importProgress.total}…`
+                            : 'Importing document…'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </motion.main>
 
                 {/* Export section as PDF */}

@@ -15,8 +15,11 @@ async function loadModule(path, dependencies) {
   return exports;
 }
 
+const inkGeometry = await loadModule('../src/utils/inkGeometry.ts', {});
+const types = await loadModule('../src/types.ts', {});
 const { isRecord, readCanvasElement, parseClipboardElements } = await loadModule('../src/utils/elementInput.ts', {
   './noteHtml': {},
+  './inkGeometry': inkGeometry,
 });
 const { parseExternalUrl } = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
 const VALID_A4_STYLES = new Set(['blank', 'ruled', 'dotted', 'grid', 'realistic']);
@@ -32,7 +35,7 @@ const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive
     isTauriEnvironment: () => false,
     sanitizeKey: (key) => key.replace(/[^a-zA-Z0-9_-]/g, '_'),
   },
-  '../types': { SCHEMA_VERSION: 3 },
+  '../types': types,
   './a4Pages': {
     normalizeA4PageStyle: (val) => (typeof val === 'string' && VALID_A4_STYLES.has(val) ? val : 'blank'),
   },
@@ -188,4 +191,32 @@ test('archives and clipboard reject duplicate element IDs that would make bindin
   const data = { name: 'Duplicate IDs', sections: [{ elements: [shape, shape] }] };
   const archive = fflate.zipSync({ 'notebook.json': fflate.strToU8(JSON.stringify(data)) });
   await assert.rejects(importNotebookArchive(archive), /duplicate canvas item IDs/);
+});
+
+
+test('notebook archive and clipboard keep editable ink and regenerate imported IDs', async () => {
+  const ink = inkGeometry.createInkStroke([
+    { x: 25, y: 40, pressure: 0.25, tiltX: -20 },
+    { x: 150, y: 47, pressure: 0.95, tiltY: 45 },
+  ], { brush: 'fountain', color: '#1285ad', thickness: 6, opacity: 0.8 }, 23);
+  const notebook = { id: 'ink-book', name: 'Ink', sections: [
+    { id: 'ink-section', name: 'Handwriting', elements: [ink], viewport: { x: 0, y: 0, zoom: 1 } },
+  ] };
+  const archive = fflate.zipSync({ 'notebook.json': fflate.strToU8(JSON.stringify(notebook)) });
+  const first = await importNotebookArchive(archive);
+  const second = await importNotebookArchive(archive);
+  const restored = first.notebook.sections[0].elements[0];
+  assert.equal(first.imageCount, 0);
+  assert.notEqual(restored.id, ink.id);
+  assert.notEqual(restored.id, second.notebook.sections[0].elements[0].id);
+  assert.deepEqual({ ...restored, id: ink.id }, ink);
+  assert.deepEqual(parseClipboardElements(JSON.stringify([ink])), [ink]);
+});
+
+test('invalid ink is rejected at the import boundary', () => {
+  const ink = inkGeometry.createInkStroke([{ x: 14, y: 19, pressure: 0.5 }],
+    { brush: 'pen', color: 'auto', opacity: 1, thickness: 3 }, 1);
+  assert.equal(readCanvasElement({ ...ink, sourceWidth: 0 }), null);
+  assert.equal(readCanvasElement({ ...ink, points: [{ x: -1, y: 2, pressure: 0.5 }] }), null);
+  assert.equal(readCanvasElement({ ...ink, style: { ...ink.style, color: 'url(https://example.com)' } }), null);
 });

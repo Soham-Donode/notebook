@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export interface Notebook {
   id: string;
@@ -224,9 +224,40 @@ export interface RectElement extends BaseElement {
   strokeWidth: number;
 }
 
-export type CanvasElement = TextElement | PdfPageElement | ImageElement | ArrowElement | RectElement;
+export type InkBrush = 'pen' | 'fountain' | 'ballpoint' | 'pencil' | 'highlighter';
 
-export type ToolMode = 'select' | 'hand' | 'arrow' | 'rect' | 'ai-capture';
+export interface InkStyle {
+  brush: InkBrush;
+  color: string;
+  thickness: number;
+  opacity: number;
+}
+
+export interface InkPoint {
+  x: number;
+  y: number;
+  pressure: number;
+  tiltX?: number;
+  tiltY?: number;
+  /** Starts a separate subpath within a single editable stroke. */
+  move?: boolean;
+}
+
+export interface InkElement extends BaseElement {
+  type: 'ink';
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  points: InkPoint[];
+  style: InkStyle;
+  straight?: boolean;
+}
+
+export type CanvasElement = TextElement | PdfPageElement | ImageElement | ArrowElement | RectElement | InkElement;
+
+export type InkTool = 'ink' | 'ink-eraser' | 'ink-partial-eraser' | 'ink-lasso';
+export type ToolMode = 'select' | 'hand' | 'arrow' | 'rect' | 'ai-capture' | InkTool;
 
 /** Last-used text styling, applied to newly created notes. */
 export interface TextDefaults {

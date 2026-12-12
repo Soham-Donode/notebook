@@ -621,7 +621,12 @@ export function computeGroupResizeUpdates(
     const nextX = Math.round(newBox.x + (el.x - oldBox.x) * sx);
     const nextY = Math.round(newBox.y + (el.y - oldBox.y) * sy);
 
-    if (el.type === 'rect') {
+    if (el.type === 'ink') {
+      updates.push({
+        id: el.id,
+        patch: { x: nextX, y: nextY, width: Math.max(1, el.width * sx), height: Math.max(1, el.height * sy) },
+      });
+    } else if (el.type === 'rect') {
       updates.push({
         id: el.id,
         patch: {

@@ -41,6 +41,9 @@ import {
   isElementInGroup,
 } from '../../utils/canvasGrouping';
 import { resolveShapeColor, withAlpha } from '../../utils/color';
+import { isInkTool } from '../../utils/inkGeometry';
+import { toggleDrawingTool } from '../Layout/DrawingToolbar';
+import { InkInteraction, type InkNavigation } from './InkInteraction';
 import { WorldLayer } from './WorldLayer';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import {
@@ -118,6 +121,20 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     },
     [setPaneTabViewport, paneId, tabId]
   );
+
+  const navigateInk = useCallback(({ from, to, scale }: InkNavigation) => {
+    const box = containerRef.current?.getBoundingClientRect();
+    if (!box) return;
+    const old = viewportRef.current;
+    const zoom = clamp(old.zoom * scale, MIN_ZOOM, MAX_ZOOM);
+    const next = {
+      x: to.x - box.left - (from.x - box.left - old.x) * zoom / old.zoom,
+      y: to.y - box.top - (from.y - box.top - old.y) * zoom / old.zoom,
+      zoom,
+    };
+    viewportRef.current = next;
+    setViewport(next);
+  }, [setViewport]);
 
   // Pan interaction state
   const [isPanning, setIsPanning] = useState(false);
@@ -542,6 +559,9 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         } else if (k === 'v' || e.code === 'KeyV') {
           e.preventDefault();
           setActiveTool('select');
+        } else if (k === 'p' || e.code === 'KeyP') {
+          e.preventDefault();
+          toggleDrawingTool();
         } else if (k === 'a' || e.code === 'KeyA') {
           e.preventDefault();
           if (activeTool === 'arrow' && arrowDraftRef.current) {
@@ -561,6 +581,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         } else if (k === 't' || e.code === 'KeyT') {
           // T = Create new text element at viewport center and start typing
           e.preventDefault();
+          if (isInkTool(activeTool)) setActiveTool('select');
           const container = containerRef.current;
           if (container && onDoubleClickCanvas) {
             const { x, y } = getCanvasCenter(viewportRef.current, paneId);
@@ -686,6 +707,8 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
           setEditingId(null, paneId);
         } else if (selectedId || selectedIds.length > 0) {
           clearSelection(paneId);
+        } else if (isInkTool(activeTool)) {
+          setActiveTool('select');
         } else if (currentGroupId) {
           const currentSec = getPaneSectionImperative(notebookId, sectionId);
           const parentGroup = currentSec
@@ -1235,6 +1258,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
 
   // Click empty canvas: deselect and exit edit mode
   const handleCanvasClick = (e: React.MouseEvent) => {
+    if (isInkTool(activeTool)) return;
     if (justCommittedArrowRef.current) {
       justCommittedArrowRef.current = false;
       return;
@@ -1354,6 +1378,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
       onContextMenu={handleContextMenu}
       className={`relative w-full h-full overflow-hidden select-none outline-none ${cursorClass}`}
       data-paper={pagePaper}
+      data-ink-tool={isInkTool(activeTool) || undefined}
       style={gridStyle}
     >
       <WorldLayer viewport={viewport}>
@@ -1369,6 +1394,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         >
           {children}
         </div>
+        <InkInteraction navigate={navigateInk} spacePressed={isSpacePressed} />
         {arrowDraft && (() => {
           const { startX, startY, currentX, currentY, isFlipped, startBinding, endBinding } = arrowDraft;
           const dist = Math.hypot(currentX - startX, currentY - startY);

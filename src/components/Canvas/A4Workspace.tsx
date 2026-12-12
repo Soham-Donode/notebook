@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -54,6 +55,9 @@ import {
   ungroupSelection,
 } from '../../utils/elementActions';
 import { isDarkColor, resolveShapeColor, withAlpha } from '../../utils/color';
+import { isInkTool } from '../../utils/inkGeometry';
+import { toggleDrawingTool } from '../Layout/DrawingToolbar';
+import { InkInteraction, type InkNavigation } from './InkInteraction';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { A4PagePattern } from './A4PagePattern';
 import { A4PageThumbnailRail } from './A4PageThumbnailRail';
@@ -133,7 +137,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   const theme = useThemeStore((state) => state.theme);
   const appIsDark = theme === 'dark';
 
-  const baseA4Config = useMemo(() => getResolvedA4Config(activeSection), [activeSection]);
+  const rawConfig = activeSection?.a4Config;
+  const rawPages = activeSection?.a4Pages;
+  const baseA4Config = useMemo(() => getResolvedA4Config({ a4Config: rawConfig }), [rawConfig]);
   const a4Config = useMemo(
     () => ({
       ...baseA4Config,
@@ -141,10 +147,10 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     }),
     [baseA4Config, paneTab?.fitMode]
   );
-  const a4Pages = useMemo(() => getResolvedA4Pages(activeSection), [activeSection]);
+  const a4Pages = useMemo(() => getResolvedA4Pages({ a4Pages: rawPages }), [rawPages]);
   const pageRects = useMemo(
-    () => computeA4PageRects(a4Pages, a4Config),
-    [a4Pages, a4Config]
+    () => computeA4PageRects(a4Pages, baseA4Config),
+    [a4Pages, baseA4Config]
   );
   const docBounds = useMemo(() => getA4DocumentBounds(pageRects), [pageRects]);
 
@@ -263,6 +269,42 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     },
     [containerSize.width, docBounds.maxPageWidth, worldY, paneId, tabId, setPaneTabViewport]
   );
+
+  const pendingInkScroll = useRef<{ left: number; top: number; zoom: number } | null>(null);
+  const navigateInk = useCallback(({ from, to, scale }: InkNavigation) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const pending = pendingInkScroll.current;
+    const oldZoom = pending?.zoom ?? zoomRef.current;
+    const nextZoom = clamp(oldZoom * scale, MIN_ZOOM, MAX_ZOOM);
+    const left = pending?.left ?? el.scrollLeft;
+    const top = pending?.top ?? el.scrollTop;
+    if (!pending && nextZoom === oldZoom) {
+      el.scrollBy(from.x - to.x, from.y - to.y);
+      return;
+    }
+    const box = el.getBoundingClientRect();
+    const widthAt = (z: number) => Math.max(el.clientWidth, docBounds.maxPageWidth * z + A4_DOC_SIDE_PADDING * 2);
+    const anchorX = (left + from.x - box.left - widthAt(oldZoom) / 2) / oldZoom;
+    const anchorY = (top + from.y - box.top - worldY) / oldZoom;
+    const nextLeft = widthAt(nextZoom) / 2 + anchorX * nextZoom - (to.x - box.left);
+    const nextTop = worldY + anchorY * nextZoom - (to.y - box.top);
+    pendingInkScroll.current = { left: nextLeft, top: nextTop, zoom: nextZoom };
+    if (nextZoom !== oldZoom) {
+      if (a4Config.fitMode !== 'manual') setPaneTabFitMode(paneId, tabId, 'manual');
+      zoomRef.current = nextZoom;
+      syncViewportToStore(nextZoom);
+    }
+  }, [a4Config.fitMode, docBounds.maxPageWidth, paneId, tabId, setPaneTabFitMode, syncViewportToStore, worldY]);
+
+  useLayoutEffect(() => {
+    const pending = pendingInkScroll.current;
+    const el = containerRef.current;
+    if (!pending || pending.zoom !== zoom || !el) return;
+    pendingInkScroll.current = null;
+    el.scrollTo(pending.left, pending.top);
+    syncViewportToStore(zoom);
+  }, [syncViewportToStore, zoom]);
 
   // Apply fit-width / fit-page zoom on mount, container resize, or explicit fit triggers
   const applyFitMode = useCallback(
@@ -514,6 +556,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
         } else if (k === 'v' || e.code === 'KeyV') {
           e.preventDefault();
           setActiveTool('select');
+        } else if (k === 'p' || e.code === 'KeyP') {
+          e.preventDefault();
+          toggleDrawingTool();
         } else if (k === 'a' || e.code === 'KeyA') {
           e.preventDefault();
           if (activeTool === 'arrow' && arrowDraftRef.current) {
@@ -605,6 +650,8 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           setEditingId(null, paneId);
         } else if (selectedId || selectedIds.length > 0) {
           clearSelection(paneId);
+        } else if (isInkTool(activeTool)) {
+          setActiveTool('select');
         } else if (currentGroupId && activeSection) {
           const parent = getParentGroupId(activeSection.elements, currentGroupId);
           setActiveGroupId(parent, paneId);
@@ -1032,6 +1079,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
   );
 
   const handleCanvasClick = (e: React.MouseEvent) => {
+    if (isInkTool(activeTool)) return;
     if (justCommittedArrowRef.current) {
       justCommittedArrowRef.current = false;
       return;
@@ -1141,6 +1189,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       <div
         ref={setContainerRef}
         data-canvas-container="true"
+        data-ink-tool={isInkTool(activeTool) || undefined}
         tabIndex={-1}
         onClick={handleCanvasClick}
         onDoubleClick={handleDoubleClick}
@@ -1347,6 +1396,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
           >
             {children}
           </div>
+          <InkInteraction navigate={navigateInk} spacePressed={isSpacePressed} pages={pageRects} />
 
           {/* Live Connector Draft Preview */}
           {arrowDraft && (() => {
