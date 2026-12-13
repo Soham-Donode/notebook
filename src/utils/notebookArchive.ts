@@ -37,6 +37,7 @@ import {
 import { isRecord, readCanvasElement } from './elementInput';
 import { parseExternalUrl } from './resourceUrl';
 import { clamp, MAX_ZOOM, MIN_ZOOM } from './canvasMath';
+import { normalizeSectionGroupParents } from './sectionGroups';
 
 const ARCHIVE_FORMAT = 'notebook';
 const NOTEBOOK_ENTRY = 'notebook.json';
@@ -141,6 +142,9 @@ function collectImageKeys(notebook: Notebook): string[] {
       if (element.type === 'pdf-page' && typeof element.textKey === 'string' && element.textKey) {
         keys.add(element.textKey);
       }
+      if (element.type === 'audio' && typeof element.audioKey === 'string' && element.audioKey) {
+        keys.add(element.audioKey);
+      }
     }
   }
   return [...keys];
@@ -148,7 +152,13 @@ function collectImageKeys(notebook: Notebook): string[] {
 
 function createArchiveImagePath(key: string, used: Set<string>): string {
   const stem = sanitizeKey(key);
-  const ext = key.startsWith('pdftext:') ? 'json' : 'jpg';
+  const ext = key.startsWith('pdftext:')
+    ? 'json'
+    : key.startsWith('audio:m4a:')
+      ? 'm4a'
+      : key.startsWith('audio:webm:')
+        ? 'webm'
+        : 'jpg';
   let path = `images/${stem}.${ext}`;
   let suffix = 2;
   while (used.has(path)) {
@@ -198,9 +208,16 @@ function normaliseImportedNotebook(value: unknown): Notebook {
   }
 
   const rawSections = Array.isArray(value.sections) ? value.sections : [];
-  const sectionGroups = Array.isArray(value.sectionGroups) ? value.sectionGroups.filter(isRecord)
-    .flatMap(({ id, name, collapsed }) => typeof id === 'string' && id && typeof name === 'string' && name.trim()
-      ? [{ id, name: name.trim(), collapsed: collapsed === true }] : []) : [];
+  const sectionGroups = normalizeSectionGroupParents(
+    Array.isArray(value.sectionGroups) ? value.sectionGroups.filter(isRecord)
+      .flatMap(({ id, name, collapsed, parentId }) => typeof id === 'string' && id && typeof name === 'string' && name.trim()
+        ? [{
+            id,
+            name: name.trim(),
+            collapsed: collapsed === true,
+            ...(typeof parentId === 'string' && parentId && parentId !== id ? { parentId } : {}),
+          }] : []) : []
+  );
   const groupIds = new Set(sectionGroups.map((group) => group.id));
   const sections: Section[] = rawSections
     .filter(isRecord)
@@ -401,7 +418,13 @@ function findArchiveImage(
     if (fromManifest) return fromManifest;
   }
 
-  const ext = key.startsWith('pdftext:') ? 'json' : 'jpg';
+  const ext = key.startsWith('pdftext:')
+    ? 'json'
+    : key.startsWith('audio:m4a:')
+      ? 'm4a'
+      : key.startsWith('audio:webm:')
+        ? 'webm'
+        : 'jpg';
   const expected = `images/${sanitizeKey(key)}.${ext}`;
   const direct = findEntry(files, expected);
   if (direct) return direct;
@@ -417,6 +440,8 @@ function findArchiveImage(
 function newImageKey(oldKey: string): string {
   if (oldKey.startsWith('img:')) return `img:${crypto.randomUUID()}`;
   if (oldKey.startsWith('pdftext:')) return `pdftext:${crypto.randomUUID()}`;
+  if (oldKey.startsWith('audio:m4a:')) return `audio:m4a:${crypto.randomUUID()}`;
+  if (oldKey.startsWith('audio:webm:')) return `audio:webm:${crypto.randomUUID()}`;
   return `page:${crypto.randomUUID()}`;
 }
 
@@ -442,7 +467,10 @@ function regenerateNotebookIds(notebook: Notebook): {
     const id = crypto.randomUUID();
     groupIdMap.set(group.id, id);
     return { ...group, id };
-  });
+  })?.map((group) => ({
+    ...group,
+    parentId: group.parentId ? groupIdMap.get(group.parentId) : undefined,
+  }));
 
   const sections = notebook.sections.map((section) => {
     const elementIdMap = new Map<string, string>();
@@ -501,6 +529,17 @@ function regenerateNotebookIds(notebook: Notebook): {
             }
             return mapped;
           });
+        }
+
+        if (next.type === 'audio') {
+          if (typeof next.audioKey === 'string' && next.audioKey) {
+            let mappedAudio = imageKeyMap.get(next.audioKey);
+            if (!mappedAudio) {
+              mappedAudio = newImageKey(next.audioKey);
+              imageKeyMap.set(next.audioKey, mappedAudio);
+            }
+            next.audioKey = mappedAudio;
+          }
         }
 
         if (next.type === 'pdf-page' || next.type === 'image') {
@@ -740,7 +779,13 @@ export async function importNotebookArchive(
       continue;
     }
 
-    const mime = newKey.startsWith('pdftext:') ? 'application/json' : 'image/jpeg';
+    const mime = newKey.startsWith('pdftext:')
+      ? 'application/json'
+      : newKey.startsWith('audio:m4a:')
+        ? 'audio/mp4'
+        : newKey.startsWith('audio:webm:')
+          ? 'audio/webm'
+          : 'image/jpeg';
     const blob = new Blob([bytes], { type: mime });
     blobs.set(newKey, blob);
   }

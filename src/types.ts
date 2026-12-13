@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 12;
 
 export interface Notebook {
   id: string;
@@ -29,6 +29,8 @@ export interface SectionGroup {
   id: string;
   name: string;
   collapsed?: boolean;
+  /** Parent folder id, or `null`/`undefined` for a top-level folder. */
+  parentId?: string | null;
 }
 
 export type FolderColor = 'blue' | 'purple' | 'green' | 'pink' | 'amber';
@@ -201,6 +203,26 @@ export interface ImageElement extends BaseElement {
   borderColor?: string;
 }
 
+export type AudioFormat = 'webm' | 'm4a';
+
+/**
+ * A voice memo recorded in the app. The audio bytes live in IndexedDB/disk
+ * under `audioKey`; only the name, duration and waveform peaks are persisted
+ * with the notebook.
+ */
+export interface AudioElement extends BaseElement {
+  type: 'audio';
+  name: string;
+  width: number;
+  height: number;
+  /** `audio:webm:<uuid>` or `audio:m4a:<uuid>` — NOT a data URL. */
+  audioKey: string;
+  duration: number;
+  /** Normalised 0..1 waveform bars, rendered without decoding the audio. */
+  peaks: number[];
+  createdAt: number;
+}
+
 export type ConnectorRouting = 'curved' | 'straight' | 'orthogonal';
 export type ConnectorLineStyle = 'solid' | 'dashed' | 'dotted';
 export type ArrowHeadPosition = 'none' | 'start' | 'end' | 'both';
@@ -285,7 +307,14 @@ export interface InkElement extends BaseElement {
   straight?: boolean;
 }
 
-export type CanvasElement = TextElement | PdfPageElement | ImageElement | ArrowElement | RectElement | InkElement;
+export type CanvasElement =
+  | TextElement
+  | PdfPageElement
+  | ImageElement
+  | ArrowElement
+  | RectElement
+  | InkElement
+  | AudioElement;
 
 export type InkTool = 'ink' | 'ink-eraser' | 'ink-partial-eraser' | 'ink-lasso';
 export type ToolMode = 'select' | 'hand' | 'arrow' | 'rect' | 'ai-capture' | InkTool;

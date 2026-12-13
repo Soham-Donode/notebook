@@ -5,6 +5,7 @@ import type { jsPDF as JsPdfType } from 'jspdf';
 import { getPageBlob, getPageText } from '../store/imageStore';
 import {
   ArrowElement,
+  AudioElement,
   CanvasElement,
   ImageElement,
   PdfPageElement,
@@ -27,6 +28,7 @@ import { isDarkColor, resolveShapeColor } from './color';
 import { computeConnectorGeometry } from './connectorGeometry';
 import { PdfExportCancelled, type PdfExportProgress, type PdfExportResult } from './exportPdf';
 import { boundsIntersect } from './inkGeometry';
+import { formatAudioTime } from './audio';
 import { drawVectorInk } from './exportInk';
 import { sanitizedNoteContent } from './noteHtml';
 
@@ -382,6 +384,73 @@ function drawVectorRect(
     const lines = doc.splitTextToSize(el.label, maxTextW) as string[];
     const centerY = kind === 'callout' ? yMm + (hMm * 0.82) / 2 : yMm + hMm / 2;
     doc.text(lines, xMm + wMm / 2, centerY, { align: 'center', baseline: 'middle' });
+  }
+}
+
+/** Prints audio notes as a quiet card so the page never has an unexplained gap. */
+function drawVectorAudioPlaceholder(
+  doc: JsPdfType,
+  el: AudioElement,
+  rect: A4PageRect,
+  pageIsDark: boolean
+) {
+  const xMm = (el.x - rect.x) * MM_PER_PX;
+  const yMm = (el.y - rect.y) * MM_PER_PX;
+  const wMm = Math.max(8, el.width * MM_PER_PX);
+  const hMm = Math.max(4, el.height * MM_PER_PX);
+  const radiusMm = Math.min(3, hMm / 2);
+
+  if (pageIsDark) doc.setFillColor(40, 42, 49);
+  else doc.setFillColor(249, 247, 243);
+  doc.roundedRect(xMm, yMm, wMm, hMm, radiusMm, radiusMm, 'F');
+
+  const border = pageIsDark ? { r: 78, g: 82, b: 92 } : { r: 228, g: 224, b: 216 };
+  doc.setDrawColor(border.r, border.g, border.b);
+  doc.setLineWidth(0.18);
+  doc.roundedRect(xMm, yMm, wMm, hMm, radiusMm, radiusMm, 'S');
+
+  const playX = xMm + 4.2;
+  const playY = yMm + 4.2;
+  const playR = 2.2;
+  if (pageIsDark) doc.setFillColor(228, 231, 238);
+  else doc.setFillColor(36, 34, 32);
+  doc.circle(playX, playY, playR, 'F');
+  if (pageIsDark) doc.setTextColor(40, 42, 49);
+  else doc.setTextColor(249, 247, 243);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.4);
+  doc.text('▶', playX, playY + 0.1, { align: 'center', baseline: 'middle' });
+
+  const ink = pageIsDark ? { r: 240, g: 243, b: 248 } : { r: 36, g: 34, b: 32 };
+  const muted = pageIsDark ? { r: 168, g: 175, b: 188 } : { r: 120, g: 116, b: 110 };
+  const textX = playX + playR + 2;
+  const availableMm = Math.max(6, wMm - (textX - xMm) - 3);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(3.6 * PT_PER_PX);
+  doc.setTextColor(ink.r, ink.g, ink.b);
+  const nameLines = doc.splitTextToSize(el.name || 'Audio note', availableMm) as string[];
+  doc.text(nameLines[0] ?? 'Audio note', textX, yMm + 4.1, { baseline: 'middle' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(3 * PT_PER_PX);
+  doc.setTextColor(muted.r, muted.g, muted.b);
+  doc.text(`Audio note · ${formatAudioTime(el.duration)}`, textX, yMm + 7.4, {
+    baseline: 'middle',
+  });
+
+  const waveTop = yMm + hMm - 3.5;
+  const waveMax = Math.max(1.2, Math.min(3.4, hMm * 0.22));
+  const barCount = 26;
+  const barStep = 2.1;
+  const startX = xMm + 4.2;
+  doc.setDrawColor(muted.r, muted.g, muted.b);
+  doc.setLineWidth(0.5);
+  for (let index = 0; index < barCount; index += 1) {
+    const px = startX + index * barStep;
+    if (px > xMm + wMm - 3) break;
+    const peak = el.peaks[index * 3] ?? 0.2;
+    const heightMm = Math.max(0.35, peak * waveMax);
+    doc.line(px, waveTop - heightMm, px, waveTop + heightMm);
   }
 }
 
@@ -1109,6 +1178,8 @@ export async function exportA4SectionToPdf(
         drawVectorArrow(doc, el, rect, pageIsDark);
       } else if (el.type === 'text') {
         drawVectorTextElement(doc, el, rect, pageIsDark);
+      } else if (el.type === 'audio') {
+        drawVectorAudioPlaceholder(doc, el, rect, pageIsDark);
       } else if (el.type === 'image' || el.type === 'pdf-page') {
         const asset = el.imageKey ? imageData.get(el.imageKey) : undefined;
         const xMm = (el.x - rect.x) * MM_PER_PX;

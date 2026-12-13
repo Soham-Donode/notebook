@@ -2,7 +2,8 @@
 name = "notebook"
 version = "0.1.0"
 description = "An infinite-canvas notebook for notes, documents and ideas"
-authors = ["Notebook contributors"]
+authors = ["Soham Donode and Notebook contributors"]
+license = "GPL-3.0-only"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

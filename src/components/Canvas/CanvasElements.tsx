@@ -19,6 +19,7 @@ import { InkStrokeCard } from './InkStrokeCard';
 import { ImageCard } from './ImageCard';
 import { ArrowCard } from './ArrowCard';
 import { RectCard } from './RectCard';
+import { AudioCard } from './AudioCard';
 import { GroupSelectionOverlay } from './GroupSelectionOverlay';
 import { AlignmentGuidesOverlay } from './AlignmentGuidesOverlay';
 import { ConnectorHandlesOverlay } from './ConnectorHandlesOverlay';
@@ -89,6 +90,9 @@ const CanvasElementsInner = ({ onDoubleClickCanvas }: CanvasElementsProps) => {
     if (el.type === 'ink') {
       const dark = paper ? paper.dark[getElementPageIndex(measureElementBounds(el), paper.rects)] ?? false : appIsDark;
       return <InkStrokeCard key={el.id} stroke={el} dark={dark} />;
+    }
+    if (el.type === 'audio') {
+      return <AudioCard key={el.id} element={el} />;
     }
     return null;
   }), [visibleElements, handleDoubleClickLocked, paper, appIsDark]);

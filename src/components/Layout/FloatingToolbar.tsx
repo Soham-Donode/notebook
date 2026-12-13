@@ -3,6 +3,7 @@ import { type FC, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   Paperclip,
   Hand,
+  MicrophoneIcon,
   MousePointer2,
   CornerUpRight,
   SquarePen,
@@ -18,6 +19,7 @@ interface FloatingToolbarProps {
   onAddDocumentClick: () => void;
   onNewNote: () => void;
   onInsertStickyNote?: (preset: StickyNotePreset) => void;
+  onRecordAudio?: () => void;
 }
 
 const floatingButton = 'app-control board-button flex shrink-0 items-center justify-center rounded-full';
@@ -29,6 +31,7 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   onAddDocumentClick,
   onNewNote,
   onInsertStickyNote,
+  onRecordAudio,
 }) => {
   const activeTool = useUiStore((state) => state.activeTool);
   const setActiveTool = useUiStore((state) => state.setActiveTool);
@@ -98,6 +101,17 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <SquarePen size={iconSize} />
       </button>
+      {onRecordAudio && (
+        <button
+          type="button"
+          className={buttonClass}
+          title="Audio note — record a voice memo"
+          aria-label="Record audio note"
+          onClick={onRecordAudio}
+        >
+          <MicrophoneIcon size={iconSize} />
+        </button>
+      )}
       {onInsertStickyNote && (
         <button
           ref={stickyBtnRef}

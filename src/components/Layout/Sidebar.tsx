@@ -3,6 +3,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useMemo,
 } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
@@ -18,21 +19,29 @@ import {
   Pencil,
   Search,
   Folder,
+  FolderOpen,
   Copy,
   FolderPlus,
   ChevronRight,
   Star,
+  Ungroup,
 } from '../Common/Icons';
 import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
 import { LiquidGlassSelect } from '../Common/LiquidGlassSelect';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { formatShortcut, useSettingsStore } from '../../store/useSettingsStore';
-import { Section } from '../../types';
+import { Section, type SectionGroup } from '../../types';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
-import { groupSections, type SectionDropTarget } from '../../utils/sectionGroups';
+import {
+  groupSectionFolders,
+  groupSections,
+  normalizeSectionGroupParents,
+  type GroupDropTarget,
+  type SectionDropTarget,
+} from '../../utils/sectionGroups';
 
 const compactSidebar = '(max-width: 760px)';
 
@@ -120,7 +129,12 @@ export const Sidebar: FC<SidebarProps> = ({
   const [editingName, setEditingName] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
   const [sectionOptions, setSectionOptions] = useState<string | null>(null);
-  const [groupEditor, setGroupEditor] = useState<{ id?: string; sectionId?: string; name: string } | null>(null);
+  const [groupEditor, setGroupEditor] = useState<{
+    id?: string;
+    sectionId?: string;
+    parentId?: string | null;
+    name: string;
+  } | null>(null);
   const folderNameInput = useRef<HTMLInputElement>(null);
 
   // Confirmation dialog state for deleting sections or notebooks
@@ -143,7 +157,22 @@ export const Sidebar: FC<SidebarProps> = ({
   const suppressSectionClickRef = useRef(false);
   const sectionListRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => () => cancelSectionDragRef.current?.(), [activeNotebookId, isSidebarOpen]);
+  const [groupDrag, setGroupDrag] = useState<{
+    groupId: string;
+    name: string;
+    pointerY: number;
+    grabOffsetY: number;
+    ghostLeft: number;
+    ghostWidth: number;
+    ghostHeight: number;
+    target: GroupDropTarget | null;
+  } | null>(null);
+  const cancelGroupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    cancelSectionDragRef.current?.();
+    cancelGroupDragRef.current?.();
+  }, [activeNotebookId, isSidebarOpen]);
 
   const handleSectionPointerDown = (event: React.PointerEvent<HTMLDivElement>, section: Section) => {
     if (event.button !== 0 || !event.isPrimary || editingSectionId === section.id) return;
@@ -232,15 +261,128 @@ export const Sidebar: FC<SidebarProps> = ({
     window.addEventListener('keydown', escape, true);
   };
 
+  /**
+   * Folder drag: dropping on a folder (its header or its children area) nests
+   * the folder inside it; dropping on the root area moves it back to the top.
+   */
+  const handleGroupPointerDown = (event: React.PointerEvent<HTMLDivElement>, group: SectionGroup) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+
+    const source = event.target as Element;
+    if (source.closest('[data-section-options], input, textarea')) return;
+
+    const list = sectionListRef.current;
+    if (!list) return;
+
+    const { pointerId, clientX: startX, clientY: startY } = event;
+    const rect = event.currentTarget.getBoundingClientRect();
+    let started = false;
+
+    const findTarget = (x: number, y: number): GroupDropTarget | null => {
+      const hit = document.elementFromPoint(x, y);
+      const destination = hit?.closest<HTMLElement>('[data-section-destination]');
+      if (!destination || !list.contains(destination)) return null;
+      return { parentId: destination.dataset.sectionDestination || undefined };
+    };
+
+    const onMove = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const { clientX, clientY } = pointer;
+      if (!started && Math.hypot(clientX - startX, clientY - startY) < 4) return;
+      started = true;
+      suppressSectionClickRef.current = true;
+      pointer.preventDefault();
+
+      const bounds = list.getBoundingClientRect();
+      const edge = 36;
+      if (clientY < bounds.top + edge) list.scrollTop -= 12;
+      else if (clientY > bounds.bottom - edge) list.scrollTop += 12;
+
+      setGroupDrag({
+        groupId: group.id,
+        name: group.name,
+        pointerY: clientY,
+        grabOffsetY: startY - rect.top,
+        ghostLeft: rect.left + clientX - startX,
+        ghostWidth: rect.width,
+        ghostHeight: rect.height,
+        target: findTarget(clientX, clientY),
+      });
+    };
+
+    const finish = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== pointerId) return;
+      const target = started && pointer.type === 'pointerup' ? findTarget(pointer.clientX, pointer.clientY) : null;
+      cancel();
+      if (target && activeNotebookId && useNotesStore.getState().activeNotebookId === activeNotebookId) {
+        useNotesStore.getState().moveSectionGroup(activeNotebookId, group.id, target.parentId);
+      }
+    };
+
+    const escape = (key: KeyboardEvent) => {
+      if (started && key.key === 'Escape') {
+        key.stopPropagation();
+        cancel();
+      }
+    };
+
+    const cancel = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('keydown', escape, true);
+      cancelGroupDragRef.current = null;
+      setGroupDrag(null);
+      window.setTimeout(() => { suppressSectionClickRef.current = false; }, 0);
+    };
+
+    cancelGroupDragRef.current?.();
+    cancelGroupDragRef.current = cancel;
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('keydown', escape, true);
+  };
+
   const notebookSections = activeNotebook?.sections ?? [];
   const draggedSection = sectionDrag
     ? notebookSections.find((sec) => sec.id === sectionDrag.sectionId) ?? null
     : null;
-  const sectionGroups = activeNotebook?.sectionGroups ?? [];
+  const sectionGroups = useMemo(
+    () => normalizeSectionGroupParents(activeNotebook?.sectionGroups ?? []),
+    [activeNotebook?.sectionGroups]
+  );
   const { ungrouped, byGroup } = groupSections(notebookSections, sectionGroups);
+  const groupsByParent = useMemo(() => groupSectionFolders(sectionGroups), [sectionGroups]);
+  const groupDepth = (groupId: string): number => {
+    const byId = new Map(sectionGroups.map((group) => [group.id, group]));
+    const seen = new Set<string>();
+    let depth = 0;
+    let current = byId.get(groupId)?.parentId ?? undefined;
+    while (current && !seen.has(current) && depth < 32) {
+      seen.add(current);
+      depth += 1;
+      current = byId.get(current)?.parentId ?? undefined;
+    }
+    return depth;
+  };
   const dropTarget = sectionDrag?.target;
-  const dropOnRoot = dropTarget && !dropTarget.rowId && !dropTarget.groupId;
+  const dropOnRoot = Boolean(
+    (dropTarget && !dropTarget.rowId && !dropTarget.groupId) ||
+    (groupDrag?.target && !groupDrag.target.parentId)
+  );
   const optionsSection = notebookSections.find((section) => section.id === sectionOptions);
+
+  const editorParentId = groupEditor
+    ? groupEditor.id
+      ? groupEditor.parentId ?? undefined
+      : groupEditor.parentId ?? (groupEditor.sectionId
+        ? notebookSections.find((section) => section.id === groupEditor.sectionId)?.groupId
+        : undefined)
+    : undefined;
+  const editorParentName = editorParentId
+    ? sectionGroups.find((group) => group.id === editorParentId)?.name
+    : undefined;
 
   useEffect(() => {
     if (editingSectionId && renameInputRef.current) {
@@ -347,6 +489,88 @@ export const Sidebar: FC<SidebarProps> = ({
           <MoreHorizontal size={15} />
         </button>}
       </div>
+    );
+  };
+
+  const groupContainsActive = (group: SectionGroup): boolean => {
+    if ((byGroup.get(group.id) ?? []).some((section) => section.id === activeSectionId)) return true;
+    return (groupsByParent.get(group.id) ?? []).some(groupContainsActive);
+  };
+
+  const renderGroup = (group: SectionGroup) => {
+    const members = byGroup.get(group.id) ?? [];
+    const childGroups = groupsByParent.get(group.id) ?? [];
+    const containsActive = groupContainsActive(group);
+    const sectionDropActive = !group.collapsed &&
+      ((dropTarget?.groupId === group.id && !dropTarget.rowId) ||
+        (groupDrag?.target?.parentId === group.id));
+    const toggleCollapsed = () => {
+      if (!activeNotebookId) return;
+      useNotesStore.getState().updateSectionGroup(activeNotebookId, group.id, {
+        collapsed: !group.collapsed,
+      });
+    };
+
+    return (
+      <section
+        key={group.id}
+        aria-label={group.name}
+        className="sidebar-section-group"
+        data-group-id={group.id}
+        data-group-current={containsActive}
+      >
+        <div
+          className="sidebar-group-header sidebar-drop-area group"
+          data-section-destination={group.id}
+          data-drop-active={sectionDropActive}
+          onPointerDown={(event) => handleGroupPointerDown(event, group)}
+        >
+          <button
+            type="button"
+            className="sidebar-group-toggle"
+            aria-label={group.collapsed ? `Expand ${group.name}` : `Collapse ${group.name}`}
+            aria-expanded={!group.collapsed}
+            onClick={toggleCollapsed}
+          >
+            <ChevronRight
+              size={12}
+              aria-hidden="true"
+              className={`shrink-0 transition-transform duration-150 ${group.collapsed ? '' : 'rotate-90'}`}
+            />
+          </button>
+          <button
+            type="button"
+            aria-expanded={!group.collapsed}
+            aria-description={group.collapsed && containsActive ? 'Contains the active section' : undefined}
+            className="sidebar-group-name"
+            onClick={toggleCollapsed}
+          >
+            <span className="sidebar-group-icon" aria-hidden="true">
+              {group.collapsed ? <Folder size={15} /> : <FolderOpen size={15} />}
+            </span>
+            <span className="truncate">{group.name}</span>
+          </button>
+          <button
+            type="button"
+            aria-label={`Edit folder ${group.name}`}
+            title="Folder options"
+            onClick={(event) => { event.stopPropagation(); setGroupEditor(group); }}
+            className={`${iconButton} sidebar-group-options`}
+          >
+            <MoreHorizontal size={13} />
+          </button>
+        </div>
+
+        {!group.collapsed && (
+          <div className="sidebar-group-children" data-section-destination={group.id}>
+            {childGroups.map(renderGroup)}
+            {members.map(renderSection)}
+            {members.length === 0 && childGroups.length === 0 && (
+              <p className="sidebar-group-empty">Drop sections or folders here</p>
+            )}
+          </div>
+        )}
+      </section>
     );
   };
 
@@ -541,8 +765,8 @@ export const Sidebar: FC<SidebarProps> = ({
           {/* Section list label */}
           <div ref={sectionListRef} className="sidebar-content">
             <div className="sidebar-label sidebar-drop-area" data-section-destination=""
-              data-drop-active={Boolean(dropOnRoot)}>
-              <span>{sectionDrag && draggedSection?.groupId ? 'Drop here to ungroup' : 'Sections'}</span>
+              data-drop-active={dropOnRoot}>
+              <span>{groupDrag ? 'Drop here for top level' : sectionDrag && draggedSection?.groupId ? 'Drop here to ungroup' : 'Sections'}</span>
               <div className="flex items-center gap-0.5">
                 <button type="button" title="New section folder" aria-label="New section folder"
                   onClick={() => setGroupEditor({ name: '' })} className={iconButton}>
@@ -555,39 +779,8 @@ export const Sidebar: FC<SidebarProps> = ({
               </div>
             </div>
 
-            <div className="space-y-0.5">
-              {sectionGroups.map((group) => {
-                const members = byGroup.get(group.id) ?? [];
-                const containsActive = members.some((section) => section.id === activeSectionId);
-                return (
-                  <section key={group.id} aria-label={group.name} className="sidebar-section-group"
-                    data-section-destination={group.id} data-group-current={containsActive}>
-                    <div className="sidebar-group-header sidebar-drop-area group"
-                      data-drop-active={dropTarget?.groupId === group.id && !dropTarget.rowId}>
-                      <button type="button" aria-expanded={!group.collapsed}
-                        aria-description={group.collapsed && containsActive ? 'Contains the active section' : undefined}
-                        className="sidebar-group-name"
-                        onClick={() => activeNotebookId && useNotesStore.getState().updateSectionGroup(
-                          activeNotebookId, group.id, { collapsed: !group.collapsed }
-                        )}
-                        onContextMenu={(event) => { event.preventDefault(); setGroupEditor(group); }}>
-                        <span className="truncate">{group.name}</span>
-                        <ChevronRight size={12} aria-hidden="true"
-                          className={group.collapsed ? 'shrink-0' : 'shrink-0 rotate-90'} />
-                      </button>
-                      <button type="button" aria-label={`Edit folder ${group.name}`} title="Edit section folder"
-                        onClick={() => setGroupEditor(group)}
-                        className={`${iconButton} sidebar-group-options`}>
-                        <MoreHorizontal size={13} />
-                      </button>
-                    </div>
-                    {!group.collapsed && <div className="space-y-0.5 ps-1.5">
-                      {members.length ? members.map(renderSection) :
-                        <p className="sidebar-group-empty">Drop sections here</p>}
-                    </div>}
-                  </section>
-                );
-              })}
+            <div className="sidebar-tree">
+              {(groupsByParent.get('') ?? []).map(renderGroup)}
               <div className="space-y-0.5" data-section-destination="">
                 {ungrouped.map(renderSection)}
               </div>
@@ -608,7 +801,11 @@ export const Sidebar: FC<SidebarProps> = ({
                   activeNotebookId, optionsSection.id, event.target.value || undefined
                 )}>
                 <option value="">Ungrouped</option>
-                {sectionGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                {sectionGroups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {`${'— '.repeat(groupDepth(group.id))}${group.name}`}
+                  </option>
+                ))}
               </select>
               <ChevronsUpDown size={13} aria-hidden="true" />
             </span>
@@ -665,8 +862,13 @@ export const Sidebar: FC<SidebarProps> = ({
         </PreferencesDialog>
       )}
       {groupEditor && activeNotebookId && (
-        <PreferencesDialog title={groupEditor.id ? 'Edit folder' : 'New folder'}
-          subtitle={groupEditor.id ? 'Rename it or ungroup its sections.' : 'Organize related sections in one place.'}
+        <PreferencesDialog title={groupEditor.id ? 'Edit folder' : editorParentName ? 'New subfolder' : 'New folder'}
+          subtitle={groupEditor.id
+            ? 'Rename it, add a subfolder, or move its contents up a level.'
+            : editorParentName
+              ? `Create a folder inside “${editorParentName}”.`
+              : 'Organize related sections and folders into a collapsible folder.'}
+          icon={<FolderOpen size={17} />}
           compact className="folder-editor-dialog"
           initialFocusRef={folderNameInput} onClose={() => setGroupEditor(null)}>
           <form className="folder-editor-form" onSubmit={(event) => {
@@ -674,30 +876,72 @@ export const Sidebar: FC<SidebarProps> = ({
             const trimmed = groupEditor.name.trim();
             if (groupEditor.id && !trimmed) return;
             const store = useNotesStore.getState();
-            if (groupEditor.id) store.updateSectionGroup(activeNotebookId, groupEditor.id, { name: trimmed });
-            else store.createSectionGroup(activeNotebookId, trimmed || 'Untitled folder', groupEditor.sectionId);
+            if (groupEditor.id) {
+              store.updateSectionGroup(activeNotebookId, groupEditor.id, { name: trimmed });
+            } else {
+              const sectionParent = groupEditor.sectionId
+                ? notebookSections.find((section) => section.id === groupEditor.sectionId)?.groupId
+                : undefined;
+              store.createSectionGroup(
+                activeNotebookId,
+                trimmed || 'Untitled folder',
+                groupEditor.sectionId,
+                groupEditor.parentId ?? sectionParent
+              );
+            }
             setGroupEditor(null);
           }}>
-            <label className="block">
-              <span className="folder-editor-label">Folder name</span>
+            <label className="folder-editor-field">
+              <span className="folder-editor-field-head">
+                <span className="folder-editor-label">Folder name</span>
+                <span className="folder-editor-location">
+                  <Folder size={12} aria-hidden="true" />
+                  <span className="truncate">
+                    {editorParentName ? `Inside ${editorParentName}` : 'Top level'}
+                  </span>
+                </span>
+              </span>
               <input ref={folderNameInput} value={groupEditor.name} placeholder="Untitled folder"
-                className="folder-editor-input"
+                className="folder-editor-input" spellCheck={false} autoComplete="off"
+                aria-label="Folder name"
                 onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
             </label>
             <div className="folder-editor-actions">
-              {groupEditor.id && <button type="button"
-                className="folder-editor-ungroup app-control"
-                onClick={() => {
-                  if (groupEditor.id) useNotesStore.getState().removeSectionGroup(activeNotebookId, groupEditor.id);
-                  setGroupEditor(null);
-                }}>Ungroup</button>}
-              <button type="button" className="folder-editor-cancel app-control" onClick={() => setGroupEditor(null)}>
-                Cancel
-              </button>
-              <button type="submit" className="folder-editor-save"
-                disabled={Boolean(groupEditor.id) && !groupEditor.name.trim()}>
-                {groupEditor.id ? 'Save changes' : 'Create folder'}
-              </button>
+              {groupEditor.id && (
+                <div className="folder-editor-actions-start">
+                  <button type="button" className="folder-editor-secondary app-control"
+                    onClick={() => {
+                      const folderId = groupEditor.id;
+                      if (!folderId) return;
+                      const trimmed = groupEditor.name.trim();
+                      if (trimmed) {
+                        useNotesStore.getState().updateSectionGroup(activeNotebookId, folderId, { name: trimmed });
+                      }
+                      setGroupEditor({ name: '', parentId: folderId });
+                    }}>
+                    <FolderPlus size={14} aria-hidden="true" />
+                    New subfolder
+                  </button>
+                  <button type="button"
+                    className="folder-editor-secondary folder-editor-secondary-danger app-control"
+                    onClick={() => {
+                      if (groupEditor.id) useNotesStore.getState().removeSectionGroup(activeNotebookId, groupEditor.id);
+                      setGroupEditor(null);
+                    }}>
+                    <Ungroup size={14} aria-hidden="true" />
+                    Ungroup
+                  </button>
+                </div>
+              )}
+              <div className="folder-editor-actions-end">
+                <button type="button" className="folder-editor-cancel app-control" onClick={() => setGroupEditor(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="folder-editor-save"
+                  disabled={Boolean(groupEditor.id) && !groupEditor.name.trim()}>
+                  {groupEditor.id ? 'Save' : 'Create folder'}
+                </button>
+              </div>
             </div>
           </form>
         </PreferencesDialog>
@@ -716,6 +960,22 @@ export const Sidebar: FC<SidebarProps> = ({
         >
           <Layers size={14} className="text-gray-400 dark:text-gray-500 shrink-0" />
           <span className="truncate text-xs font-medium">{draggedSection.name}</span>
+        </div>
+      )}
+
+      {/* Dragged folder ghost */}
+      {groupDrag && (
+        <div
+          className="fixed z-[9999] pointer-events-none rounded-xl px-3 flex items-center gap-2.5 text-xs font-medium bg-white dark:bg-[#2F2F2F] text-gray-900 dark:text-gray-100 shadow-[0_10px_28px_rgba(0,0,0,0.18)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.5)] border border-black/[0.06] dark:border-white/[0.1] scale-[1.02]"
+          style={{
+            left: groupDrag.ghostLeft,
+            top: groupDrag.pointerY - groupDrag.grabOffsetY,
+            width: groupDrag.ghostWidth,
+            height: groupDrag.ghostHeight,
+          }}
+        >
+          <FolderOpen size={14} className="shrink-0 text-[var(--ui-accent)]" />
+          <span className="truncate text-xs font-medium">{groupDrag.name}</span>
         </div>
       )}
 

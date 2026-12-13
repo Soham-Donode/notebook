@@ -61,7 +61,12 @@ import {
 } from '../services/storageService.ts';
 import { useUiStore } from './useUiStore.ts';
 import { deleteCachedPageImage, getPageBlob } from './imageStore';
-import { moveSectionToGroup, type SectionDropTarget } from '../utils/sectionGroups.ts';
+import {
+  moveSectionGroup as moveSectionGroupInTree,
+  moveSectionToGroup,
+  removeSectionGroupFromList,
+  type SectionDropTarget,
+} from '../utils/sectionGroups.ts';
 import {
   groupElementsInList,
   isElementInGroup,
@@ -266,8 +271,9 @@ interface NotesState {
   ) => boolean;
   renameSection: (notebookId: string, sectionId: string, name: string) => void;
   moveSection: (notebookId: string, sectionId: string, target: SectionDropTarget) => void;
-  createSectionGroup: (notebookId: string, name: string, sectionId?: string) => void;
-  updateSectionGroup: (notebookId: string, groupId: string, patch: Partial<Pick<SectionGroup, 'name' | 'collapsed'>>) => void;
+  createSectionGroup: (notebookId: string, name: string, sectionId?: string, parentId?: string) => void;
+  updateSectionGroup: (notebookId: string, groupId: string, patch: Partial<Pick<SectionGroup, 'name' | 'collapsed' | 'parentId'>>) => void;
+  moveSectionGroup: (notebookId: string, groupId: string, parentId?: string) => void;
   removeSectionGroup: (notebookId: string, groupId: string) => void;
   setSectionGroup: (notebookId: string, sectionId: string, groupId?: string) => void;
   deleteSection: (notebookId: string, sectionId: string) => Promise<void>;
@@ -1221,13 +1227,14 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      createSectionGroup: (notebookId, name, sectionId) => {
+      createSectionGroup: (notebookId, name, sectionId, parentId) => {
         const trimmed = name.trim();
         if (!trimmed) return;
-        const group = { id: crypto.randomUUID(), name: trimmed };
+        const group = { id: crypto.randomUUID(), name: trimmed, parentId };
         set((state) => ({
           notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
             ...notebook,
+            updatedAt: Date.now(),
             // The saved array is the creation order, including for older notebooks.
             sectionGroups: [...(notebook.sectionGroups ?? []), group],
             sections: sectionId ? notebook.sections.map((section) =>
@@ -1240,21 +1247,40 @@ export const useNotesStore = create<NotesState>()(
       updateSectionGroup: (notebookId, groupId, patch) => set((state) => ({
         notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
           ...notebook,
+          updatedAt: Date.now(),
           sectionGroups: notebook.sectionGroups?.map((group) => group.id !== groupId ? group : {
             ...group,
             name: patch.name?.trim() || group.name,
             collapsed: patch.collapsed ?? group.collapsed,
+            parentId: patch.parentId !== undefined ? patch.parentId ?? undefined : group.parentId,
           }),
         }),
       })),
 
+      moveSectionGroup: (notebookId, groupId, parentId) => set((state) => ({
+        notebooks: state.notebooks.map((notebook) => {
+          if (notebook.id !== notebookId) return notebook;
+          const sectionGroups = notebook.sectionGroups ?? [];
+          const nextGroups = moveSectionGroupInTree(sectionGroups, groupId, parentId);
+          if (nextGroups === sectionGroups) return notebook;
+          return { ...notebook, updatedAt: Date.now(), sectionGroups: nextGroups };
+        }),
+      })),
+
       removeSectionGroup: (notebookId, groupId) => set((state) => ({
-        notebooks: state.notebooks.map((notebook) => notebook.id !== notebookId ? notebook : {
-          ...notebook,
-          sectionGroups: notebook.sectionGroups?.filter((group) => group.id !== groupId),
-          sections: notebook.sections.map((section) =>
-            section.groupId === groupId ? { ...section, groupId: undefined } : section
-          ),
+        notebooks: state.notebooks.map((notebook) => {
+          if (notebook.id !== notebookId) return notebook;
+          const { sections, groups } = removeSectionGroupFromList(
+            notebook.sections,
+            notebook.sectionGroups ?? [],
+            groupId
+          );
+          return {
+            ...notebook,
+            updatedAt: Date.now(),
+            sectionGroups: groups,
+            sections,
+          };
         }),
       })),
 
@@ -2603,7 +2629,7 @@ export const useNotesStore = create<NotesState>()(
         activeSectionId: s.activeSectionId,
         editorLayout: s.editorLayout,
       }),
-      // Version 10 adds the ink element. Older elements already match the current schema.
+      // Version 12 adds audio notes and nested section folders. Older data stays valid.
       migrate: (persisted) => {
         const state = persisted as Partial<Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' |
           'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId' | 'editorLayout'>> | undefined;

@@ -294,5 +294,7 @@ export function getElementLabelPreview(element: CanvasElement): string {
       return element.label ? `Arrow: ${element.label}` : 'Connector arrow';
     case 'ink':
       return 'Handwriting / Ink stroke';
+    case 'audio':
+      return element.name || 'Audio note';
   }
 }

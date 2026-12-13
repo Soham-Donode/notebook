@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import { sanitizedNoteContent } from './noteHtml';
 import { inkClamp, MAX_INK_POINTS, readInkStyle } from './inkGeometry';
+import { clampAudioPeaks, isAudioKey } from './audio';
 
 function clampUnit(value: unknown, fallback = 0.5): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -125,6 +126,23 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
         points.push({ x, y, pressure, ...(tiltX && { tiltX }), ...(tiltY && { tiltY }), ...(point.move === true && { move: true }) });
       }
       return { ...base, width, height, type: 'ink', sourceWidth, sourceHeight, points, style, ...(value.straight === true && { straight: true }) };
+    }
+    case 'audio': {
+      const audioKey = string(value.audioKey);
+      if (!isAudioKey(audioKey)) return null;
+      const rawName = typeof value.name === 'string' ? value.name.trim().slice(0, 200) : '';
+      const duration = finite(value.duration);
+      return {
+        ...base,
+        type: 'audio',
+        width: positive(value.width, 328),
+        height: positive(value.height, 124),
+        name: rawName || 'Audio note',
+        audioKey,
+        duration: Math.max(0, Math.min(duration, 24 * 60 * 60)),
+        peaks: clampAudioPeaks(value.peaks),
+        createdAt: finite(value.createdAt, Date.now()),
+      };
     }
     case 'arrow': {
       const { startX, startY, endX, endY } = value;

@@ -49,6 +49,8 @@ export function buildWorkspaceIndex(notebooks: Notebook[], activeNotebookId: str
           items.push({ ...target, type: 'document', title: `${element.pdfName} · Page ${element.pageNumber}` });
         } else if (element.type === 'image') {
           items.push({ ...target, type: 'document', title: element.name });
+        } else if (element.type === 'audio') {
+          items.push({ ...target, type: 'document', title: element.name, body: 'audio note voice memo' });
         }
       }
     }

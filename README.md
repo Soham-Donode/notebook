@@ -3,6 +3,9 @@
   <h1>Notebook</h1>
   <p>A local-first desktop notebook with an infinite canvas and printable A4 pages.</p>
   <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GNU GPL v3.0"></a>
+  </p>
+  <p>
     <a href="#install">Install</a> ·
     <a href="#quick-start">Quick start</a> ·
     <a href="features.md">Features</a> ·
@@ -111,4 +114,10 @@ The [installer workflow](.github/workflows/build.yml) runs tests and uploads CI 
 
 ## License
 
-A project-wide license has yet to be published. The bundled Inter font includes its own [SIL Open Font License notice](public/fonts/Inter-OFL.txt).
+Notebook is free software released under the **GNU General Public License, version 3.0 only** (`GPL-3.0-only`). You may copy, modify, and redistribute it under the terms of that license. See the full [GPL-3.0 license text](LICENSE) for the exact terms.
+
+Notebook is distributed in the hope that it will be useful, but **without any warranty**; without even the implied warranty of merchantability or fitness for a particular purpose. See the GPL-3.0 for details.
+
+Copyright © 2026 Soham Donode and Notebook contributors. See [NOTICE](NOTICE) for copyright and third-party attribution details.
+
+Third-party components remain under their own licenses and are compatible with GPL-3.0-only. The bundled Inter font is distributed under the [SIL Open Font License 1.1](public/fonts/Inter-OFL.txt) and its copyright notice is preserved. Dependency license metadata is available in [`package-lock.json`](package-lock.json) and [`src-tauri/Cargo.lock`](src-tauri/Cargo.lock).

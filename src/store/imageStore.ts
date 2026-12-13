@@ -167,12 +167,36 @@ export async function putAiImage(key: string, blob: Blob) {
   await set(key, blob);
 }
 
+/** Audio notes share the asset pipeline: disk mirror + IndexedDB cache. */
+export async function putAudioBlob(
+  key: string,
+  blob: Blob,
+  notebookId = useNotesStore.getState().activeNotebookId
+) {
+  await putPageImage(key, blob, notebookId);
+}
+
+export const getAudioBlob = getPageBlob;
+
+export function acquireAudioUrl(key: string, notebookId?: string) {
+  return acquirePageImageUrl(key, notebookId);
+}
+
+export async function deleteCachedAudio(key: string) {
+  await deleteCachedPageImage(key);
+}
+
+export async function deleteAudioBlob(key: string) {
+  await deletePageImage(key);
+}
+
 /** Run once on app start: drop IDB blobs no element references anymore. */
 export async function collectGarbage(liveKeys: Set<string>) {
   for (const k of await keys()) {
     if (
       typeof k === 'string' &&
-      (k.startsWith('page:') || k.startsWith('img:') || k.startsWith('ai:') || k.startsWith('pdftext:')) &&
+      (k.startsWith('page:') || k.startsWith('img:') || k.startsWith('ai:') ||
+        k.startsWith('pdftext:') || k.startsWith('audio:')) &&
       !liveKeys.has(k)
     ) {
       await del(k);

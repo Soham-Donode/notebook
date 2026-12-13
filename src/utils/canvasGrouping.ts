@@ -650,6 +650,16 @@ export function computeGroupResizeUpdates(
         id: el.id,
         patch: { x: nextX, y: nextY, width: nextWidth, height: nextHeight },
       });
+    } else if (el.type === 'audio') {
+      updates.push({
+        id: el.id,
+        patch: {
+          x: nextX,
+          y: nextY,
+          width: Math.max(260, Math.round(el.width * sx)),
+          height: Math.max(110, Math.round(el.height * sy)),
+        },
+      });
     } else if (el.type === 'text') {
       const baseWidth = el.width || 340;
       const nextWidth = Math.max(MIN_TEXT_WIDTH, Math.round(baseWidth * sx));

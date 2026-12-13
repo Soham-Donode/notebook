@@ -73,7 +73,7 @@ Notebook is a macOS infinite-canvas notebook: React 19 + Vite 8 + Tailwind v4 + 
 - `src-tauri/Cargo.toml` intentionally uses thin LTO + 16 codegen units so release builds are fast. Do not put fat LTO back as the default; `--quality` sets `CARGO_PROFILE_RELEASE_LTO=fat` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` for release-day builds.
 - The macOS DMG window is configured in `bundle.macOS.dmg` in `tauri.conf.json`; its background is `src-tauri/icons/dmg-background.png` (660×400) and Tauri adds the `/Applications` symlink automatically. Use `tauri build --bundles app,dmg`, not a hand-rolled `hdiutil` image, or the drag-to-Applications layout is lost.
 - `bundle.targets` is `"all"` in the base config; `tauri.<platform>.conf.json` narrows it per platform (`app,dmg`, `nsis`, `deb,appimage`), and the build script passes `--bundles` as well.
-- Large frontend assets matter for build and install size. `public/bg.webp` replaced an 8.7 MB PNG; keep new background art compressed.
+- Large frontend assets matter for build and install size. Keep new background art compressed.
 
 ## Debugging
 

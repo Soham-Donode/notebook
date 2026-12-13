@@ -4,9 +4,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { flushNotebookStorage, notebookFileOperationInProgress, type StoreSectionTarget, useNotesStore } from './store/useNotesStore';
 import { useUiStore } from './store/useUiStore';
 import { useSettingsStore } from './store/useSettingsStore';
-import { collectGarbage, deleteCachedPageImage, putPageImage, putPageText } from './store/imageStore';
+import { collectGarbage, deleteCachedPageImage, putAudioBlob, putPageImage, putPageText } from './store/imageStore';
 import { deleteImageFromDisk, getNotebookFolderName, isTauriEnvironment } from './services/storageService';
 import { StartScreen } from './components/Screens/StartScreen';
+import {
+  AudioNoteRecorderHost,
+  type AudioNoteRecorderController,
+} from './components/AudioNoteRecorder';
+import type { AudioNoteDraft } from './hooks/useAudioNoteRecorder';
 import { CreateNotebookDialog } from './components/Screens/CreateNotebookDialog';
 import { CreateSectionDialog } from './components/Screens/CreateSectionDialog';
 import { PdfExportDialog } from './components/Screens/PdfExportDialog';
@@ -20,13 +25,15 @@ import { findLeaf, getAllLeaves, resolveActiveSelection } from './utils/editorLa
 import { buildA4PagesForImportedDocument } from './utils/a4Import';
 import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/documentProcessor';
 import { insertElementsAt, isCopiedPlainText, pasteElementsCentered } from './utils/elementActions';
-import { ImageElement, PdfPageTextLayer, TextElement } from './types';
+import { ImageElement, AudioElement, PdfPageTextLayer, TextElement } from './types';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { BacklinksPanel } from './components/Backlinks/BacklinksPanel';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
 import { ResourceSidebar } from './components/ResourceSidebar/ResourceSidebar';
 import { useAiStore } from './store/aiStore';
 import { getCanvasCenter, getCanvasWorkArea } from './utils/canvasMath';
+import { audioKeyFor, defaultAudioNoteName } from './utils/audio';
+import { computeA4PageRects, getResolvedA4Config, getResolvedA4Pages } from './utils/a4Pages';
 import { clipboardTextToNoteHtml } from './utils/markdownNote';
 import { parseClipboardElements } from './utils/elementInput';
 
@@ -49,6 +56,9 @@ function initializeNotebookStorage(): Promise<boolean> {
           }
           if (element.type === 'pdf-page' && element.textKey) {
             liveKeys.add(element.textKey);
+          }
+          if (element.type === 'audio' && element.audioKey) {
+            liveKeys.add(element.audioKey);
           }
         }
       }
@@ -471,6 +481,126 @@ export default function App() {
     ]));
   };
 
+  const handleAudioNoteComplete = useCallback(
+    async (draft: AudioNoteDraft) => {
+      const { target } = draft;
+      const state = useNotesStore.getState();
+      const notebook =
+        state.notebooks.find((nb) => nb.id === target.notebookId) ??
+        state.trashedNotebooks.find((nb) => nb.id === target.notebookId);
+      const section = notebook?.sections.find((sec) => sec.id === target.sectionId);
+      if (!notebook || !section) {
+        showToast('That notebook section closed before the recording finished.');
+        return;
+      }
+
+      const width = 328;
+      const height = 124;
+      let x = Math.round(target.x - width / 2);
+      let y = Math.round(target.y - height / 2);
+
+      if (section.kind === 'a4-pages') {
+        const rects = computeA4PageRects(getResolvedA4Pages(section), getResolvedA4Config(section));
+        const page = rects.find(
+          (rect) =>
+            target.x >= rect.x &&
+            target.x <= rect.x + rect.width &&
+            target.y >= rect.y &&
+            target.y <= rect.y + rect.height
+        );
+        if (page) {
+          x = Math.round(Math.min(Math.max(x, page.x + 24), page.x + page.width - width - 24));
+          y = Math.round(Math.min(Math.max(y, page.y + 24), page.y + page.height - height - 24));
+        }
+      }
+
+      const audioKey = audioKeyFor(draft.mimeType);
+      try {
+        await putAudioBlob(audioKey, draft.blob, notebook.id);
+      } catch (error) {
+        console.error('Could not save the audio note:', error);
+        showToast('Could not save the audio note.');
+        return;
+      }
+
+      const element: AudioElement = {
+        id: crypto.randomUUID(),
+        type: 'audio',
+        x,
+        y,
+        width,
+        height,
+        name: defaultAudioNoteName(),
+        audioKey,
+        duration: Math.max(0.1, draft.duration),
+        peaks: draft.peaks,
+        createdAt: Date.now(),
+        zIndex: 1000,
+      };
+
+      const stillThere = useNotesStore
+        .getState()
+        .notebooks.some((nb) => nb.sections.some((sec) => sec.id === target.sectionId));
+      if (!stillThere) {
+        await discardAttachments([audioKey], getNotebookFolderName(notebook));
+        showToast('That notebook section closed before the recording finished.');
+        return;
+      }
+
+      addElement(element, target);
+      setSelectedId(element.id, target.paneId);
+      showToast('Audio note added');
+    },
+    [addElement, setSelectedId, showToast]
+  );
+
+  const audioRecorderRef = useRef<AudioNoteRecorderController | null>(null);
+
+  const startAudioNote = useCallback(
+    (x?: number, y?: number, target?: StoreSectionTarget) => {
+      let resolved = target;
+      let pointX = x;
+      let pointY = y;
+
+      if (!resolved || pointX === undefined || pointY === undefined) {
+        const ctx = getActivePaneTarget();
+        if (!ctx) {
+          showToast('Open a notebook section first.');
+          return;
+        }
+        resolved = ctx.target;
+        if (pointX === undefined || pointY === undefined) {
+          const center = getCanvasCenter(ctx.viewport, ctx.paneId);
+          pointX = center.x;
+          pointY = center.y;
+        }
+      }
+
+      if (!resolved.notebookId || !resolved.sectionId) return;
+      void audioRecorderRef.current?.start({
+        notebookId: resolved.notebookId,
+        sectionId: resolved.sectionId,
+        paneId: resolved.paneId,
+        tabId: resolved.tabId,
+        x: pointX,
+        y: pointY,
+      });
+    },
+    [getActivePaneTarget, showToast]
+  );
+
+  const startAudioNoteRef = useRef(startAudioNote);
+  startAudioNoteRef.current = startAudioNote;
+
+  useEffect(() => {
+    const onRecordAudio = (event: Event) => {
+      const detail = (event as CustomEvent<{ x: number; y: number; target?: StoreSectionTarget }>).detail;
+      startAudioNoteRef.current(detail?.x, detail?.y, detail?.target);
+    };
+    window.addEventListener('notebook-record-audio', onRecordAudio);
+    return () => window.removeEventListener('notebook-record-audio', onRecordAudio);
+  }, []);
+
   // Places one or more image files at the centre of the active pane's canvas
   const addImagesToCanvas = async (files: File[], activeCtx: NonNullable<ReturnType<typeof getActivePaneTarget>>) => {
     if (files.length === 0) return;
@@ -798,6 +928,11 @@ export default function App() {
         </div>
       )}
 
+      <AudioNoteRecorderHost
+        controllerRef={audioRecorderRef}
+        onComplete={handleAudioNoteComplete}
+      />
+
       {/* Global Command + K Search & Quick Switcher Palette */}
       <CommandPalette
         isOpen={isCommandPaletteOpen}
@@ -950,6 +1085,7 @@ export default function App() {
                       >
                         <FloatingToolbar
                           docked={docked}
+                          onRecordAudio={() => startAudioNote()}
                           onNewNote={() => {
                             const activeCtx = getActivePaneTarget();
                             if (!activeCtx) return;

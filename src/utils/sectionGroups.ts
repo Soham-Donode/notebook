@@ -6,6 +6,11 @@ export interface SectionDropTarget {
   after?: boolean;
 }
 
+export interface GroupDropTarget {
+  /** Destination folder id, or `undefined` for the top level. */
+  parentId?: string;
+}
+
 export function moveSectionToGroup(
   sections: Section[], groups: SectionGroup[], sectionId: string, target: SectionDropTarget
 ): Section[] {
@@ -47,4 +52,112 @@ export function groupSections(sections: Section[], groups: SectionGroup[]) {
     (members ?? ungrouped).push(section);
   }
   return { ungrouped, byGroup };
+}
+
+/** Groups the folder list by parent, preserving the saved creation order. */
+export function groupSectionFolders(groups: SectionGroup[]) {
+  const byParent = new Map<string, SectionGroup[]>();
+  const known = new Set(groups.map((group) => group.id));
+  for (const group of groups) {
+    const parentId = group.parentId && known.has(group.parentId) ? group.parentId : '';
+    const siblings = byParent.get(parentId);
+    if (siblings) siblings.push(group);
+    else byParent.set(parentId, [group]);
+  }
+  return byParent;
+}
+
+/** True when `candidateId` is `ancestorId` or sits anywhere beneath it. */
+export function isGroupDescendant(
+  groups: SectionGroup[],
+  ancestorId: string,
+  candidateId: string
+): boolean {
+  if (ancestorId === candidateId) return true;
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const seen = new Set<string>();
+  let current = byId.get(candidateId)?.parentId ?? null;
+  while (current && !seen.has(current)) {
+    if (current === ancestorId) return true;
+    seen.add(current);
+    current = byId.get(current)?.parentId ?? null;
+  }
+  return false;
+}
+
+/**
+ * Moves a folder under another folder (or back to the top level).
+ * Refuses self-references and cycles.
+ */
+export function moveSectionGroup(
+  groups: SectionGroup[],
+  groupId: string,
+  parentId?: string | null
+): SectionGroup[] {
+  const moving = groups.find((group) => group.id === groupId);
+  if (!moving) return groups;
+
+  const nextParent = parentId ?? undefined;
+  if (nextParent === groupId) return groups;
+  if (nextParent && isGroupDescendant(groups, groupId, nextParent)) return groups;
+  if ((moving.parentId ?? undefined) === nextParent) return groups;
+
+  return groups.map((group) =>
+    group.id === groupId ? { ...group, parentId: nextParent, collapsed: false } : group
+  );
+}
+
+/**
+ * Deletes one folder, promoting its child folders and sections to the deleted
+ * folder's parent instead of destroying their contents.
+ */
+export function removeSectionGroupFromList(
+  sections: Section[],
+  groups: SectionGroup[],
+  groupId: string
+): { sections: Section[]; groups: SectionGroup[] } {
+  const removed = groups.find((group) => group.id === groupId);
+  if (!removed) return { sections, groups };
+  const parentId = removed.parentId ?? undefined;
+
+  return {
+    sections: sections.map((section) =>
+      section.groupId === groupId ? { ...section, groupId: parentId } : section
+    ),
+    groups: groups
+      .filter((group) => group.id !== groupId)
+      .map((group) => (group.parentId === groupId ? { ...group, parentId } : group)),
+  };
+}
+
+/** Removes dangling parent links and breaks any accidental folder cycles. */
+export function normalizeSectionGroupParents(groups: SectionGroup[]): SectionGroup[] {
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const parentOf = new Map<string, string | undefined>();
+
+  for (const group of groups) {
+    const parent = group.parentId ?? undefined;
+    parentOf.set(group.id, parent && byId.has(parent) ? parent : undefined);
+  }
+
+  for (const group of groups) {
+    const seen = new Set<string>([group.id]);
+    const path = [group.id];
+    let cursor = parentOf.get(group.id);
+    while (cursor) {
+      if (seen.has(cursor)) {
+        // Break the edge that closes the loop, keeping unrelated branches intact.
+        parentOf.set(path[path.length - 1], undefined);
+        break;
+      }
+      seen.add(cursor);
+      path.push(cursor);
+      cursor = parentOf.get(cursor);
+    }
+  }
+
+  return groups.map((group) => {
+    const parentId = parentOf.get(group.id);
+    return parentId === (group.parentId ?? undefined) ? group : { ...group, parentId };
+  });
 }

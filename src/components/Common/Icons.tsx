@@ -57,17 +57,21 @@ import {
   Loading03Icon,
   Logout01Icon,
   Maximize02Icon,
+  Microphone,
   Minimize02Icon,
   MinusSignIcon,
   Moon02Icon,
   MoreHorizontalIcon,
   MousePointer01Icon,
+  MusicNote01Icon,
   Notebook02Icon,
   NotebookPenIcon,
   PaletteIcon,
   PaperclipIcon,
+  PauseIcon,
   PencilEdit02Icon,
   PinIcon,
+  PlayIcon,
   PlaySquareIcon,
   RotateCcwIcon,
   RotateCwIcon,
@@ -86,6 +90,7 @@ import {
   SquarePenIcon,
   SquareUnlock02Icon,
   StarIcon,
+  StopIcon,
   Sun02Icon,
   Table02Icon,
   Tag01Icon,
@@ -168,18 +173,22 @@ export const Loader2 = createHugeIcon(Loading03Icon, 'Loader2');
 export const Lock = createHugeIcon(SquareLock02Icon, 'Lock');
 export const LogOut = createHugeIcon(Logout01Icon, 'LogOut');
 export const Maximize2 = createHugeIcon(Maximize02Icon, 'Maximize2');
+export const MicrophoneIcon = createHugeIcon(Microphone, 'Microphone');
 export const Minimize2 = createHugeIcon(Minimize02Icon, 'Minimize2');
 export const Minus = createHugeIcon(MinusSignIcon, 'Minus');
 export const Moon = createHugeIcon(Moon02Icon, 'Moon');
 export const MoreHorizontal = createHugeIcon(MoreHorizontalIcon, 'MoreHorizontal');
 export const MousePointer2 = createHugeIcon(MousePointer01Icon, 'MousePointer2');
+export const MusicNote01 = createHugeIcon(MusicNote01Icon, 'MusicNote01');
 export const Notebook = createHugeIcon(Notebook02Icon, 'Notebook');
 export const NotebookPen = createHugeIcon(NotebookPenIcon, 'NotebookPen');
 export const Palette = createHugeIcon(PaletteIcon, 'Palette');
 export const PanelLeft = createHugeIcon(SidebarLeftIcon, 'PanelLeft');
 export const Paperclip = createHugeIcon(PaperclipIcon, 'Paperclip');
+export const Pause = createHugeIcon(PauseIcon, 'Pause');
 export const Pencil = createHugeIcon(PencilEdit02Icon, 'Pencil');
 export const Pin = createHugeIcon(PinIcon, 'Pin');
+export const Play = createHugeIcon(PlayIcon, 'Play');
 export const PlaySquare = createHugeIcon(PlaySquareIcon, 'PlaySquare');
 export const Plus = createHugeIcon(Add01Icon, 'Plus');
 export const Quote = createHugeIcon(LeftToRightBlockQuoteIcon, 'Quote');
@@ -197,6 +206,7 @@ export const Square = createHugeIcon(SquareIcon, 'Square');
 export const SquareCode = createHugeIcon(SourceCodeSquareIcon, 'SquareCode');
 export const SquarePen = createHugeIcon(SquarePenIcon, 'SquarePen');
 export const Star = createHugeIcon(StarIcon, 'Star');
+export const Stop = createHugeIcon(StopIcon, 'Stop');
 export const Strikethrough = createHugeIcon(TextStrikethroughIcon, 'Strikethrough');
 export const Sun = createHugeIcon(Sun02Icon, 'Sun');
 export const Table = createHugeIcon(Table02Icon, 'Table');

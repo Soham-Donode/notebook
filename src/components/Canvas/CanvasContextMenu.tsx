@@ -27,6 +27,7 @@ import {
   Group,
   Lock,
   LogOut,
+  MicrophoneIcon,
   Minus,
   Pencil,
   RotateCcw,
@@ -1035,6 +1036,17 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             icon={<Pencil size={14} />}
             label="New note here"
             onClick={run(() => onCreateNote(canvasX, canvasY))}
+          />
+          <MenuItem
+            icon={<MicrophoneIcon size={14} />}
+            label="Record audio note here"
+            onClick={run(() => {
+              window.dispatchEvent(
+                new CustomEvent('notebook-record-audio', {
+                  detail: { x: canvasX, y: canvasY, target: paneTarget },
+                })
+              );
+            })}
           />
 
           <Separator />

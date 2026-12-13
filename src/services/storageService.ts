@@ -121,13 +121,23 @@ export function sanitizeKey(key: string): string {
   return key.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
+function assetSubdir(key: string): 'images' | 'audio' {
+  return key.startsWith('audio:') ? 'audio' : 'images';
+}
+
 function assetFileName(key: string): string {
-  const ext = key.startsWith('pdftext:') ? 'json' : 'jpg';
+  let ext = 'jpg';
+  if (key.startsWith('pdftext:')) ext = 'json';
+  else if (key.startsWith('audio:m4a:')) ext = 'm4a';
+  else if (key.startsWith('audio:webm:')) ext = 'webm';
   return `${sanitizeKey(key)}.${ext}`;
 }
 
 function assetMimeType(key: string): string {
-  return key.startsWith('pdftext:') ? 'application/json' : 'image/jpeg';
+  if (key.startsWith('pdftext:')) return 'application/json';
+  if (key.startsWith('audio:m4a:')) return 'audio/mp4';
+  if (key.startsWith('audio:webm:')) return 'audio/webm';
+  return 'image/jpeg';
 }
 
 export interface AvailableNotebookTarget {
@@ -538,10 +548,11 @@ async function writeImageToDisk(key: string, blob: Blob, notebookFolderName?: st
   try {
     await initDocumentsStorage();
     const safeName = assetFileName(key);
+    const subdir = assetSubdir(key);
 
-    let targetDir = IMAGES_DIR;
+    let targetDir = `${ROOT_DIR}/${subdir}`;
     if (notebookFolderName) {
-      targetDir = `${ROOT_DIR}/${notebookFolderName}/images`;
+      targetDir = `${ROOT_DIR}/${notebookFolderName}/${subdir}`;
     }
 
     if (!(await exists(targetDir, { baseDir: BaseDirectory.Document }))) {
@@ -568,22 +579,23 @@ export async function loadImageFromDisk(key: string, notebookFolderName?: string
   try {
     const safeName = assetFileName(key);
     const mimeType = assetMimeType(key);
+    const subdir = assetSubdir(key);
 
     // 1. Direct path if notebook folder name provided
     if (notebookFolderName && validFolderSegment(notebookFolderName)) {
-      const p = `${ROOT_DIR}/${notebookFolderName}/images/${safeName}`;
+      const p = `${ROOT_DIR}/${notebookFolderName}/${subdir}/${safeName}`;
       if (await exists(p, { baseDir: BaseDirectory.Document })) {
         const bytes = await readFile(p, { baseDir: BaseDirectory.Document });
         return new Blob([bytes], { type: mimeType });
       }
     }
 
-    // 2. Search across all notebook image directories
+    // 2. Search across all notebook asset directories
     try {
       const entries = await readDir(ROOT_DIR, { baseDir: BaseDirectory.Document });
       for (const entry of entries) {
-        if (!entry.isDirectory || entry.name === 'images' || isImportStagingDirectory(entry.name)) continue;
-        const candidatePath = `${ROOT_DIR}/${entry.name}/images/${safeName}`;
+        if (!entry.isDirectory || entry.name === 'images' || entry.name === 'audio' || isImportStagingDirectory(entry.name)) continue;
+        const candidatePath = `${ROOT_DIR}/${entry.name}/${subdir}/${safeName}`;
         if (await exists(candidatePath, { baseDir: BaseDirectory.Document })) {
           const bytes = await readFile(candidatePath, { baseDir: BaseDirectory.Document });
           return new Blob([bytes], { type: mimeType });
@@ -593,8 +605,8 @@ export async function loadImageFromDisk(key: string, notebookFolderName?: string
       // Ignored
     }
 
-    // 3. Fallback to legacy root images dir
-    const legacyPath = `${IMAGES_DIR}/${safeName}`;
+    // 3. Fallback to the legacy root asset dir
+    const legacyPath = `${ROOT_DIR}/${subdir}/${safeName}`;
     if (await exists(legacyPath, { baseDir: BaseDirectory.Document })) {
       const bytes = await readFile(legacyPath, { baseDir: BaseDirectory.Document });
       return new Blob([bytes], { type: mimeType });
@@ -602,7 +614,7 @@ export async function loadImageFromDisk(key: string, notebookFolderName?: string
 
     return null;
   } catch (err) {
-    console.error(`[StorageService] Failed to load image ${key} from disk:`, err);
+    console.error(`[StorageService] Failed to load asset ${key} from disk:`, err);
     return null;
   }
 }
@@ -615,20 +627,21 @@ export async function deleteImageFromDisk(key: string, notebookFolderName?: stri
 
   try {
     const safeName = assetFileName(key);
+    const subdir = assetSubdir(key);
     if (notebookFolderName && !validFolderSegment(notebookFolderName)) return;
     if (notebookFolderName) {
-      const targetPath = `${ROOT_DIR}/${notebookFolderName}/images/${safeName}`;
+      const targetPath = `${ROOT_DIR}/${notebookFolderName}/${subdir}/${safeName}`;
       if (await exists(targetPath, { baseDir: BaseDirectory.Document })) {
         await remove(targetPath, { baseDir: BaseDirectory.Document });
       }
       return;
     }
 
-    const legacyPath = `${IMAGES_DIR}/${safeName}`;
+    const legacyPath = `${ROOT_DIR}/${subdir}/${safeName}`;
     if (await exists(legacyPath, { baseDir: BaseDirectory.Document })) {
       await remove(legacyPath, { baseDir: BaseDirectory.Document });
     }
   } catch (err) {
-    console.warn(`[StorageService] Failed to delete image ${key} from disk:`, err);
+    console.warn(`[StorageService] Failed to delete asset ${key} from disk:`, err);
   }
 }

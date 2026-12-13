@@ -21,11 +21,14 @@ const shapeGeometry = await loadModule('../src/utils/shapeGeometry.ts', { './col
 const stickyNotes = await loadModule('../src/utils/stickyNotes.ts', {});
 const linksMod = await loadModule('../src/utils/links.ts', {});
 const types = await loadModule('../src/types.ts', {});
+const audioMod = await loadModule('../src/utils/audio.ts', {});
+const sectionGroupsMod = await loadModule('../src/utils/sectionGroups.ts', {});
 const { isRecord, readCanvasElement, parseClipboardElements } = await loadModule('../src/utils/elementInput.ts', {
   './noteHtml': {},
   './inkGeometry': inkGeometry,
   './shapeGeometry': shapeGeometry,
   './stickyNotes': stickyNotes,
+  './audio': audioMod,
 });
 const { parseExternalUrl } = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
 const VALID_A4_STYLES = new Set(['blank', 'ruled', 'dotted', 'grid', 'realistic']);
@@ -46,6 +49,8 @@ const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive
     normalizeA4PageStyle: (val) => (typeof val === 'string' && VALID_A4_STYLES.has(val) ? val : 'blank'),
   },
   './elementInput': { isRecord, readCanvasElement },
+  './audio': audioMod,
+  './sectionGroups': sectionGroupsMod,
   './links': linksMod,
   './resourceUrl': { parseExternalUrl },
   './canvasMath': { clamp: (x, min, max) => Math.min(max, Math.max(min, x)), MIN_ZOOM: 0.25, MAX_ZOOM: 3 },
@@ -63,8 +68,12 @@ test('notebook archive import rejects metadata beyond its expanded size budget',
 test('notebook archive import validates resources and regenerates element and image IDs', async () => {
   const notebook = {
     id: 'original', name: 'Research',
+    sectionGroups: [
+      { id: 'outer', name: 'Product' },
+      { id: 'inner', name: 'Core features', parentId: 'outer', collapsed: true },
+    ],
     sections: [{
-      id: 'section', name: 'Notes', favorite: true, viewport: { x: 0, y: 0, zoom: 10 },
+      id: 'section', name: 'Notes', favorite: true, viewport: { x: 0, y: 0, zoom: 10 }, groupId: 'inner',
       elements: [
         { type: 'image', id: 'image', x: 0, y: 0, imageKey: 'img:original', groupIds: ['g-outer', 'g-inner'] },
         { type: 'rect', id: 'box', x: 50, y: 0, width: 100, height: 80, radius: 12, strokeWidth: 2, groupIds: ['g-outer', 'g-inner'] },
@@ -92,6 +101,14 @@ test('notebook archive import validates resources and regenerates element and im
   assert.equal(imported.notebook.sections[0].viewport.zoom, 3);
   assert.equal(imported.notebook.sections[0].favorite, true);
   assert.equal(imported.notebook.resources.length, 1);
+
+  const groups = imported.notebook.sectionGroups;
+  assert.equal(groups.length, 2);
+  assert.notEqual(groups[0].id, 'outer');
+  assert.notEqual(groups[1].id, 'inner');
+  assert.equal(groups[1].parentId, groups[0].id);
+  assert.equal(groups[1].collapsed, true);
+  assert.equal(imported.notebook.sections[0].groupId, groups[1].id);
 });
 
 test('notebook archive import preserves and remaps connector bindings across regenerated IDs', async () => {

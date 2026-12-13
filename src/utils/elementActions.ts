@@ -471,7 +471,14 @@ async function insertElements(
     if (existing) return existing;
     const image = await getPageBlob(key);
     if (!image) throw new Error('The copied attachment is unavailable.');
-    const nextKey = `${key.startsWith('pdftext:') ? 'pdftext' : 'img'}:${crypto.randomUUID()}`;
+    const prefix = key.startsWith('pdftext:')
+      ? 'pdftext'
+      : key.startsWith('audio:webm:')
+        ? 'audio:webm'
+        : key.startsWith('audio:m4a:')
+          ? 'audio:m4a'
+          : 'img';
+    const nextKey = `${prefix}:${crypto.randomUUID()}`;
     await putPageImage(nextKey, image, notebookId);
     assetKeys.set(key, nextKey);
     return nextKey;
@@ -487,6 +494,8 @@ async function insertElements(
         prepared.push({ ...element, imageKey, textKey });
       } else if (element.type === 'image') {
         prepared.push({ ...element, imageKey: await copyAsset(element.imageKey) });
+      } else if (element.type === 'audio') {
+        prepared.push({ ...element, audioKey: await copyAsset(element.audioKey) });
       } else {
         prepared.push(element);
       }
