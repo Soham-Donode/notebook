@@ -1,3 +1,8 @@
+import { useNotesStore } from '../store/useNotesStore';
+import type { EmbedElement } from '../types';
+import { containedPage, resolveEmbed, projectRegion, type ResolvedEmbed } from './embeds';
+import { measureElementsBox } from './canvasGrouping';
+import { formatAudioTime } from './audio';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeExportFile } from '../services/exportFile';
 import katex from 'katex';
@@ -365,6 +370,8 @@ function elementBox(el: CanvasElement, textHeights: Map<string, number>): Box {
       const height = textHeights.get(el.id) ?? el.height ?? Math.max(80, (el.fontSize || 18) * 4);
       return { x: el.x, y: el.y, w: width, h: height };
     }
+    case 'embed':
+    case 'audio':
     case 'ink':
       return { x: el.x, y: el.y, w: el.width, h: el.height };
     case 'pdf-page':
@@ -604,12 +611,57 @@ function buildPageElement(
     .filter((el) => el.type !== 'arrow' && !vectorIds.has(el.id))
     .sort((a, b) => a.zIndex - b.zIndex);
 
+  appendStaticElements(content, sorted, region, scale, imageUrls, palette);
+  return root;
+}
+
+// Cache only detached templates. Repeated views of math or code can clone
+// the sanitized DOM without sharing nodes or keeping mounted cards alive.
+const noteTemplates = new WeakMap<TextElement, {dark:boolean;node:HTMLDivElement}>();
+function previewNote(note:TextElement,dark:boolean) {
+  let cached = noteTemplates.get(note);
+  if (!cached || cached.dark !== dark) {
+    cached = {dark,node:createTextNote(note,1,dark)};
+    noteTemplates.set(note,cached);
+  }
+  return cached.node.cloneNode(true) as HTMLDivElement;
+}
+
+function appendStaticElements(content: HTMLElement, sorted: CanvasElement[],
+  region: { left: number; top: number }, scale: number, imageUrls: Map<string,string>, palette: ExportPalette) {
   for (const el of sorted) {
     const left = (el.x - region.left) * scale;
     const top = (el.y - region.top) * scale;
+    if (el.type === 'embed' || el.type === 'audio') {
+      const node = document.createElement('div');
+      Object.assign(node.style, { position: 'absolute', left: left+'px', top: top+'px',
+        width: el.width+'px', height: el.height+'px', transformOrigin: '0 0',
+        transform: 'scale('+scale+')', zIndex: String(el.zIndex), overflow: 'hidden' });
+      if (el.type === 'embed') node.dataset.printEmbed = el.id;
+      else {
+        node.textContent = '♫  ' + el.name + '  ·  ' + formatAudioTime(el.duration);
+        node.style.cssText += ';display:flex;align-items:center;padding:12px;font:500 14px system-ui;background:' +
+          palette.placeholder + ';color:' + resolveExportInk(undefined, palette.isDark);
+      }
+      content.appendChild(node);
+      continue;
+    }
+    if (el.type === 'arrow') {
+      const box = arrowBox(el);
+      const surface = document.createElement('canvas');
+      const ratio = Math.min(2, 4096 / Math.max(1, box.w, box.h));
+      surface.width = Math.ceil((box.w + 8) * ratio);
+      surface.height = Math.ceil((box.h + 8) * ratio);
+      Object.assign(surface.style, { position: 'absolute', left: (box.x-region.left-4)+'px',
+        top: (box.y-region.top-4)+'px', width: (box.w+8)+'px', height: (box.h+8)+'px', zIndex: String(el.zIndex) });
+      const ctx = surface.getContext('2d');
+      if (ctx) drawArrow(ctx, el, box.x-4, box.y-4, ratio, palette.isDark, palette.background);
+      content.appendChild(surface);
+      continue;
+    }
 
     if (el.type === 'text') {
-      const note = createTextNote(el as TextElement, scale, palette.isDark);
+      const note = scale === 1 ? previewNote(el,palette.isDark) : createTextNote(el, scale, palette.isDark);
       note.style.position = 'absolute';
       note.style.left = `${left}px`;
       note.style.top = `${top}px`;
@@ -754,10 +806,7 @@ function buildPageElement(
       svg.appendChild(path);
       content.appendChild(svg);
     }
-    // Arrows are composited after rasterisation so their curves stay crisp.
   }
-
-  return root;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -937,8 +986,17 @@ export async function exportSectionToPdf(
       );
 
       document.body.appendChild(pageElement);
+      const pageReleases: Array<() => void> = [];
 
       try {
+        for (const host of pageElement.querySelectorAll<HTMLElement>('[data-print-embed]')) {
+          const embed = page.elements.find(item => item.id === host.dataset.printEmbed);
+          if (embed?.type === 'embed') {
+            const render = mountEmbed(host, embed, resolveEmbed(useNotesStore.getState().notebooks, embed), palette.isDark, true);
+            pageReleases.push(render.release);
+            await render.ready;
+          }
+        }
         // Make sure every <img> has decoded before html2canvas snapshots the page.
         const pending = Array.from(pageElement.querySelectorAll('img')).map((img) =>
           img.complete
@@ -1020,6 +1078,7 @@ export async function exportSectionToPdf(
         canvas.width = 0;
         canvas.height = 0;
       } finally {
+        pageReleases.forEach(release => release());
         pageElement.remove();
       }
     }
@@ -1044,5 +1103,141 @@ export async function exportSectionToPdf(
     return { saved: true, pages: layout.pages.length };
   } finally {
     releases.forEach((release) => release());
+  }
+}
+
+// Both the culled canvas card and print paths use this non-interactive view.
+// The caller owns the image handles, even when unmounted during a disk read.
+export function mountEmbed(
+  host: HTMLElement,
+  card: EmbedElement,
+  resolved: ResolvedEmbed,
+  dark: boolean,
+  print = false
+) {
+  const palette = createExportPalette(dark ? '#24272e' : '#ffffff');
+  const handles = new Map<string, ReturnType<typeof acquirePageImageUrl>>();
+  let disposed = false;
+  function collect(view: ResolvedEmbed, source: EmbedElement) {
+    if (view.error || source.source.quote) return;
+    for (const { element, notebook } of view.items) {
+      if ((element.type === 'image' || element.type === 'pdf-page') && !handles.has(element.imageKey)) {
+        handles.set(element.imageKey, acquirePageImageUrl(element.imageKey, notebook.id));
+      }
+      if (element.type === 'embed') collect(view.children.get(element.id)!, element);
+    }
+  }
+  collect(resolved, card);
+  const urls = new Map<string, string>();
+  const render = (root: HTMLElement, el: EmbedElement, view: ResolvedEmbed, caption: boolean) => {
+    root.replaceChildren();
+    if (view.error) {
+      root.textContent = view.error;
+      return;
+    }
+    const h = Math.max(1, el.height - 26);
+    const frame = document.createElement('div');
+    frame.style.cssText = 'position:relative;overflow:hidden;width:100%;height:' + h + 'px';
+    root.appendChild(frame);
+    const body = document.createElement('div');
+    body.style.cssText = 'position:absolute;transform-origin:0 0;overflow:hidden';
+    frame.appendChild(body);
+    const items = view.items.map((item) => item.element).sort((a, b) => a.zIndex - b.zIndex);
+    const first = items[0];
+    const region = el.source.region;
+    if (region && first.type === 'pdf-page' && el.source.quote) {
+      body.textContent = el.source.quote;
+      body.style.cssText +=
+        ';padding:8px;font:15px/1.5 system-ui;white-space:pre-wrap;overflow-wrap:anywhere;width:' +
+        el.width +
+        'px;color:' +
+        resolveExportInk(undefined, dark);
+    } else {
+      if (region && first.type === 'pdf-page') {
+        items[0] = { ...first, ...containedPage(first, el.source.pageAspect) };
+      }
+      const box = measureElementsBox(items, () => null)!;
+      const area = region ? projectRegion(box, region) : box;
+      appendStaticElements(body, items, { left: area.x, top: area.y }, 1, urls, palette);
+      const nodes = Array.from(body.children) as HTMLElement[];
+      let height = area.height;
+      for (const [i, item] of items.entries()) {
+        const node = nodes[i];
+        if (item.type === 'text' && node) height = Math.max(height, item.y - area.y + node.offsetHeight);
+        if (item.type === 'embed' && node) render(node, item, view.children.get(item.id)!, true);
+        if (region && first.type === 'pdf-page' && node) {
+          node.style.borderRadius = '0';
+          node.style.boxShadow = 'none';
+        }
+      }
+      body.style.width = Math.max(1, area.width) + 'px';
+      body.style.height = Math.max(1, height) + 'px';
+    }
+    const w = Math.max(1, body.offsetWidth),
+      bh = Math.max(1, body.offsetHeight);
+    const factor = Math.min(el.width / w, h / bh);
+    body.style.transform =
+      'translate(' +
+      (el.width - w * factor) / 2 +
+      'px,' +
+      (h - bh * factor) / 2 +
+      'px) scale(' +
+      factor +
+      ')';
+    if (caption) {
+      const footer = document.createElement('div');
+      footer.textContent = view.label;
+      footer.style.cssText =
+        'font:11px/24px system-ui;padding:0 6px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:' +
+        (dark ? '#cbd5e1' : '#64748b');
+      root.appendChild(footer);
+    }
+  };
+  const ready = Promise.all(
+    Array.from(handles, async ([key, handle]) => {
+      const url = await handle.url;
+      if (url) urls.set(key, url);
+    })
+  ).then(async () => {
+    if (disposed) return;
+    render(host, card, resolved, print);
+    if (print)
+      await Promise.all(
+        Array.from(host.querySelectorAll('img'), (img) => img.decode().catch(() => undefined))
+      );
+  });
+  return {
+    ready,
+    release() {
+      disposed = true;
+      handles.forEach((handle) => handle.release());
+      host.replaceChildren();
+    },
+  };
+}
+
+export async function rasterizeEmbed(card: EmbedElement, dark: boolean) {
+  const host = document.createElement('div');
+  host.style.cssText =
+    'position:absolute;left:-12000px;top:0;overflow:hidden;width:' +
+    card.width +
+    'px;height:' +
+    card.height +
+    'px';
+  document.body.appendChild(host);
+  const view = mountEmbed(host, card, resolveEmbed(useNotesStore.getState().notebooks, card), dark, true);
+  try {
+    const [{ default: capture }] = await Promise.all([import('html2canvas-pro'), view.ready]);
+    return await capture(host, {
+      backgroundColor: null,
+      logging: false,
+      scale: Math.min(2, 4096 / Math.max(card.width, card.height)),
+      onclone: (doc) => {
+        doc.documentElement.classList.remove('dark');
+      },
+    });
+  } finally {
+    view.release();
+    host.remove();
   }
 }

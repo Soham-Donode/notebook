@@ -14,6 +14,7 @@ export interface LinkAutocompletePick {
 }
 
 interface LinkAutocompleteMenuProps {
+  embedFrom?: string;
   query: string;
   currentNotebookId: string;
   currentSectionId: string;
@@ -30,7 +31,7 @@ interface SectionOption {
 }
 
 export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
-  query,
+  query, embedFrom,
   currentNotebookId,
   currentSectionId,
   coords,
@@ -80,11 +81,11 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
     if (!drillSection) return [];
     const q = blockQuery.trim().toLowerCase();
     return drillSection.section.elements
-      .filter((el) => el.type !== 'ink')
+      .filter((el) => embedFrom ? el.id !== embedFrom : el.type !== 'ink')
       .map((el) => ({ element: el, label: getElementLabelPreview(el) }))
       .filter((item) => (!q ? true : item.label.toLowerCase().includes(q)))
       .slice(0, 30);
-  }, [drillSection, blockQuery]);
+  }, [drillSection, blockQuery, embedFrom]);
 
   const itemCount = drillSection ? blockOptions.length : sectionOptions.length;
 
@@ -124,7 +125,7 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
       }
       if (e.key === 'ArrowRight' && !drillSection && sectionOptions.length > 0) {
         const chosen = sectionOptions[selectedIndex] ?? sectionOptions[0];
-        if (chosen && chosen.section.elements.some((el) => el.type !== 'ink')) {
+        if (chosen && chosen.section.elements.some((el) => embedFrom ? el.id !== embedFrom : el.type !== 'ink')) {
           e.preventDefault();
           e.stopPropagation();
           setDrillSection({ notebook: chosen.notebook, section: chosen.section });
@@ -154,7 +155,9 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
           }
         } else {
           const chosen = sectionOptions[selectedIndex] ?? sectionOptions[0];
-          if (chosen) {
+          if (chosen && embedFrom) {
+            setDrillSection(chosen);
+          } else if (chosen) {
             onSelect({
               targetNotebookId: chosen.notebook.id,
               targetSectionId: chosen.section.id,
@@ -175,7 +178,7 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
     selectedIndex,
     sectionOptions,
     blockOptions,
-    customLabel,
+    customLabel, embedFrom,
     onSelect,
     onClose,
   ]);
@@ -191,7 +194,7 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
 
   return createPortal(
     <div
-      ref={menuRef}
+      ref={menuRef} data-link-picker
       onPointerDown={(e) => {
         e.stopPropagation();
       }}
@@ -216,11 +219,11 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
         ) : (
           <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ui-muted)]">
             <Link2 size={12} />
-            Link to section
+            {embedFrom ? 'Embed from section' : 'Link to section'}
           </span>
         )}
         <span className="text-[10px] text-[var(--ui-muted)]">
-          {drillSection ? '↵ link block' : '→ blocks · | alias'}
+          {embedFrom ? (drillSection ? '↵ embed' : '→ choose source') : drillSection ? '↵ link block' : '→ blocks · | alias'}
         </span>
       </div>
 
@@ -246,7 +249,7 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
           ) : (
             sectionOptions.map((opt, idx) => {
               const active = idx === selectedIndex;
-              const hasBlocks = opt.section.elements.some((el) => el.type !== 'ink');
+              const hasBlocks = opt.section.elements.some((el) => embedFrom ? el.id !== embedFrom : el.type !== 'ink');
               return (
                 <div
                   key={opt.section.id}
@@ -259,7 +262,7 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onSelect({
+                      embedFrom ? setDrillSection(opt) : onSelect({
                         targetNotebookId: opt.notebook.id,
                         targetSectionId: opt.section.id,
                         displayText: customLabel || opt.section.name,

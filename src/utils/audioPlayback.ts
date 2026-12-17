@@ -70,7 +70,7 @@ function toast(message: string) {
 }
 
 /** Toggles `id`, replacing whatever was playing before. */
-export async function toggleAudioPlayback(id: string, key: string, notebookId?: string) {
+export async function toggleAudioPlayback(id: string, key: string, notebookId?: string, startAt = 0) {
   if (audio && snapshot.activeId === id) {
     if (audio.paused) {
       try {
@@ -103,10 +103,11 @@ export async function toggleAudioPlayback(id: string, key: string, notebookId?: 
   const element = new Audio(url);
   element.preload = 'metadata';
   audio = element;
+  if (startAt > 0) element.currentTime = startAt;
   element.onplay = () => emit({ activeId: id, playing: true });
   element.onpause = () => emit({ activeId: id, playing: false });
   element.onended = () => {
-    element.currentTime = 0;
+    element.currentTime = startAt;
     emit({ activeId: id, playing: false });
   };
   element.onerror = () => {

@@ -127,6 +127,30 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
       }
       return { ...base, width, height, type: 'ink', sourceWidth, sourceHeight, points, style, ...(value.straight === true && { straight: true }) };
     }
+    case 'embed': {
+      const s = value.source;
+      const valid = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128;
+      if (!isRecord(s) || !valid(s.notebookId) || !valid(s.sectionId) ||
+          !Array.isArray(s.elementIds) || !s.elementIds.length || s.elementIds.length > 10000 ||
+          !s.elementIds.every(valid)) return null;
+      const source: import('../types').EmbedSource = {
+        notebookId: s.notebookId, sectionId: s.sectionId, elementIds: [...new Set(s.elementIds)],
+      };
+      if (s.region !== undefined) {
+        if (!isRecord(s.region) || source.elementIds.length !== 1) return null;
+        const { x, y, width, height } = s.region;
+        if (![x,y,width,height].every(Number.isFinite) || finite(x) < 0 || finite(y) < 0 ||
+            finite(width) <= 0 || finite(height) <= 0 || finite(x) + finite(width) > 1.000001 ||
+            finite(y) + finite(height) > 1.000001) return null;
+        source.region = { x: finite(x), y: finite(y), width: finite(width), height: finite(height) };
+        if (typeof s.pageAspect === 'number' && Number.isFinite(s.pageAspect) && s.pageAspect > 0) {
+          source.pageAspect = s.pageAspect;
+        }
+        if (typeof s.quote === 'string') source.quote = s.quote.slice(0, 100000);
+      }
+      if (typeof s.seconds === 'number') source.seconds = Math.max(0, finite(s.seconds));
+      return { ...base, ...dimensions, type: 'embed', source };
+    }
     case 'audio': {
       const audioKey = string(value.audioKey);
       if (!isAudioKey(audioKey)) return null;
@@ -137,6 +161,7 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
         type: 'audio',
         width: positive(value.width, 328),
         height: positive(value.height, 124),
+        viewMode: value.viewMode === 'compact' ? 'compact' : 'full',
         name: rawName || 'Audio note',
         audioKey,
         duration: Math.max(0, Math.min(duration, 24 * 60 * 60)),

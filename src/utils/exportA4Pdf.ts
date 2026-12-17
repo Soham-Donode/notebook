@@ -26,7 +26,7 @@ import {
 import { measureElementBounds } from './canvasGrouping';
 import { isDarkColor, resolveShapeColor } from './color';
 import { computeConnectorGeometry } from './connectorGeometry';
-import { PdfExportCancelled, type PdfExportProgress, type PdfExportResult } from './exportPdf';
+import { rasterizeEmbed, PdfExportCancelled, type PdfExportProgress, type PdfExportResult } from './exportPdf';
 import { boundsIntersect } from './inkGeometry';
 import { formatAudioTime } from './audio';
 import { drawVectorInk } from './exportInk';
@@ -1178,6 +1178,10 @@ export async function exportA4SectionToPdf(
         drawVectorArrow(doc, el, rect, pageIsDark);
       } else if (el.type === 'text') {
         drawVectorTextElement(doc, el, rect, pageIsDark);
+      } else if (el.type === 'embed') {
+        const canvas = await rasterizeEmbed(el, pageIsDark);
+        doc.addImage(canvas.toDataURL('image/png'), 'PNG', (el.x-rect.x)*MM_PER_PX, (el.y-rect.y)*MM_PER_PX,
+          el.width*MM_PER_PX, el.height*MM_PER_PX, undefined, 'FAST');
       } else if (el.type === 'audio') {
         drawVectorAudioPlaceholder(doc, el, rect, pageIsDark);
       } else if (el.type === 'image' || el.type === 'pdf-page') {

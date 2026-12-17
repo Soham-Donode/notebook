@@ -244,3 +244,49 @@ test('invalid ink is rejected at the import boundary', () => {
   assert.equal(readCanvasElement({ ...ink, points: [{ x: -1, y: 2, pressure: 0.5 }] }), null);
   assert.equal(readCanvasElement({ ...ink, style: { ...ink.style, color: 'url(https://example.com)' } }), null);
 });
+
+test('internal embed targets remap across sections, external and clipboard targets stay linked', async () => {
+  const shape = { id: 'shape', type: 'rect', x: 0, y: 10, width: 100, height: 80 };
+  const card = {
+    type: 'embed',
+    id: 'card',
+    x: 0,
+    y: 0,
+    width: 200,
+    height: 100,
+    source: { notebookId: 'original', sectionId: 'source', elementIds: ['shape'] },
+  };
+  const external = {
+    ...card,
+    id: 'external',
+    source: { notebookId: 'other', sectionId: 'elsewhere', elementIds: ['audio'], seconds: 32 },
+  };
+  const paste = parseClipboardElements(JSON.stringify([shape, card, external]));
+  assert.deepEqual(paste[1].source, card.source);
+  assert.deepEqual(paste[2].source, external.source);
+  assert.equal(
+    parseClipboardElements(
+      JSON.stringify([{ ...card, source: { ...card.source, region: { x: 0, y: 0, width: 2, height: 1 } } }])
+    ),
+    null
+  );
+  const notebook = {
+    id: 'original',
+    name: 'Work',
+    sections: [
+      { id: 'source', name: 'Source', elements: [shape] },
+      { id: 'dest', name: 'Report', elements: [card, external] },
+    ],
+  };
+  const archive = fflate.zipSync({ 'notebook.json': fflate.strToU8(JSON.stringify(notebook)) });
+  const { notebook: copy } = await importNotebookArchive(archive);
+  const [source, dest] = copy.sections;
+  assert.notEqual(copy.id, notebook.id);
+  assert.notEqual(source.elements[0].id, shape.id);
+  assert.deepEqual(dest.elements[0].source, {
+    notebookId: copy.id,
+    sectionId: source.id,
+    elementIds: [source.elements[0].id],
+  });
+  assert.deepEqual(dest.elements[1].source, external.source);
+});

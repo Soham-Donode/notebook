@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 14;
 
 export interface Notebook {
   id: string;
@@ -203,6 +203,31 @@ export interface ImageElement extends BaseElement {
   borderColor?: string;
 }
 
+export interface PageRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface EmbedSource {
+  notebookId: string;
+  sectionId: string;
+  elementIds: string[];
+  region?: PageRegion;
+  /** Natural width / height, used to exclude page letterboxing from crops. */
+  pageAspect?: number;
+  quote?: string;
+  seconds?: number;
+}
+
+export interface EmbedElement extends BaseElement {
+  type: 'embed';
+  source: EmbedSource;
+  width: number;
+  height: number;
+}
+
 export type AudioFormat = 'webm' | 'm4a';
 
 /**
@@ -215,6 +240,7 @@ export interface AudioElement extends BaseElement {
   name: string;
   width: number;
   height: number;
+  viewMode?: 'full' | 'compact';
   /** `audio:webm:<uuid>` or `audio:m4a:<uuid>` — NOT a data URL. */
   audioKey: string;
   duration: number;
@@ -314,7 +340,8 @@ export type CanvasElement =
   | ArrowElement
   | RectElement
   | InkElement
-  | AudioElement;
+  | AudioElement
+  | EmbedElement;
 
 export type InkTool = 'ink' | 'ink-eraser' | 'ink-partial-eraser' | 'ink-lasso';
 export type ToolMode = 'select' | 'hand' | 'arrow' | 'rect' | 'ai-capture' | InkTool;

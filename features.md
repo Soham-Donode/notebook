@@ -15,7 +15,9 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - Mix **Infinite Canvas** and **A4 Pages** sections in one notebook. Create a section from the sidebar, the action palette, or `⌘N` in the workspace.
 - Group sections in collapsible folders, including folders inside folders. Drag sections onto a folder (or between its rows) to file them, drag a folder onto another folder to nest it, and drop on the **Sections** header to return to the top level. Rename folders from their options menu, create a subfolder from the folder dialog, and deleting a folder moves its contents up one level instead of destroying them. Folder trees, collapsed state, and selection are preserved in `.notebook` archives.
 - Use the notebook selector in the workspace sidebar to switch notebooks. Resize or hide the sidebar to make room for the editor.
-- Use the command palette to search notebook and section names, note text, image names, and imported document names and page numbers. Type `>` to browse workspace actions.
+- Press **⌘F** on macOS or **Ctrl+F** on Windows and Linux to find text in the active section. Find highlights the current occurrence and counts repeated matches. Use Enter or Shift+Enter to cycle through them, and Escape to close. In split view, Find stays in the active pane.
+- Use the command palette to search notebook and section names, rich notes, document text and page numbers, shape labels, image and recording names, and live embeds. Filter by type, notebook or section. Results show the source path and highlight matching text. Select a result to focus the item. Type `>` to browse workspace actions.
+- A local background index reuses extracted text from PDF pages and new Word and PowerPoint imports. Pages without text layers remain searchable by name and page number. Reimport older image-only Office documents to extract available text. Scans have no OCR.
 - Favorite sections and favorite or pin text notes through their menus.
 
 ## Split-view editor
@@ -36,6 +38,15 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - Snap to nearby edges, centers, and spacing guides while moving or resizing. Optionally enable **Snap to grid**. Hold Option on macOS or Alt on Windows and Linux to bypass snapping.
 - Align or distribute a selection from the canvas context menu or action palette. Undo and redo up to 50 in-memory steps per section.
 
+## Live embeds and source references
+
+- Right-click a source or selection and choose **Copy as Embed** or **Embed in Section…**. Hold Shift+Option (macOS) or Shift+Alt (Windows and Linux) and drag between split panes. Both Infinite Canvas and A4 Pages support live embeds.
+- In a text note, type `/embed` or `![[` to pick a section and a source. Enter confirms each choice. A unique `![[Item label]]`, `![[Section#Item label]]` or element ID also resolves directly. The card replaces an empty draft or appears below a nonempty note.
+- Embed notes with equations, tables and code, images, document pages, shapes, selected ink, connected groups, and recordings at the current playback time. The card follows source edits, moves and renames. Drag and resize it independently. Use the caption to jump back, **Edit Original** to work on the source, or **Make independent copy** to detach it.
+- Select text on a locked page, or choose **Select page region** from its context menu and draw a rectangle. **Copy** puts text or an image on the clipboard. **Add to canvas** creates an independent note or image. **Create linked excerpt** and **Embed in another section…** keep a document and page citation that focuses and highlights the original area.
+- **Used in … places** shows references to the selected item in Backlinks. Deleting referenced content asks for confirmation. Undo or restore the source to reconnect the card, or use **Locate Source**, **Relink** or **Remove**. Circular references and chains deeper than eight embeds stop with a recoverable warning.
+- Copying or duplicating an embed preserves the original target, even when its source is also selected. Archive imports remap internal references and retain external source IDs. PDF exports flatten visible content and citations without editing controls.
+
 ## Canvas content
 
 - **Notes.** Double-click the background or press `T`. Type `/` to insert headings, lists, checklists, quotes, tables, equations, code blocks, dividers, or internal links. Choose inline formatting in the editor and use **Format** to change the selected note’s font, size, bold style, or color.
@@ -45,8 +56,8 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - **Connectors.** Draw straight (default), curved, or orthogonal arrows between points or attach them to objects. Attached ends follow their objects. Set arrowheads, line style, thickness, color, and an inline label. Copying connected items together preserves the connections within the copy.
 - **Shapes.** Draw rectangles, circles/ovals, diamonds, triangles, pills, parallelograms, hexagons, stars, and callout bubbles from the Shapes tool (`R`, hold Shift for 1:1 proportions). Customize stroke color, width (including borderless), solid/dashed/dotted line style, corner radius, auto-tinted/transparent/solid fills, and centered inline labels (double-click or use the context menu).
 - **Images.** Import an image or paste a screenshot. Move, resize, or lock it. Use the corner handles or context-menu presets to adjust rounding, and the context menu to set border width and color. Hold Shift while dragging a radius handle to snap in 4 px increments.
-- **Audio notes.** Click the microphone in the canvas toolbar (or right-click the canvas and choose **Record audio note here**) to record a voice memo. A floating HUD shows a live waveform and timer; stop to drop a playable audio card on the canvas, or cancel to discard it. Audio cards drag, snap, group, and rename like other elements, with play/pause, waveform seeking, `1×`/`1.5×`/`2×` playback speed, download and delete. Recordings live in the notebook folder's `audio` subfolder, travel inside `.notebook` archives, and print in A4 PDFs as a compact labelled placeholder.
-- **Document pages.** Import PDF, `.docx`, or `.pptx` from **Import file**. Pages and slides become locked image-backed cards that can be unlocked for rearranging. PDF pages with an extracted text layer support selecting and copying text. Word and PowerPoint pages are rendered as images.
+- **Audio notes.** Click the microphone in the canvas toolbar (or right-click the canvas and choose **Record audio note here**) to record a voice memo. A floating HUD shows a live waveform and timer; stop to drop a playable audio card on the canvas, or cancel to discard it. Audio cards drag, snap, group, and rename like other elements, with play/pause, waveform seeking, `1×`/`1.5×`/`2×` playback speed, and compact and full views selected from the card menu. Download saves the recording through a native save dialog on desktop; Delete removes the card and can be undone. Recordings live in the notebook folder's `audio` subfolder, travel inside `.notebook` archives, and print in A4 PDFs as a compact labelled placeholder.
+- **Document pages.** Import PDF, `.docx`, or `.pptx` from **Import file**. Pages and slides become locked image-backed cards that can be unlocked for rearranging. PDF pages with an extracted text layer support selecting and copying text. Word and PowerPoint pages retain available text alongside their rendered images.
 - **Import limits.** Documents stay with the section where the import began. Each document is limited to **128 MiB** and **1,000 pages or slides**. Save legacy `.doc` and `.ppt` files in a current Office format or as PDF first. Rendering can vary by file, especially for some generated PowerPoint decks.
 
 ## Drawing and handwriting
@@ -107,6 +118,7 @@ The table uses **Mod** for Command on macOS and Ctrl on Windows and Linux. Searc
 
 | Action | Shortcut |
 | --- | --- |
+| Find in section | `Mod+F` |
 | Workspace search / action palette | `Mod+K` / type `>` in the palette |
 | Return to library | `Mod+J` |
 | Toggle sidebar | `Mod+B` |

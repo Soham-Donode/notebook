@@ -150,3 +150,71 @@ test('ink replacements commit one history step, autosave, and ignore stale gestu
   await flushNotebookStorage();
   assert.deepEqual(writes.at(-1).sections[0].elements, [first, second]);
 });
+
+test('referenced deletion waits for confirmation and undo restores the original ID', async () => {
+  const { useNotesStore, window } = fixture({}, { browser: true });
+  const store = useNotesStore.getState;
+  const book = store().createNotebook('Research');
+  const target = { notebookId: book.id, sectionId: book.sections[0].id };
+  const source = { id: 'a', type: 'rect', x: 0, y: 0, width: 80, height: 90, zIndex: 1 };
+  const embed = {
+    id: 'b',
+    type: 'embed',
+    x: 90,
+    y: 0,
+    width: 210,
+    height: 120,
+    zIndex: 2,
+    source: { ...target, elementIds: ['a'] },
+  };
+  const items = () => store().notebooks[0].sections[0].elements;
+  store().addElements([source, embed], target);
+  let request;
+  window.addEventListener('notebook-confirm-references', (e) => {
+    request = e.detail;
+  });
+  await store().deleteElement('a', target);
+  assert.equal(request.count, 1);
+  assert.equal(items().length, 2);
+  await request.proceed();
+  assert.deepEqual(
+    items().map((el) => el.id),
+    ['b']
+  );
+  store().undo(target);
+  assert.deepEqual(
+    items().map((el) => el.id),
+    ['a', 'b']
+  );
+  store().redo(target);
+  assert.deepEqual(
+    items().map((el) => el.id),
+    ['b']
+  );
+  const current = items()[0];
+  assert.equal(store().addElements([{ ...source, id: 'b' }], target, { ...current }), false);
+  assert.equal(store().addElements([{ ...source, id: 'b' }], target, current), true);
+  store().undo(target);
+  assert.deepEqual(items()[0].source, embed.source);
+});
+
+test('version 13 browser backups still open after the embed schema extension', async () => {
+  const legacy = {
+    id: 'old',
+    name: 'Legacy',
+    sections: [
+      {
+        id: 'sec',
+        name: 'Old',
+        elements: [{ id: 'a', type: 'rect', x: 0, y: 0, width: 80, height: 90, zIndex: 1 }],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    ],
+  };
+  const { useNotesStore } = fixture(
+    {},
+    { browser: true, initialBackup: JSON.stringify({ version: 13, state: { notebooks: [legacy] } }) }
+  );
+  await useNotesStore.getState().hydrateFromDisk();
+  assert.deepEqual(useNotesStore.getState().notebooks[0].sections[0].elements, legacy.sections[0].elements);
+});

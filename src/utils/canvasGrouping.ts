@@ -650,6 +650,9 @@ export function computeGroupResizeUpdates(
         id: el.id,
         patch: { x: nextX, y: nextY, width: nextWidth, height: nextHeight },
       });
+    } else if (el.type === 'embed') {
+      updates.push({ id: el.id, patch: { x: nextX, y: nextY,
+        width: Math.max(180, Math.round(el.width * sx)), height: Math.max(80, Math.round(el.height * sy)) } });
     } else if (el.type === 'audio') {
       updates.push({
         id: el.id,
@@ -657,7 +660,7 @@ export function computeGroupResizeUpdates(
           x: nextX,
           y: nextY,
           width: Math.max(260, Math.round(el.width * sx)),
-          height: Math.max(110, Math.round(el.height * sy)),
+          height: Math.max(el.viewMode === 'compact' ? 72 : 110, Math.round(el.height * sy)),
         },
       });
     } else if (el.type === 'text') {

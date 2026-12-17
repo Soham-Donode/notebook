@@ -10,10 +10,14 @@ import {
   getPlaybackTime,
   seekAudioPlayback,
   setAudioPlaybackRate,
+  stopAudioPlayback,
   subscribeAudioPlayback,
   toggleAudioPlayback,
 } from '../../utils/audioPlayback';
 import { getAudioBlob } from '../../store/imageStore';
+import { save } from '@tauri-apps/plugin-dialog';
+import { writeExportFile } from '../../services/exportFile';
+import { isTauriEnvironment } from '../../services/storageService';
 import { isDarkCanvasSurfaceForElement } from '../../utils/a4Pages';
 import { getElementGroupIds, getSelectableGroupId } from '../../utils/canvasGrouping';
 import {
@@ -34,7 +38,7 @@ import {
   prepareDragSelectionForElement,
   toggleElementSelectionAtScope,
 } from '../../utils/elementActions';
-import { Download, MusicNote01, Pause, Play, Trash2, X } from '../Common/Icons';
+import { Download, Maximize2, Minimize2, MusicNote01, Pause, Play, Trash2, X } from '../Common/Icons';
 
 interface AudioCardProps {
   element: AudioElement;
@@ -81,6 +85,8 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
   const [speed, setSpeed] = useState<number>(1);
 
   const cardRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuToggleRef = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef<{
@@ -91,6 +97,7 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
   } | null>(null);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
+  const compact = element.viewMode === 'compact';
   const isGroupedAtScope = getSelectableGroupId(element, activeGroupId) !== null;
   const peakBars = element.peaks.length ? element.peaks : [0.3, 0.6, 0.4, 0.8, 0.5];
   const progress = element.duration > 0 ? Math.min(1, position / element.duration) : 0;
@@ -135,12 +142,13 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
 
   useEffect(() => {
     if (!menuOpen) return;
-    const close = () => setMenuOpen(false);
-    const timer = window.setTimeout(() => {
-      window.addEventListener('pointerdown', close, true);
-    }, 0);
+    const close = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (menuRef.current?.contains(target) || menuToggleRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', close, true);
     return () => {
-      window.clearTimeout(timer);
       window.removeEventListener('pointerdown', close, true);
     };
   }, [menuOpen]);
@@ -295,19 +303,35 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
   const handleDownload = async () => {
     setMenuOpen(false);
     try {
+      const extension = element.audioKey.startsWith('audio:m4a:') ? 'm4a' : 'webm';
+      const filename = safeFileName(element.name, extension);
+      const tauri = isTauriEnvironment();
+      const destination = tauri
+        ? await save({
+            title: 'Save audio note',
+            defaultPath: filename,
+            filters: [{ name: 'Audio recording', extensions: [extension] }],
+          })
+        : null;
+      if (tauri && !destination) return;
       const blob = await getAudioBlob(element.audioKey, notebookId);
       if (!blob) {
         toast('The recording file is unavailable.');
         return;
       }
+      if (destination) {
+        await writeExportFile(destination, new Uint8Array(await blob.arrayBuffer()));
+        toast('Audio note saved.');
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = safeFileName(element.name, element.audioKey.startsWith('audio:m4a:') ? 'm4a' : 'webm');
+      anchor.download = filename;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
       console.error('[AudioNote] Download failed:', error);
       toast('Could not download the recording.');
@@ -316,7 +340,16 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
 
   const handleDelete = () => {
     setMenuOpen(false);
+    if (isActive) stopAudioPlayback();
     void deleteElement(element.id, paneTarget);
+  };
+
+  const toggleView = () => {
+    setMenuOpen(false);
+    updateElement(element.id, {
+      viewMode: compact ? 'full' : 'compact',
+      height: compact ? 124 : 72,
+    }, true, paneTarget);
   };
 
   return (
@@ -352,7 +385,7 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
       }}
     >
       <div
-        className={`audio-note-surface relative flex h-full w-full flex-col overflow-hidden rounded-[18px] border px-3 py-2.5 ${
+        className={`audio-note-surface relative flex h-full w-full flex-col overflow-hidden rounded-[18px] border px-3 ${compact ? 'py-1.5' : 'py-2.5'} ${
           isDark
             ? 'border-white/10 bg-[#24272e] text-[#f1f3f7]'
             : 'border-black/8 bg-[#fffdf9] text-[#242220]'
@@ -406,6 +439,7 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
             </button>
           )}
           <button
+            ref={menuToggleRef}
             type="button"
             data-audio-control
             aria-label="Audio note actions"
@@ -423,7 +457,7 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
           </button>
         </div>
 
-        <div className="mt-1.5 flex min-h-0 flex-1 items-center gap-2.5">
+        <div className={`${compact ? 'mt-1 gap-2' : 'mt-1.5 gap-2.5'} flex min-h-0 flex-1 items-center`}>
           <button
             type="button"
             data-audio-control
@@ -433,10 +467,10 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
               e.stopPropagation();
               handleToggle();
             }}
-            className="flex size-9 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-[1.06] active:scale-95"
+            className={`flex shrink-0 items-center justify-center rounded-full shadow-sm transition-transform duration-150 hover:scale-[1.06] active:scale-95 ${compact ? 'size-6' : 'size-9'}`}
             style={{ background: 'var(--primary-fill)', color: 'var(--primary-ink)' }}
           >
-            {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+            {isPlaying ? <Pause size={compact ? 12 : 15} /> : <Play size={compact ? 12 : 15} />}
           </button>
 
           <div
@@ -466,7 +500,7 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
                 seekAudioPlayback(element.id, next);
               }
             }}
-            className="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-[1.5px]"
+            className={`flex min-w-0 flex-1 cursor-pointer items-center gap-[1.5px] ${compact ? 'h-5' : 'h-9'}`}
           >
             {peakBars.map((peak, index) => {
               const played = index / Math.max(1, peakBars.length - 1) <= progress;
@@ -486,9 +520,10 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
               );
             })}
           </div>
+          {compact && <span className={`shrink-0 text-[10px] tabular-nums ${isDark ? 'text-white/55' : 'text-black/45'}`}>{formatAudioTime(position)} / {formatAudioTime(element.duration)}</span>}
         </div>
 
-        <div className="mt-1 flex items-center justify-between text-[10.5px] tabular-nums">
+        {!compact && <div className="mt-1 flex items-center justify-between text-[10.5px] tabular-nums">
           <span className={isDark ? 'text-white/55' : 'text-black/45'}>
             {formatAudioTime(position)} / {formatAudioTime(element.duration)}
           </span>
@@ -507,11 +542,12 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
           >
             {speed}×
           </button>
-        </div>
+        </div>}
       </div>
 
       {menuOpen && (
         <div
+          ref={menuRef}
           data-audio-control
           onPointerDown={(e) => e.stopPropagation()}
           className={`absolute right-1 top-9 z-30 w-36 overflow-hidden rounded-xl border p-1 text-[11.5px] shadow-xl ${
@@ -520,6 +556,13 @@ const AudioCardInner: FC<AudioCardProps> = ({ element }) => {
               : 'border-black/10 bg-white text-[#2b2926]'
           }`}
         >
+          <button
+            type="button"
+            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${isDark ? 'hover:bg-white/8' : 'hover:bg-black/5'}`}
+            onClick={toggleView}
+          >
+            {compact ? <Maximize2 size={12} /> : <Minimize2 size={12} />} {compact ? 'Full view' : 'Compact view'}
+          </button>
           <button
             type="button"
             className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ${isDark ? 'hover:bg-white/8' : 'hover:bg-black/5'}`}
@@ -560,6 +603,7 @@ export const AudioCard = memo(AudioCardInner, (prev, next) => {
     a.y === b.y &&
     a.width === b.width &&
     a.height === b.height &&
+    a.viewMode === b.viewMode &&
     a.name === b.name &&
     a.audioKey === b.audioKey &&
     a.duration === b.duration &&

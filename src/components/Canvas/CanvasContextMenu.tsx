@@ -47,6 +47,8 @@ import { CanvasElement, ConnectorLineStyle, ConnectorRouting, ImageElement, Rect
 import { SHAPE_CATALOG } from '../../utils/shapeGeometry';
 import { ShapeGlyph } from '../Layout/ShapePicker';
 import { getElementLabelPreview } from '../../utils/links';
+import { selectionEmbed, requestEmbed } from '../../utils/embedActions';
+import { backlinkIndex } from '../../utils/backlinkIndex';
 import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -176,6 +178,8 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
   const activeElementCount = activeSectionElements.length;
   const activeGroupId = usePaneUiSelector((ui) => ui.activeGroupId);
   const selection = element ? getSelectedElements(element, paneTarget) : [];
+  const used = element ? backlinkIndex.getIncomingBacklinks(sectionId,element.id)
+    .flatMap(group => group.occurrences).filter(o => o.kind === 'embed').length : 0;
   const selectionIds = selection.map((item) => item.id);
   const canGroup = canGroupSelection(activeSectionElements, selectionIds, activeGroupId);
   const canUngroup = canUngroupSelection(activeSectionElements, selectionIds, activeGroupId);
@@ -366,13 +370,14 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
   return (
     <div
       ref={menuRef}
+      onWheel={e => e.stopPropagation()}
       data-canvas-context-menu="true"
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       style={{ left: position.left, top: position.top }}
-      className="app-material fixed z-[10000] w-56 origin-top-left rounded-lg p-1 no-drag"
+      className="app-material fixed z-[10000] w-60 max-h-[calc(100vh-16px)] overflow-y-auto origin-top-left rounded-lg p-1 no-drag"
     >
       {element ? (
         <>
@@ -382,6 +387,15 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
               <Separator />
             </>
           )}
+          <MenuItem icon={<Link2 size={14}/>} label="Copy as Embed"
+            onClick={run(() => copyElements([selectionEmbed(paneTarget,element)]))}/>
+          <MenuItem icon={<CornerUpRight size={14}/>} label="Embed in Section…"
+            onClick={run(() => requestEmbed({card:selectionEmbed(paneTarget,element)}))}/>
+          {used > 0 && <MenuItem icon={<Link2 size={14}/>} label={`Used in ${used} place${used===1?'':'s'}`}
+            onClick={run(() => useUiStore.getState().setBacklinksPanelOpen(true, element.id))}/>}
+          {element.type === 'pdf-page' && <MenuItem icon={<Scissors size={14}/>} label="Select page region"
+            onClick={run(()=>window.dispatchEvent(new CustomEvent('notebook-select-region',{detail:{paneId,id:element.id}})))}/>}
+          <Separator/>
           {onAskSelection && (
             <>
               <MenuItem icon={<Sparkles size={14} />} label="Ask" shortcut="⌥A" onClick={run(onAskSelection)} />

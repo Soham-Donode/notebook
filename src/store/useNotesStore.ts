@@ -1,3 +1,4 @@
+import { backlinkIndex } from '../utils/backlinkIndex';
 import { create } from 'zustand';
 import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import {
@@ -127,6 +128,29 @@ function applyUndoSnapshot(section: Section, entry: SectionUndoSnapshot): Sectio
     a4Pages: entry.a4Pages,
     a4Config: entry.a4Config,
   };
+}
+
+// Re-enter the operation after confirmation so it reads the latest section and undo stack.
+let approvedRemoval = false;
+function guardReferences(books: Notebook[], ids: Set<string>, proceed: () => unknown, sections: string[] = []) {
+  if (approvedRemoval || (!ids.size && !sections.length)) return false;
+  backlinkIndex.syncNotebooks(books);
+  const affected = new Set<string>();
+  const check = (sectionId: string, elementId?: string) => {
+    for (const group of backlinkIndex.getIncomingBacklinks(sectionId, elementId)) {
+      for (const ref of group.occurrences) if (!ids.has(ref.sourceElementId)) affected.add(ref.sourceElementId);
+    }
+  };
+  ids.forEach(id => check('', id));
+  sections.forEach(id => check(id));
+  if (!affected.size) return false;
+  window.dispatchEvent(new CustomEvent('notebook-confirm-references', { detail: {
+    count:affected.size, proceed:() => {
+      approvedRemoval = true;
+      try { return proceed(); } finally { approvedRemoval = false; }
+    },
+  } }));
+  return true;
 }
 
 export interface StoreSectionTarget {
@@ -311,7 +335,7 @@ interface NotesState {
   setZoomLevel: (zoom: number, target?: StoreSectionTarget) => void;
 
   addElement: (element: CanvasElement, target?: StoreSectionTarget) => void;
-  addElements: (elements: CanvasElement[], target?: StoreSectionTarget) => boolean;
+  addElements: (elements: CanvasElement[], target?: StoreSectionTarget, replace?: CanvasElement) => boolean;
   replaceInkStrokes: (changes: ReadonlyMap<InkElement, readonly InkElement[]>, target: StoreSectionTarget) => boolean;
   updateElement: (id: string, patch: Partial<CanvasElement>, commitUndo?: boolean, target?: StoreSectionTarget) => void;
   updateElementsBatch: (updates: Array<{ id: string; patch: Partial<CanvasElement> }>, commitUndo?: boolean, target?: StoreSectionTarget) => void;
@@ -409,6 +433,7 @@ function notebookImageKeys(notebook: Notebook, state: NotesState): Set<string> {
       for (const element of elements) {
         if ((element.type === 'image' || element.type === 'pdf-page') && element.imageKey) keys.add(element.imageKey);
         if (element.type === 'pdf-page' && element.textKey) keys.add(element.textKey);
+        if (element.type === 'audio') keys.add(element.audioKey);
       }
     }
   }
@@ -471,6 +496,8 @@ export const useNotesStore = create<NotesState>()(
         window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
         let notebook = get().notebooks.find((nb) => nb.id === id);
         if (!notebook) return;
+        if (guardReferences(get().notebooks, new Set(notebook.sections.flatMap(s => s.elements.map(el => el.id))),
+          () => get().deleteNotebook(id), notebook.sections.map(s => s.id))) return;
         const trashedAt = Date.now();
         notebooksBeingTrashed.add(id);
         try {
@@ -1088,6 +1115,13 @@ export const useNotesStore = create<NotesState>()(
           pageIndex
         );
 
+        const kept = new Set(nextElements.map(el => el.id));
+        if (guardReferences(notebooks, new Set(section.elements.filter(el => !kept.has(el.id)).map(el => el.id)),
+          () => {
+            const latest = get().notebooks.find(n => n.id === notebookId)?.sections.find(s => s.id === sectionId);
+            const index = latest && getResolvedA4Pages(latest).findIndex(p => p.id === pages[pageIndex]?.id);
+            if (index !== undefined && index >= 0) get().deleteA4Page(sectionId, index, { ...target, notebookId });
+          })) return;
         const nextActivePage = nextPages[Math.max(0, Math.min(pageIndex, nextPages.length - 1))]?.id;
         const currentStack = undoStacks[sectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(section)].slice(-MAX_UNDO_STEPS);
@@ -1298,6 +1332,9 @@ export const useNotesStore = create<NotesState>()(
       })),
 
       deleteSection: async (notebookId: string, sectionId: string) => {
+        const section = get().notebooks.find(n => n.id === notebookId)?.sections.find(s => s.id === sectionId);
+        if (guardReferences(get().notebooks, new Set(section?.elements.map(el => el.id)),
+          () => get().deleteSection(notebookId, sectionId), [sectionId])) return;
         // Do not eagerly delete assets; a copied page can share its key with
         // another section, and the metadata removal has not been saved yet.
         set((state) => {
@@ -1866,7 +1903,7 @@ export const useNotesStore = create<NotesState>()(
         }));
       },
 
-      addElements: (elements, target) => {
+      addElements: (elements, target, replace) => {
         const state = get();
         const { notebooks, undoStacks } = state;
         const resolved = resolveSectionTarget(state, target);
@@ -1878,7 +1915,7 @@ export const useNotesStore = create<NotesState>()(
           .find((nb) => nb.id === activeNotebookId)
           ?.sections.find((sec) => sec.id === activeSectionId);
 
-        if (!currentSection) return false;
+        if (!currentSection || (replace && !currentSection.elements.includes(replace))) return false;
 
         const currentStack = undoStacks[activeSectionId] || [];
         const nextStack = [...currentStack, createUndoSnapshot(currentSection)].slice(-MAX_UNDO_STEPS);
@@ -1893,7 +1930,7 @@ export const useNotesStore = create<NotesState>()(
                   updatedAt: Date.now(),
                   sections: nb.sections.map((sec) =>
                     sec.id === activeSectionId
-                      ? { ...sec, elements: [...sec.elements, ...elements] }
+                      ? { ...sec, elements: replace ? reconcileSectionConnectors(normalizeSectionGroups(sec.elements.flatMap((item) => item === replace ? elements : [item]))) : [...sec.elements, ...elements] }
                       : sec
                   ),
                 }
@@ -1920,6 +1957,8 @@ export const useNotesStore = create<NotesState>()(
           return [...replacements];
         });
         if (!applied) return false;
+        const removed = new Set(Array.from(changes).filter(([old,items]) => !items.some(el => el.id === old.id)).map(([old]) => old.id));
+        if (guardReferences(state.notebooks,removed,() => get().replaceInkStrokes(changes,target))) return false;
 
         const nextElements = normalizeSectionGroups(elements);
         const stack = state.undoStacks[section.id] ?? [];
@@ -2309,6 +2348,7 @@ export const useNotesStore = create<NotesState>()(
         if (!currentSection) return;
 
         const idSet = new Set(ids);
+        if (guardReferences(notebooks,idSet,() => get().deleteElements(ids,{notebookId:activeNotebookId,sectionId:activeSectionId,paneId:paneId ?? undefined}))) return;
         // NOTE: We intentionally do NOT delete image blobs from IDB here.
         // Undo may restore these elements, and blobs must still be available.
         // Orphaned blobs are cleaned up by collectGarbage() on next app start.
@@ -2363,6 +2403,8 @@ export const useNotesStore = create<NotesState>()(
           ?.sections.find((sec) => sec.id === activeSectionId);
 
         if (!currentSection) return;
+        if (guardReferences(notebooks,new Set(currentSection.elements.map(el => el.id)),
+          () => get().clearCanvas({notebookId:activeNotebookId,sectionId:activeSectionId,paneId:paneId ?? undefined}))) return;
 
         // NOTE: We intentionally do NOT delete image blobs from IDB here.
         // Undo may restore these elements, and blobs must still be available.
@@ -2629,7 +2671,7 @@ export const useNotesStore = create<NotesState>()(
         activeSectionId: s.activeSectionId,
         editorLayout: s.editorLayout,
       }),
-      // Version 12 adds audio notes and nested section folders. Older data stays valid.
+      // Version 14 adds an embed variant. Existing elements need no conversion.
       migrate: (persisted) => {
         const state = persisted as Partial<Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' |
           'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId' | 'editorLayout'>> | undefined;

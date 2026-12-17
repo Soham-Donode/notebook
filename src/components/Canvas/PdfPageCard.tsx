@@ -6,6 +6,7 @@ import {
   useRef,
   useCallback,
 } from 'react';
+import { PageExcerpt } from './PageExcerpt';
 import { PdfPageElement, PdfPageTextLayer } from '../../types';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
@@ -527,6 +528,7 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
         )}
       </div>
 
+      <PageExcerpt page={element} root={cardRef}/>
       {/* Resize Handles (Bottom-right and Bottom-left corner handles) */}
       {isSelected && !isMultiSelected && !element.isLocked && activeTool !== 'hand' && (
         <>

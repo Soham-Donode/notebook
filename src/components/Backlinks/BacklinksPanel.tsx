@@ -19,6 +19,7 @@ import { navigateToInternalLink } from '../../utils/linkNavigation';
 
 export const BacklinksPanel: FC = () => {
   const isOpen = useUiStore((s) => Boolean(s.isBacklinksPanelOpen));
+  const filterId = useUiStore(s => s.backlinkElementId);
   const setBacklinksPanelOpen = useUiStore((s) => s.setBacklinksPanelOpen);
   const notebooks = useNotesStore((s) => s.notebooks);
   const editorLayout = useNotesStore((s) => s.editorLayout);
@@ -38,6 +39,7 @@ export const BacklinksPanel: FC = () => {
     return { notebook: nb, section: sec };
   }, [editorLayout, activeNotebookId, activeSectionId, notebooks]);
 
+  const elementId = filterId && activeContext.section?.elements.some(el => el.id === filterId) ? filterId : undefined;
   const { backlinkGroups, totalBacklinks, unlinkedGroups, totalUnlinked } = useMemo(() => {
     backlinkIndex.syncNotebooks(notebooks);
     const secId = activeContext.section?.id;
@@ -49,9 +51,9 @@ export const BacklinksPanel: FC = () => {
         totalUnlinked: 0,
       };
     }
-    const groups = backlinkIndex.getIncomingBacklinks(secId);
+    const groups = backlinkIndex.getIncomingBacklinks(secId, elementId);
     const backlinkCount = groups.reduce((acc, g) => acc + g.occurrences.length, 0);
-    const mentions = isOpen ? findUnlinkedMentions(notebooks, secId) : [];
+    const mentions = isOpen && !elementId ? findUnlinkedMentions(notebooks, secId) : [];
     const mentionCount = mentions.reduce((acc, g) => acc + g.mentions.length, 0);
     return {
       backlinkGroups: groups,
@@ -59,7 +61,7 @@ export const BacklinksPanel: FC = () => {
       unlinkedGroups: mentions,
       totalUnlinked: mentionCount,
     };
-  }, [notebooks, activeContext.section?.id, isOpen]);
+  }, [notebooks, activeContext.section?.id, isOpen, elementId]);
 
   const handleLinkMention = (mention: UnlinkedMentionOccurrence) => {
     const targetNb = activeContext.notebook;
@@ -127,6 +129,10 @@ export const BacklinksPanel: FC = () => {
       </header>
 
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+        {elementId && <div className="flex justify-between text-xs">
+          <span>References to this item</span>
+          <button className="text-[var(--ui-accent)]" onClick={() => setBacklinksPanelOpen(true)}>Show whole section</button>
+        </div>}
         {/* Linked Mentions */}
         <section aria-label="Linked mentions">
           <div className="mb-2 flex items-center justify-between px-1">
@@ -187,6 +193,7 @@ export const BacklinksPanel: FC = () => {
                         }
                         className="block w-full rounded-lg bg-white/70 dark:bg-black/20 px-2.5 py-1.5 text-left text-[11.5px] leading-relaxed text-[var(--ui-ink)]/90 transition-colors hover:bg-[var(--ui-selection)] cursor-pointer"
                       >
+                        <span className="mr-1.5 text-[10px] font-semibold text-[var(--ui-muted)]">{occ.kind === 'embed' ? 'Live embed' : 'Link'}</span>
                         <span className="text-[var(--ui-muted)]">{occ.snippetBefore}</span>
                         <mark className="rounded bg-[var(--ui-selection)] px-0.5 font-semibold text-[var(--ui-accent)]">
                           {occ.snippetMatch}
@@ -202,7 +209,7 @@ export const BacklinksPanel: FC = () => {
         </section>
 
         {/* Unlinked Mentions */}
-        <section aria-label="Unlinked mentions" className="border-t border-[var(--ui-line)] pt-3">
+        {!elementId && <section aria-label="Unlinked mentions" className="border-t border-[var(--ui-line)] pt-3">
           <button
             type="button"
             onClick={() => setUnlinkedOpen((v) => !v)}
@@ -274,7 +281,7 @@ export const BacklinksPanel: FC = () => {
               </div>
             )
           )}
-        </section>
+        </section>}
       </div>
     </aside>
   );

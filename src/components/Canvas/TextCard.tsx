@@ -34,10 +34,12 @@ import {
 } from '../../utils/markdownNote';
 import { BlockMath, InlineMath } from './MathExtension';
 import { InternalLink } from './InternalLinkExtension';
+import { makeEmbed, resolveEmbed } from '../../utils/embeds';
+import { message, placeEmbed } from '../../utils/embedActions';
 import { LinkAutocompleteMenu, type LinkAutocompletePick } from './LinkAutocompleteMenu';
 import { LinkPreviewPopover, type ActiveLinkPopoverState } from './LinkPreviewPopover';
 import { resolveLinkTarget } from '../../utils/backlinkIndex';
-import { buildInternalLinkHtml, parseInternalLinkHref } from '../../utils/links';
+import { buildInternalLinkHtml, getElementLabelPreview, parseInternalLinkHref } from '../../utils/links';
 import { navigateToInternalLink } from '../../utils/linkNavigation';
 import {
   SlashCommandMenu,
@@ -154,6 +156,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   slashItemsRef.current = filteredSlashItems;
 
   const [linkTrigger, setLinkTrigger] = useState<{
+    embed: boolean;
     from: number;
     to: number;
     query: string;
@@ -167,7 +170,8 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const hoverShowTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
 
-  const syncLinkTrigger = useCallback((ed: Editor) => {
+  const embedPick = useRef<(pick: LinkAutocompletePick) => void>(undefined);
+  const syncLinkTrigger = useCallback((ed: Editor, typed = false) => {
     if (!ed.isEditable || !ed.state.selection.empty || ed.isActive('codeBlock')) {
       if (linkTriggerRef.current) {
         linkTriggerRef.current = null;
@@ -177,7 +181,8 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     }
     const { $from } = ed.state.selection;
     const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\uFFFC');
-    const match = /\[\[([^\]\n]*)$/.exec(textBefore);
+    const closed = typed && /!\[\[([^\]\n]+)\]\]$/.exec(textBefore);
+    const match = closed || /!?\[\[([^\]\n]*)$/.exec(textBefore);
     if (!match) {
       if (linkTriggerRef.current) {
         linkTriggerRef.current = null;
@@ -191,14 +196,39 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     const to = $from.pos;
     const coords = ed.view.coordsAtPos($from.pos);
     const next = {
+      embed: fullToken.startsWith('!'),
       from,
       to,
       query,
       coords: { left: coords.left, top: coords.top, bottom: coords.bottom },
     };
+    if (closed) {
+      const reference = query.trim().toLowerCase();
+      const choices: LinkAutocompletePick[] = [];
+      for (const book of useNotesStore.getState().notebooks) {
+        if (book.trashedAt) continue;
+        for (const section of book.sections) {
+          if (section.trashedAt) continue;
+          const sectionName = section.name.toLowerCase();
+          for (const item of section.elements) {
+            if (item.id === element.id) continue;
+            const label = getElementLabelPreview(item);
+            if (reference === item.id || reference === label.toLowerCase() ||
+                reference === sectionName + '#' + label.toLowerCase() || reference === sectionName) {
+              choices.push({ targetNotebookId:book.id, targetSectionId:section.id,
+                targetElementId:item.id, displayText:label, labelMode:'auto' });
+            }
+          }
+        }
+      }
+      // Wait for TipTap to finish its transaction. Never guess between duplicates.
+      if (choices.length === 1) queueMicrotask(() => {
+        if (linkTriggerRef.current === next && !ed.isDestroyed) embedPick.current?.(choices[0]);
+      });
+    }
     linkTriggerRef.current = next;
     setLinkTrigger(next);
-  }, []);
+  }, [element.id]);
 
   const handleSelectLinkPick = useCallback((pick: LinkAutocompletePick) => {
     const ed = editorRef.current;
@@ -206,13 +236,31 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     if (!ed || !current) return;
     linkTriggerRef.current = null;
     setLinkTrigger(null);
+    if (current.embed && pick.targetElementId) {
+      const original = getPaneSectionImperative(pick.targetNotebookId,pick.targetSectionId)?.elements.find(el => el.id === pick.targetElementId);
+      if (!original || original.id === element.id) return;
+      const card = makeEmbed(pick.targetNotebookId,pick.targetSectionId,[original]);
+      const replacing = ed.state.doc.content.size === current.to-current.from+2;
+      if (replacing) card.id = element.id;
+      const view = resolveEmbed(useNotesStore.getState().notebooks, card);
+      if (view.error) return message(view.error);
+      ed.chain().focus().deleteRange({from:current.from,to:current.to}).run();
+      window.dispatchEvent(new Event(FLUSH_WORKSPACE_EDITS_EVENT));
+      const note = getPaneSectionImperative(notebookId,sectionId)?.elements.find(el => el.id === element.id);
+      if (ed.isEmpty) useUiStore.getState().setEditingId(null,paneId);
+      placeEmbed(card,{notebookId,sectionId,paneId,tabId},
+        {x:element.x,y:element.y+(ed.isEmpty?0:(cardRef.current?.offsetHeight ?? 70)+10)},ed.isEmpty?note:undefined);
+      return;
+    }
     const linkHtml = buildInternalLinkHtml(pick);
     ed.chain()
       .focus()
       .deleteRange({ from: current.from, to: current.to })
       .insertContent(`${linkHtml} `)
       .run();
-  }, []);
+  }, [element.id,element.x,element.y,notebookId,sectionId,paneId,tabId]);
+
+  embedPick.current = handleSelectLinkPick;
 
   const executeSlashItem = useCallback((item: SlashCommandItem) => {
     const ed = editorRef.current;
@@ -487,7 +535,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     },
     onUpdate: ({ editor: ed, transaction }) => {
       syncSlashTrigger(ed);
-      syncLinkTrigger(ed);
+      syncLinkTrigger(ed, transaction.docChanged);
       if (!transaction.docChanged || !ed.isEditable) return;
       hasTypedRef.current = true;
 
@@ -619,7 +667,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const handleBlur = useCallback(
     (e: React.FocusEvent<HTMLDivElement>) => {
       const related = e.relatedTarget as HTMLElement | null;
-      if (related && cardRef.current?.contains(related)) return;
+      if (related && (cardRef.current?.contains(related) || related.closest('[data-link-picker]'))) return;
 
       // Persist immediately so a Cmd+Z right after clicking away sees the text.
       flushPending();
@@ -1074,6 +1122,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
 
       {isEditing && !isMultiSelected && linkTrigger && (
         <LinkAutocompleteMenu
+          embedFrom={linkTrigger.embed ? element.id : undefined}
           query={linkTrigger.query}
           currentNotebookId={notebookId}
           currentSectionId={sectionId}

@@ -6,11 +6,13 @@ import {
   type FC,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, FileText } from '../Common/Icons';
+import { Search, Layers, Notebook as NotebookIcon, CornerDownLeft, Command, FileText, SquarePen, MusicNote01, Link2, Square, ImageIcon } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
-import { buildWorkspaceIndex } from '../../utils/workspaceSearch';
+import { SectionFind, useSectionFind } from './SectionFind';
+import { useWorkspaceSearch } from '../../hooks/useWorkspaceSearch';
+import { navigateToInternalLink } from '../../utils/linkNavigation';
 import { canGroupSelection, canUngroupSelection } from '../../utils/canvasGrouping';
 import { buildSelectionUnits } from '../../utils/canvasAlignment';
 import {
@@ -22,7 +24,6 @@ import {
 } from '../../utils/elementActions';
 import {
   searchAndRankItems,
-  type SearchItem,
   type ScoredSearchItem,
 } from '../../utils/fuzzySearch';
 import { getAllLeaves, resolveActiveSelection } from '../../utils/editorLayout';
@@ -46,21 +47,20 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
   const activeNotebookId = useNotesStore((state) => state.activeNotebookId);
   const editorLayout = useNotesStore((state) => state.editorLayout);
   const setActiveNotebook = useNotesStore((state) => state.setActiveNotebook);
-  const navigateToSection = useNotesStore((state) => state.navigateToSection);
+
 
   const commandMode = query.startsWith('>');
   const effectiveQuery = commandMode ? query.slice(1).trimStart() : query;
-  const allSearchItems = useMemo<SearchItem[]>(() => {
-    if (!isOpen) return [];
-    return buildWorkspaceIndex(notebooks, activeNotebookId);
-  }, [isOpen, notebooks, activeNotebookId]);
-
+  const [filters,setFilters] = useState({type:'',book:'',section:''});
+  const { session, setQuery: setFindQuery, close: closeFind } = useSectionFind(isOpen);
+  const {results:matches,busy,hasMore,loadMore,find} = useWorkspaceSearch(
+    session ? Boolean(session.query.trim()) : isOpen && !commandMode,
+    session?.query ?? effectiveQuery, activeNotebookId,
+    session ? {type:'',book:'',section:session.sectionId} : filters,
+    Boolean(session)
+  );
   const results: ScoredSearchItem[] = useMemo(() => {
-    if (!commandMode) {
-      const items = effectiveQuery.trim() ? allSearchItems :
-        allSearchItems.filter(({ type }) => type === 'notebook' || type === 'section');
-      return searchAndRankItems(items, effectiveQuery).slice(0, 60);
-    }
+    if (!commandMode) return matches;
     const commands: Array<[string, () => void]> = [['Open settings', onSettingsClick]];
     const activeSelection = resolveActiveSelection(editorLayout);
     const leaves = getAllLeaves(editorLayout.root);
@@ -189,12 +189,13 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
       id: `command-${title}`, type: 'command', title, run,
       notebookId: '', notebookName: '', isCurrentNotebook: false, isCurrentNotebookSection: false,
     })), effectiveQuery);
-  }, [activeNotebookId, allSearchItems, commandMode, editorLayout, effectiveQuery, notebooks, onGoToLibrary, onSettingsClick, setActiveNotebook]);
+  }, [activeNotebookId, matches, commandMode, editorLayout, effectiveQuery, notebooks, onGoToLibrary, onSettingsClick, setActiveNotebook]);
 
   // Reset state on open
   useEffect(() => {
     if (isOpen) {
       setQuery('');
+      setFilters({type:'',book:'',section:''});
       setSelectedIndex(0);
       const focusTimer = setTimeout(() => {
         inputRef.current?.focus();
@@ -204,7 +205,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
     }
   }, [isOpen]);
 
-  useEffect(() => { setSelectedIndex(0); }, [query]);
+  useEffect(() => { setSelectedIndex(0); }, [query,filters]);
 
   useEffect(() => {
     if (itemRefs.current[selectedIndex]) {
@@ -212,6 +213,8 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
     }
   }, [selectedIndex]);
 
+  if (session) return <SectionFind session={session} setQuery={setFindQuery} close={closeFind} busy={busy}
+    matches={find?.query === session.query && find.sectionId === session.sectionId ? find.matches : undefined} />;
   if (!isOpen) return null;
 
   const handleSelect = (scoredItem?: ScoredSearchItem) => {
@@ -220,10 +223,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
     if (item.run) {
       item.run();
     } else if (item.sectionId) {
-      navigateToSection(item.notebookId, item.sectionId);
-      useUiStore.getState().setEditingId(null);
-      useUiStore.getState().setSelectedId(item.elementId ?? null);
-      if (item.elementId) useNotesStore.getState().resetViewport();
+      navigateToInternalLink(item.sectionId,item.elementId,{match:effectiveQuery});
     } else if (item.type === 'notebook') {
       setActiveNotebook(item.notebookId);
     }
@@ -272,6 +272,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
       <div
         role="dialog"
         aria-label="Quick switcher"
+        onKeyDown={e => { if (e.key === 'Escape' && !e.defaultPrevented) onClose(); }}
         className="app-sheet flex max-h-[70vh] w-full max-w-[580px] flex-col overflow-hidden rounded-xl text-neutral-900 no-drag dark:text-neutral-100"
         onClick={(e) => e.stopPropagation()}
       >
@@ -308,6 +309,27 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
           </kbd>
         </div>
 
+        {!commandMode && <div className="flex items-center gap-2 border-b border-[var(--ui-line)] px-4 py-2 text-[11px] text-[var(--ui-muted)]">
+          <select className="min-w-0 flex-1" aria-label="Content type" value={filters.type}
+            onChange={e=>setFilters({...filters,type:e.target.value})}>
+            <option value="">All types</option>
+            {['notebook','section','note','document','image','audio','embed','shape'].map(t=>
+              <option key={t} value={t}>{t[0].toUpperCase()+t.slice(1)}</option>)}
+          </select>
+          <select className="min-w-0 flex-1" aria-label="Notebook" value={filters.book}
+            onChange={e=>setFilters({...filters,book:e.target.value,section:''})}>
+            <option value="">All notebooks</option>
+            {notebooks.map(book=><option key={book.id} value={book.id}>{book.name}</option>)}
+          </select>
+          <select className="min-w-0 flex-1" aria-label="Section" value={filters.section}
+            onChange={e=>setFilters({...filters,section:e.target.value})}>
+            <option value="">All sections</option>
+            {notebooks.filter(b=>!filters.book || b.id===filters.book).map(book=>
+              <optgroup key={book.id} label={book.name}>{book.sections.map(s=>
+                <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>)}
+          </select>
+          {busy && <span role="status">Indexing…</span>}
+        </div>}
         {/* Results List */}
         <div ref={listRef} id="notebook-search-results" role="listbox" aria-label="Search results"
           className="min-h-0 max-h-[400px] flex-1 space-y-0.5 overflow-y-auto p-2">
@@ -315,7 +337,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
             <div className="py-14 px-4 text-center">
               <Search size={26} className="mx-auto mb-3 text-gray-400" />
               <p className="text-xs font-medium text-gray-600 dark:text-gray-400">
-                {effectiveQuery ? `No results matching “${effectiveQuery}”` : 'No results yet'}
+                {busy ? 'Searching…' : effectiveQuery ? `No results matching “${effectiveQuery}”` : 'No results yet'}
               </p>
             </div>
           ) : (
@@ -323,7 +345,8 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
               const item = scored.item;
               const isSelected = index === selectedIndex;
               const Icon = item.type === 'command' ? Command : item.type === 'notebook' ? NotebookIcon :
-                item.type === 'section' ? Layers : FileText;
+                item.type === 'section' ? Layers : item.type === 'embed' ? Link2 : item.type === 'audio' ? MusicNote01 :
+                item.type === 'note' ? SquarePen : item.type === 'image' ? ImageIcon : item.type === 'shape' ? Square : FileText;
 
               return (
                 <div
@@ -358,6 +381,9 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
                           </span>
                         )}
                       </div>
+                      {item.snippet && <div className="mt-1 truncate text-xs">
+                        {item.snippet.before}<mark className="rounded bg-amber-300/40 text-inherit">{item.snippet.match}</mark>{item.snippet.after}
+                      </div>}
                       <div className="mt-0.5 truncate text-[11px] text-gray-600 dark:text-gray-400">
                         {item.type === 'notebook' ? (
                           <span>{item.sectionCount} {item.sectionCount === 1 ? 'section' : 'sections'}</span>
@@ -386,6 +412,10 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
               );
             })
           )}
+          {!commandMode && hasMore && <button type="button" className="w-full p-2 text-xs text-[var(--ui-accent)]"
+            onClick={() => { loadMore(); inputRef.current?.focus({preventScroll:true}); }}>
+            Show more results
+          </button>}
         </div>
 
         {/* Footer hint */}

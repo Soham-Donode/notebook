@@ -51,11 +51,24 @@ When a download includes `SHA256SUMS.txt`, use it to check the installer. On mac
 
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
+| Find in section | `⌘F` | `Ctrl+F` |
 | Workspace search | `⌘K` | `Ctrl+K` |
 | Return to the library | `⌘J` | `Ctrl+J` |
 | New notebook or section | `⌘N` | `Ctrl+N` |
 | Undo / redo | `⌘Z` / `⇧⌘Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
 | Pan temporarily | Hold Space and drag | Hold Space and drag |
+
+## Live embeds and source references
+
+Right-click a note, page, image, shape, recording, or selection and choose **Embed in Section…**. You can also choose **Copy as Embed** and paste where you want it. In split view, hold **Shift+Option** on macOS or **Shift+Alt** on Windows and Linux while dragging to another pane.
+
+In a note, type `/embed` or `![[`, choose a section, then choose an item. A unique `![[Section#Item label]]` also works. The embed appears below your writing or takes the place of an empty draft. Resize the card independently, use its caption to visit the source, or choose **Make independent copy** to stop syncing.
+
+For a diagram, right-click the page, choose **Select page region**, and drag a box. For a quotation, select text on a locked page. **Create linked excerpt** keeps a clickable citation, while **Add to canvas** makes an independent image or text note.
+
+Use **⌘K** or **Ctrl+K** to search inside documents and their excerpts. Filter by content type, notebook, or section and select a match to jump to it. Text extraction runs locally. Scanned images need a text layer for full-text search.
+
+A shared archive includes sources in that notebook. References to other notebooks work when the original source is available in the receiving workspace. Make independent copies before sharing if the recipient needs those sources offline.
 
 ## Storage and privacy
 
@@ -95,6 +108,10 @@ The editor uses **React, TypeScript, Vite, Tailwind CSS, Zustand, and TipTap**. 
 | [`src/utils`](src/utils/) | Canvas geometry, layout, clipboard, document import, and export |
 | [`src-tauri`](src-tauri/) | Native commands, app configuration, and capabilities |
 | [`tests`](tests/) | Frontend and storage regression tests |
+
+### Browser regression check
+
+With Vite running at `http://127.0.0.1:1420`, run `node tests/liveEmbeds.browser.mjs`. The optional check uses Playwright, Chromium and Poppler’s `pdftoppm` on your PATH. Set `NOTEBOOK_PLAYWRIGHT` to the Playwright module path and `NOTEBOOK_CHROMIUM` to a browser executable if using external installations. The script uses a temporary browser profile, generates its own test content and checks the downloaded PDFs and notebook archive.
 
 ## Build installers
 

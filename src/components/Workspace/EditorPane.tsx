@@ -4,6 +4,7 @@ import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import type { EditorLeafNode, PaneDropZone } from '../../types';
 import { copyPaneSelection } from '../../utils/elementActions';
+import { startSplitEmbedDrag } from '../../utils/embedActions';
 import { getActiveTab } from '../../utils/editorLayout';
 import { Canvas } from '../Canvas/Canvas';
 import { A4Workspace } from '../Canvas/A4Workspace';
@@ -127,6 +128,7 @@ export const EditorPane: FC<EditorPaneProps> = ({
 
       <div
         data-pane-body={pane.id}
+        onPointerDownCapture={leafCount > 1 ? startSplitEmbedDrag : undefined}
         className={`relative min-h-0 flex-1 overflow-hidden ${
           leafCount > 1 && !isMaximized && isTopRightEdge ? 'mr-10' : ''
         }`}

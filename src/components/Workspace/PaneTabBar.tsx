@@ -206,7 +206,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
     <div
       data-pane-tabbar={pane.id}
       data-top-left-pane={isTopLeftPane ? 'true' : undefined}
-      className={`pane-tab-bar relative flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--ui-line)] px-2 select-none transition-colors ${
+      className={`pane-tab-bar relative flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--ui-line)] select-none transition-colors ${
         isActivePane
           ? 'bg-black/[0.025] dark:bg-white/[0.03]'
           : 'bg-black/[0.01] dark:bg-white/[0.012]'

@@ -288,3 +288,196 @@ test('useNotesStore undo/redo keeps backlinks consistent across note edits', () 
   index.syncNotebooks(useNotesStore.getState().notebooks);
   assert.equal(index.getIncomingCount(secB.id), 1);
 });
+
+const { makeEmbed, resolveEmbed, sameResolution, pageRegion, projectRegion, containedPage } =
+  loadModule('../src/utils/embeds.ts');
+
+test('live embeds follow edits, moves, renames, deletion and restoration by stable ID', () => {
+  const note = makeNote('n', '<p>Original</p>');
+  const card = makeEmbed('a', 'one', [note]);
+  const report = makeNotebook('b', 'Reports', [{ id: 'two', name: 'Report', elements: [card] }]);
+  const books = [makeNotebook('a', 'Research', [{ id: 'one', name: 'Draft', elements: [note] }]), report];
+  const before = resolveEmbed(books, card);
+  assert.equal(before.label, 'Draft › Original');
+  assert.equal(sameResolution(before, resolveEmbed([...books], card)), true);
+  const edited = { ...note, content: '<p>Revised</p>' };
+  const moved = [report, makeNotebook('c', 'New', [{ id: 's', name: 'Final', elements: [edited] }])];
+  const after = resolveEmbed(moved, card);
+  assert.equal(after.label, 'Final › Revised');
+  assert.equal(sameResolution(before, after), false);
+  assert.equal(after.items[0].element, edited);
+  assert.ok(resolveEmbed([report], card).error);
+  assert.ok(!resolveEmbed(moved, card).error);
+  const index = new backlinkMod.BacklinkIndex();
+  index.syncNotebooks(books);
+  index.syncNotebooks(moved);
+  assert.equal(index.getIncomingCount('one'), 0);
+  const [group] = index.getIncomingBacklinks('s', note.id);
+  assert.equal(group.occurrences[0].kind, 'embed');
+  assert.equal(group.occurrences[0].sourceElementId, card.id);
+});
+
+test('embed traversal allows shared leaves and rejects cycles and excessive depth', () => {
+  const note = makeNote('n', '<p>Original</p>');
+  const embed = (...items) => makeEmbed('a', 'one', items);
+  const a = embed(note),
+    b = embed(note),
+    both = embed(a, b);
+  const elements = [note, a, b, both];
+  const resolve = (card) =>
+    resolveEmbed(
+      [makeNotebook('a', 'Research', [{ id: 'one', name: 'Draft', elements: [...elements] }])],
+      card
+    );
+  assert.equal(resolve(both).children.size, 2);
+  let parent = both;
+  for (let i = 0; i < 9; i++) {
+    parent = embed(parent);
+    elements.push(parent);
+  }
+  assert.match(resolve(parent).error, /deeply/);
+  elements[1] = { ...a, source: { ...a.source, elementIds: [both.id] } };
+  assert.match(resolve(both).error, /Circular/);
+});
+
+test('PDF region coordinates survive reverse drags, clipping, zoom and page resizing', () => {
+  const rect = { left: 20, top: 50, width: 400, height: 800 };
+  const region = pageRegion(rect, 220, 450, -20, 250);
+  assert.deepEqual(region, { x: 0, y: 0.25, width: 0.5, height: 0.25 });
+  assert.deepEqual(projectRegion({ x: -50, y: 20, width: 800, height: 1600 }, region), {
+    x: -50,
+    y: 420,
+    width: 400,
+    height: 400,
+  });
+  assert.equal(pageRegion(rect, 21, 40, 21, 110), null);
+  assert.deepEqual(containedPage({ x: 0, y: 20, width: 800, height: 440 }, 4), {
+    x: 0,
+    y: 140,
+    width: 800,
+    height: 200,
+  });
+});
+
+test('incremental search indexes sidecars and invalidates nested excerpts and filters', () => {
+  const { WorkspaceIndex } = loadModule('../src/utils/workspaceSearch.ts');
+  const { SearchEngine, indexPage } = loadModule('../src/utils/searchEngine.ts');
+  const index = new WorkspaceIndex(),
+    engine = new SearchEngine();
+  const page = {
+    type: 'pdf-page',
+    id: 'p',
+    textKey: 'key',
+    pdfName: 'Lecture.pdf',
+    pageNumber: 3,
+    x: 0,
+    y: 0,
+    width: 400,
+    height: 500,
+  };
+  const excerpt = makeEmbed('a', 'one', [page], { region: { x: 0, y: 0, width: 0.5, height: 0.5 } });
+  const outer = makeEmbed('b', 'two', [excerpt]);
+  const report = makeNotebook('b', 'Report', [{ id: 'two', name: 'Notes', elements: [excerpt, outer] }]);
+  const source = makeNotebook('a', 'Research', [{ id: 'one', name: 'Docs', elements: [page] }]);
+  const books = [source, report];
+  engine.sync(index.sync(books));
+  assert.deepEqual(index.sync(books), { put: [], remove: [] });
+  const search = (query, filters = {}) =>
+    engine.search({ query, filters, active: 'a', token: 1 }).map((x) => x.item);
+  assert.equal(search('conservation').length, 0);
+  engine.setPage(
+    'key',
+    indexPage({
+      width: 400,
+      height: 500,
+      spans: [
+        { t: 'Energy conservation', l: '5%', top: '10%' },
+        { t: 'Frequency', l: '320px', top: '400px' },
+      ],
+    })
+  );
+  assert.equal(search('conservation').length, 3);
+  assert.equal(search('frequency').length, 1);
+  assert.equal(search('energy', { type: 'embed', book: 'b', section: 'two' }).length, 2);
+  assert.equal(search('energy', { type: 'document' })[0].snippet.match, 'Energy');
+  assert.equal(search('energy', { section: 'one' })[0].title, 'Lecture.pdf · Page 3');
+  engine.sync(index.sync([report]));
+  assert.equal(search('conservation').length, 0);
+  assert.equal(engine.pages.size, 0);
+  engine.sync(index.sync(books));
+  engine.setPage(
+    'key',
+    indexPage({ width: 400, height: 500, spans: [{ t: 'Revised material', l: '5%', top: '10%' }] })
+  );
+  assert.equal(search('revised material').length, 3);
+  assert.equal(search('conservation').length, 0);
+});
+
+test('large workspace deltas omit viewport changes, retain moved rows and invalidate one changed title', () => {
+  const { WorkspaceIndex } = loadModule('../src/utils/workspaceSearch.ts');
+  const { SearchEngine } = loadModule('../src/utils/searchEngine.ts');
+  const index = new WorkspaceIndex();
+  const engine = new SearchEngine();
+  const sections = Array.from({ length: 50 }, (_, i) => ({
+    id: 'section' + i,
+    name: 'Course ' + i,
+    elements: Array.from({ length: 100 }, (_, j) => ({
+      id: i + '-' + j,
+      type: j % 2 ? 'audio' : 'image',
+      name: 'Lecture ' + i + ' part ' + j,
+    })),
+  }));
+  const book = makeNotebook('library', 'Library', sections);
+  const first = index.sync([book]);
+  assert.equal(first.put.length, 5051);
+  engine.sync(first);
+  const next = {
+    ...book,
+    sections: book.sections.map((s) => ({ ...s, viewport: { x: 5, y: 20, zoom: 2 } })),
+  };
+  assert.deepEqual(index.sync([next]), { put: [], remove: [] });
+  const changed = { ...next, sections: [...next.sections] };
+  const elements = [...next.sections[23].elements];
+  elements[19] = { ...elements[19], name: 'Hydrostatic pressure' };
+  changed.sections[23] = { ...next.sections[23], elements };
+  const delta = index.sync([changed]);
+  assert.deepEqual(
+    delta.put.map((item) => item.id),
+    ['element-23-19']
+  );
+  assert.deepEqual(delta.remove, []);
+  engine.sync(delta);
+  const query = { query: 'hydrostatic pressure', filters: { type: 'audio' }, active: 'library', token: 1 };
+  assert.equal(engine.search(query)[0].item.sectionId, 'section23');
+  const moved = { ...changed, sections: [...changed.sections] };
+  moved.sections[0] = { ...changed.sections[0], elements: [...changed.sections[0].elements, elements[19]] };
+  moved.sections[23] = { ...changed.sections[23], elements: elements.filter((_, i) => i !== 19) };
+  const move = index.sync([moved]);
+  assert.deepEqual(move.remove, []);
+  engine.sync(move);
+  assert.equal(engine.search(query)[0].item.sectionId, 'section0');
+  engine.sync(index.sync([]));
+  assert.equal(engine.rows.size, 0);
+});
+
+test('section Find counts literal occurrences in local content without duplicate titles or foreign rows', () => {
+  const { SearchEngine, indexPage } = loadModule('../src/utils/searchEngine.ts');
+  const engine = new SearchEngine();
+  const note = { id: 'element-n', elementId: 'n', type: 'note', sectionId: 'local',
+    notebookId: 'a', title: 'C++ and c++', body: 'C++ and c++' };
+  const page = { ...note, id: 'element-p', elementId: 'p', type: 'document',
+    title: 'Guide.pdf · Page 1', body: undefined, textKey: 'layer' };
+  const embed = { ...note, id: 'element-e', elementId:'e', type:'embed', body:undefined,
+    title:'Live embed', sources:['n'], sectionId:'report' };
+  engine.sync({put:[note,page,embed,{...note,id:'section-local',elementId:undefined,type:'section'}], remove:[]});
+  assert.deepEqual(engine.findInSection('local','C++'), [{elementId:'n',count:2}]);
+  assert.deepEqual(engine.findInSection('report','c++'), [{elementId:'e',count:2}]);
+  assert.deepEqual(engine.findInSection('local','   '), []);
+  assert.deepEqual(engine.findInSection('local','Gde'), []);
+  const span = {t:'C++',l:'5%',top:'5%'};
+  engine.setPage('layer',indexPage({width:300,height:450,spans:Array(75).fill(span)}));
+  assert.deepEqual(engine.findInSection('local','c++'), [{elementId:'n',count:2},{elementId:'p',count:75}]);
+  engine.sync({put:[{...note,body:'Changed',title:'Changed'}],remove:[]});
+  assert.deepEqual(engine.findInSection('report','c++'), []);
+  assert.deepEqual(engine.findInSection('local','guide.pdf'), [{elementId:'p',count:1}]);
+});

@@ -107,7 +107,8 @@ async function pagesToElements(
   fileName: string,
   geometry: ImportGeometry,
   savePage: (key: string, blob: Blob) => Promise<void>,
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  saveText?: (key: string, layer: import('../types').PdfPageTextLayer) => Promise<void>
 ): Promise<PdfPageElement[]> {
   const totalPages = pages.length;
   if (totalPages === 0) {
@@ -136,6 +137,25 @@ async function pagesToElements(
 
     const imageKey = `page:${documentId}:${pageNumber}`;
     await savePage(imageKey, blob);
+    // Retain rendered Office text in the same sidecar as PDF.js pages.
+    const spans: import('../types').PdfTextSpan[] = [];
+    const pageRect = node.getBoundingClientRect();
+    if (saveText && pageRect.width && pageRect.height) {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let child = walker.nextNode(); child; child = walker.nextNode()) {
+        const t = child.textContent?.trim();
+        if (!t || !child.parentElement || child.parentElement.closest('script,style')) continue;
+        range.selectNodeContents(child);
+        const rect = range.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+        const style = getComputedStyle(child.parentElement);
+        spans.push({ t, l: 100*(rect.left-pageRect.left)/pageRect.width+'%',
+          top: 100*(rect.top-pageRect.top)/pageRect.height+'%', h: style.fontSize, ff: style.fontFamily });
+      }
+    }
+    const textKey = spans.length ? `pdftext:${documentId}:${pageNumber}` : undefined;
+    if (textKey && saveText) await saveText(textKey, { width:pageRect.width, height:pageRect.height, spans });
 
     elements.push({
       id: crypto.randomUUID(),
@@ -149,6 +169,7 @@ async function pagesToElements(
       width,
       height,
       imageKey,
+      ...(textKey && { textKey }),
       isLocked: true,
       zIndex: pageNumber,
     });
@@ -165,7 +186,8 @@ export async function processDocxFile(
   viewport: Viewport,
   containerRect: { width: number; height: number },
   savePage: (key: string, blob: Blob) => Promise<void>,
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  saveText?: (key: string, layer: import('../types').PdfPageTextLayer) => Promise<void>
 ): Promise<PdfPageElement[]> {
   const bytes = await readOfficePackage(file);
   const host = document.createElement('div');
@@ -200,7 +222,7 @@ export async function processDocxFile(
       };
     });
 
-    return await pagesToElements(pages, file.name, { viewport, containerRect }, savePage, onProgress);
+    return await pagesToElements(pages, file.name, { viewport, containerRect }, savePage, onProgress, saveText);
   } finally {
     host.remove();
   }
@@ -212,7 +234,8 @@ export async function processPptxFile(
   viewport: Viewport,
   containerRect: { width: number; height: number },
   savePage: (key: string, blob: Blob) => Promise<void>,
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  saveText?: (key: string, layer: import('../types').PdfPageTextLayer) => Promise<void>
 ): Promise<PdfPageElement[]> {
   const buffer = await readOfficePackage(file);
   const host = document.createElement('div');
@@ -248,7 +271,7 @@ export async function processPptxFile(
       };
     });
 
-    return await pagesToElements(pages, file.name, { viewport, containerRect }, savePage, onProgress);
+    return await pagesToElements(pages, file.name, { viewport, containerRect }, savePage, onProgress, saveText);
   } finally {
     try {
       previewer?.destroy();

@@ -114,6 +114,15 @@ export const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
       editor.chain().focus().deleteRange(range).toggleCodeBlock().run(),
   },
   {
+    id: 'embed',
+    label: 'Live Embed',
+    hint: '![[',
+    keywords: 'embed source reference content',
+    section: 'Blocks',
+    icon: <Link2 size={14} />,
+    run: (editor,range) => editor.chain().focus().deleteRange(range).insertContent('![[').run(),
+  },
+  {
     id: 'link',
     label: 'Internal Link',
     hint: '[[',

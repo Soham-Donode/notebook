@@ -518,7 +518,7 @@ export function InkInteraction({ navigate, pages, spacePressed }: InkInteraction
       <path ref={lassoDraftRef} className="ink-lasso-draft" vectorEffect="non-scaling-stroke" />
       <circle ref={eraserCursorRef} className="ink-eraser-cursor" vectorEffect="non-scaling-stroke" />
       {selectionBounds && (
-        <g ref={selectionRef} className="ink-selection">
+        <g ref={selectionRef} className="ink-selection" data-element-id={selectedStrokes?.[0]?.id}>
           <rect data-ink-transform="move" x={selectionBounds.x - selectionPadding} y={selectionBounds.y - selectionPadding}
             width={selectionBounds.width + 2 * selectionPadding} height={selectionBounds.height + 2 * selectionPadding}
             rx={radius / 2} vectorEffect="non-scaling-stroke" />

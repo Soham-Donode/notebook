@@ -26,6 +26,7 @@ import { buildA4PagesForImportedDocument } from './utils/a4Import';
 import { getDocumentExtension, processDocxFile, processPptxFile } from './utils/documentProcessor';
 import { insertElementsAt, isCopiedPlainText, pasteElementsCentered } from './utils/elementActions';
 import { ImageElement, AudioElement, PdfPageTextLayer, TextElement } from './types';
+import { EmbedPicker } from './components/Canvas/EmbedPicker';
 import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { BacklinksPanel } from './components/Backlinks/BacklinksPanel';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
@@ -250,6 +251,13 @@ export default function App() {
         }
         return;
       }
+      if (key === 'f' && storageStatus === 'ready' && useNotesStore.getState().activeNotebookId) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsCommandPaletteOpen(false);
+        window.dispatchEvent(new Event('notebook-find-in-section'));
+        return;
+      }
       if (key === shortcuts.search) {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
@@ -363,6 +371,30 @@ export default function App() {
     unlisten.catch(console.error);
     return () => { void unlisten.then((stop) => stop()).catch(console.error); };
   }, [storageStatus, showToast]);
+
+  // Clear macOS traffic-light clearance in native fullscreen and restore it in windowed mode.
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    let active = true;
+    const win = getCurrentWindow();
+    const syncFullscreen = () => {
+      win.isFullscreen().then((fullscreen) => {
+        if (!active) return;
+        if (fullscreen) document.documentElement.dataset.nativeFullscreen = 'true';
+        else delete document.documentElement.dataset.nativeFullscreen;
+      }).catch(() => {});
+    };
+    syncFullscreen();
+    window.addEventListener('resize', syncFullscreen);
+    const unlisten = win.onResized(syncFullscreen);
+    unlisten.catch(() => {});
+    return () => {
+      active = false;
+      window.removeEventListener('resize', syncFullscreen);
+      void unlisten.then((stop) => stop()).catch(() => {});
+      delete document.documentElement.dataset.nativeFullscreen;
+    };
+  }, []);
 
   const getActivePaneTarget = useCallback((): {
     target: StoreSectionTarget;
@@ -530,6 +562,7 @@ export default function App() {
         y,
         width,
         height,
+        viewMode: 'full',
         name: defaultAudioNoteName(),
         audioKey,
         duration: Math.max(0.1, draft.duration),
@@ -664,9 +697,9 @@ export default function App() {
 
       let pages;
       if (extension === 'docx') {
-        pages = await processDocxFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress);
+        pages = await processDocxFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress, saveText);
       } else if (extension === 'pptx') {
-        pages = await processPptxFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress);
+        pages = await processPptxFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress, saveText);
       } else {
         const { processPdfFile } = await import('./utils/pdfProcessor');
         pages = await processPdfFile(file, geometry.viewport, geometry.containerRect, savePage, onProgress, saveText);
@@ -934,6 +967,7 @@ export default function App() {
       />
 
       {/* Global Command + K Search & Quick Switcher Palette */}
+      <EmbedPicker />
       <CommandPalette
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}

@@ -1149,7 +1149,8 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       const element = elementId
         ? activeSection?.elements.find((item) => item.id === elementId) ?? null
         : null;
-      if (element) selectElementAtScope(element, paneTarget);
+      const ui = useUiStore.getState().getPaneUi(paneId);
+      if (element && !ui.selectedIds.includes(element.id) && ui.selectedId !== element.id) selectElementAtScope(element, paneTarget);
       setContextMenu({ x: e.clientX, y: e.clientY, element, canvasX: coords.x, canvasY: coords.y });
     },
     [activeSection, getCurrentViewport, paneTarget]

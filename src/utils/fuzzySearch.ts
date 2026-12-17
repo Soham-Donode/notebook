@@ -1,4 +1,4 @@
-export type SearchItemType = 'section' | 'notebook' | 'note' | 'document' | 'command';
+export type SearchItemType = 'section' | 'notebook' | 'note' | 'document' | 'image' | 'audio' | 'embed' | 'shape' | 'command';
 
 export interface SearchItem {
   id: string;
@@ -13,6 +13,10 @@ export interface SearchItem {
   sectionName?: string;
   elementId?: string;
   body?: string;
+  snippet?: {before:string;match:string;after:string};
+  textKey?: string;
+  sources?: string[];
+  region?: import('../types').PageRegion;
   run?: () => void;
 }
 
@@ -134,13 +138,13 @@ export function searchAndRankItems(items: SearchItem[], query: string): ScoredSe
     let matchIndices: number[] = [];
     let matched = false;
 
-    if (titleMatch) {
+    if (item.body?.includes(trimmed.toLowerCase()) && (!titleMatch || titleMatch.score < 225)) {
+      matched = true;
+      combinedScore = 225;
+    } else if (titleMatch) {
       matched = true;
       combinedScore = titleMatch.score;
       matchIndices = titleMatch.indices;
-    } else if (item.body?.includes(trimmed.toLowerCase())) {
-      matched = true;
-      combinedScore = 225;
     } else if (item.type === 'section' && item.notebookName) {
       // Allow searching by notebook name as well (e.g. "Biology Section 2")
       const combinedText = `${item.notebookName} ${item.title}`;
@@ -157,15 +161,14 @@ export function searchAndRankItems(items: SearchItem[], query: string): ScoredSe
     }
 
     if (matched) {
-      // Apply collision & contextual prioritization:
-      // Sections of current notebook get highest boost
+      // Prefer nearby results on close matches without burying exact document hits.
       let priorityBoost = 0;
       if (item.isCurrentNotebookSection) {
-        priorityBoost += 1000;
+        priorityBoost += 40;
       } else if (item.isCurrentNotebook) {
-        priorityBoost += 400;
+        priorityBoost += 20;
       } else if (item.type === 'section') {
-        priorityBoost += 200;
+        priorityBoost += 10;
       }
 
       results.push({

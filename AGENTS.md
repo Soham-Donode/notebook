@@ -11,11 +11,11 @@ Notebook is a macOS infinite-canvas notebook: React 19 + Vite 8 + Tailwind v4 + 
 - `npm run dev` — Vite at `http://localhost:1420` (strict port). UI, canvas and imports work, but Tauri APIs silently no-op (`isTauriEnvironment()` is false).
 - `npm run tauri dev` — the real app. Required to verify `~/Documents/Notebook` persistence, save dialogs and native clipboard.
 - `npm run typecheck` — `tsc --noEmit -p .` (incremental, cached in `node_modules/.tmp`).
-- `npm run build` — the only repo check: `tsc && vite build`. `noUnusedLocals`/`noUnusedParameters` are on, so unused imports fail the build.
+- `npm run build` runs `npm run typecheck && vite build`. `noUnusedLocals`/`noUnusedParameters` are on, so unused imports fail the build.
 - `npm run doctor` — checks Node, Rust, platform libraries and optional cross-build tools.
 - `npm run build:current` — production installers for the host OS via `scripts/build.mjs`. Platform-specific aliases are `build:macos`, `build:windows`, `build:linux`; artifacts land in `builds/<platform>/` with checksums. The frontend build does not compile Rust; run `cargo check` in `src-tauri/` after Rust edits.
 - `npm run build:macos -- --arch universal` builds a universal DMG; `--quality` switches to fat LTO for the smallest binary.
-- No test runner or linter exists. Verify behavior in the dev server instead of adding new tooling. GitHub Actions (`.github/workflows/build.yml`) builds all three platforms and is the only CI config.
+- `npm test` runs the Node regression suite. Use the dev server for interaction checks. The optional `tests/liveEmbeds.browser.mjs` script is documented in README.md. GitHub Actions (`.github/workflows/build.yml`) builds all three platforms and is the only CI config.
 
 ## Architecture
 
@@ -25,11 +25,19 @@ Notebook is a macOS infinite-canvas notebook: React 19 + Vite 8 + Tailwind v4 + 
 - Undo is per-section, in memory, 50 steps. `addElement`/`addElements` snapshot automatically; live drags/resizes write with `commitUndo=false` and commit once on pointerup. Keep a new gesture to one undo entry.
 - Adding an element type means updating the union in `src/types.ts`, the dispatch in `CanvasElements`, bounds in `useVisibleElements`, and clipboard/export/GC handling where relevant.
 
+## Live sources and local search
+
+- Schema 14 adds `EmbedElement`. Keep attachment ownership on the original card. `utils/embeds.ts` resolves stable IDs, follows moves and limits a traversal to eight levels and 10,000 items. `PageRegion` fractions describe a selection in the source page. `linkNavigation.ts` projects it into the destination pane.
+- `embedActions.ts` handles placement and detachment. Paste and duplicate regenerate wrapper IDs and keep source IDs. Detachment clones each occurrence and its bindings, copies owned assets via `insertElements` and replaces the wrapper in one undo step only if it still exists unchanged. Archive import remaps targets included in the archive. External dependencies stay references.
+- `EmbedCard` is culled like other canvas cards. Its selector compares resolved source objects. `mountEmbed` in `exportPdf.ts` builds a static preview for both canvases and print paths. Always release the returned image handles, including on unmount and export cancellation.
+- `backlinkIndex.ts` keeps element and section reverse references. Store deletion paths use `guardReferences` to request confirmation through `EmbedPicker` before committing destructive changes.
+- `WorkspaceIndex` sends changed search rows to `search.worker.ts`. `SearchEngine` invalidates cached text through reverse embed dependencies. The worker persists normalized text and span positions by immutable text key in IndexedDB `notebook-search-v1/pages`. Cold reads go through `getPageText` one at a time. Search never loads page images or recordings. Feed future extractors through the text-layer interface and version the cache if its representation changes.
+
 ## Persistence (fails silently — read before touching storage)
 
 - Notebook metadata is persisted by Zustand to `localStorage` key `notebook-v1`. Images are `Blob`s in IndexedDB via `idb-keyval` (keys `page:<uuid>:<n>` for pages, `img:<uuid>` for images), exposed as memoised object URLs by `src/store/imageStore.ts`. Never put data URLs or blobs in persisted state.
 - In Tauri, `putPageImage` also mirrors images to `~/Documents/Notebook/<notebook folder>/images/<sanitized-key>.jpg`; notebooks autosave to `~/Documents/Notebook/<folder>/notebook.json` on a 350 ms debounce.
-- Disk is authoritative at startup: `hydrateFromDisk()` replaces persisted state with what it finds on disk. Outside Tauri it finds nothing, so **browser-mode notebooks disappear on reload** — test persistence in `npm run tauri dev`.
+- On desktop, `hydrateFromDisk()` replaces persisted state with disk data. Browser mode keeps its local backup across reloads. Use `npm run tauri dev` to test desktop persistence.
 - Deleting elements intentionally keeps blobs so undo can restore them; orphaned blobs are removed by `collectGarbage()` at startup. Deleting a notebook removes its folder and blobs. A new image-bearing element type or key prefix must be added to `collectGarbage`, the deletion paths, and App startup's live-key collection.
 - `SCHEMA_VERSION` in `src/types.ts` is both the Zustand persist version and the notebook-bundle version. Bump it and extend `migrate` when the persisted shape changes.
 
@@ -39,7 +47,7 @@ Notebook is a macOS infinite-canvas notebook: React 19 + Vite 8 + Tailwind v4 + 
 - Archive layout mirrors the on-disk notebook: `manifest.json` (format/version + old image key → archive path), `notebook.json` (local `folderName`/`folderPath` stripped), and `images/<sanitized-key>.jpg`.
 - Import never trusts archive ids: notebook, section, element, `pdfId` and image keys are regenerated so the same archive can be imported twice and each copy deleted independently. Name/folder collisions become `Name (2)`, `Name (3)`, … via `findAvailableNotebookTarget()`.
 - Images are written into `~/Documents/Notebook/<folder>/images/` with `saveImageToDisk`, not `putPageImage` (which targets the currently active notebook), then cached in IndexedDB. A failed import removes the half-written folder. Successful imports are added with `useNotesStore.addNotebook()` and opened immediately.
-- Tauri uses the native open/save dialogs; browser dev mode downloads/uploads the archive and only keeps it in IndexedDB, so it still disappears on reload like any browser-mode notebook.
+- Tauri uses the native open/save dialogs; browser dev mode downloads/uploads the archive and only keeps it in IndexedDB, with metadata in the browser backup.
 - `src/utils/bundle.ts` is an older, unwired JSON/base64 export path — don't add a second UI on top of it.
 
 ## Document import (`pdfProcessor.ts`, `documentProcessor.ts`, `pageSizing.ts`)

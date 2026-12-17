@@ -1,7 +1,8 @@
 import type { Notebook, Section } from '../types';
-import { extractInternalLinksFromHtml, htmlToPlainText } from './links';
+import { extractInternalLinksFromHtml, getElementLabelPreview, htmlToPlainText } from './links';
 
 export interface BacklinkOccurrence {
+  kind?: 'link' | 'embed';
   sourceNotebookId: string;
   sourceNotebookName: string;
   sourceSectionId: string;
@@ -65,6 +66,8 @@ function computeSectionSignature(notebook: Notebook, section: Section): string {
   for (const el of section.elements) {
     if (el.type === 'text') {
       parts.push(`${el.id}:${el.content}`);
+    } else if (el.type === 'embed') {
+      parts.push(el.id, JSON.stringify(el.source));
     }
   }
   return parts.join('\u0001');
@@ -79,10 +82,13 @@ function escapeRegExp(text: string): string {
  * Only re-parses sections whose content signature changed since the previous sync.
  */
 export class BacklinkIndex {
+  constructor(private readonly immutable = false) {}
   private sectionCache = new Map<string, CachedSectionEntry>();
   private incomingBySection = new Map<string, BacklinkOccurrence[]>();
   private incomingByElement = new Map<string, BacklinkOccurrence[]>();
   private lastScanCount = 0;
+  private previous?: Notebook[];
+  private previousSections = new Map<string, Section>();
 
   /** Number of sections parsed in the most recent `syncNotebooks` call (exposed for tests). */
   get lastParsedSections(): number {
@@ -90,6 +96,8 @@ export class BacklinkIndex {
   }
 
   syncNotebooks(notebooks: Notebook[]): void {
+    if (this.previous === notebooks) { this.lastScanCount = 0; return; }
+    this.previous = notebooks;
     const activeSectionIds = new Set<string>();
     let changed = false;
     let parsedCount = 0;
@@ -98,14 +106,31 @@ export class BacklinkIndex {
       if (notebook.trashedAt) continue;
       for (const section of notebook.sections) {
         activeSectionIds.add(section.id);
-        const signature = computeSectionSignature(notebook, section);
         const existing = this.sectionCache.get(section.id);
-        if (existing && existing.signature === signature) continue;
+        const prior = this.previousSections.get(section.id);
+        this.previousSections.set(section.id, section);
+        if (this.immutable && existing && prior?.elements === section.elements &&
+            existing.notebookId === notebook.id && existing.notebookName === notebook.name &&
+            existing.sectionName === section.name) continue;
+        const signature = computeSectionSignature(notebook, section);
+        if (existing && existing.signature === signature) {
+          if (prior?.elements !== section.elements) changed = true;
+          continue;
+        }
 
         changed = true;
         parsedCount += 1;
         const outgoing: BacklinkOccurrence[] = [];
         for (const el of section.elements) {
+          if (el.type === 'embed') {
+            for (const id of el.source.elementIds) outgoing.push({
+              kind:'embed', sourceNotebookId:notebook.id, sourceNotebookName:notebook.name,
+              sourceSectionId:section.id, sourceSectionName:section.name, sourceElementId:el.id,
+              targetSectionId:el.source.sectionId, targetElementId:id, displayText:'Live embed',
+              snippetBefore:'', snippetMatch:el.source.quote?.slice(0,90) || '', snippetAfter:'',
+            });
+            continue;
+          }
           if (el.type !== 'text') continue;
           const links = extractInternalLinksFromHtml(el.content);
           for (const link of links) {
@@ -138,6 +163,7 @@ export class BacklinkIndex {
     for (const cachedId of this.sectionCache.keys()) {
       if (!activeSectionIds.has(cachedId)) {
         this.sectionCache.delete(cachedId);
+        this.previousSections.delete(cachedId);
         changed = true;
       }
     }
@@ -148,10 +174,20 @@ export class BacklinkIndex {
     this.incomingBySection.clear();
     this.incomingByElement.clear();
 
+    const targets = new Map<string, { section: Section; element: Section['elements'][number] }>();
+    for (const section of this.previousSections.values()) {
+      for (const element of section.elements) targets.set(element.id,{section,element});
+    }
     for (const entry of this.sectionCache.values()) {
-      for (const occ of entry.outgoing) {
+      const seen = new Set<string>();
+      for (const original of entry.outgoing) {
+        const location = original.kind === 'embed' && original.targetElementId ? targets.get(original.targetElementId) : undefined;
+        const occ = location ? { ...original, targetSectionId:location.section.id,
+          snippetMatch:original.snippetMatch || getElementLabelPreview(location.element) } : original;
         const list = this.incomingBySection.get(occ.targetSectionId) ?? [];
-        list.push(occ);
+        const key = occ.sourceElementId+' / '+occ.targetSectionId;
+        if (occ.kind !== 'embed' || !seen.has(key)) list.push(occ);
+        seen.add(key);
         this.incomingBySection.set(occ.targetSectionId, list);
 
         if (occ.targetElementId) {
@@ -193,7 +229,8 @@ export class BacklinkIndex {
   }
 }
 
-export const backlinkIndex = new BacklinkIndex();
+// Zustand preserves unmodified element arrays on viewport and unrelated writes.
+export const backlinkIndex = new BacklinkIndex(true);
 
 export function resolveLinkTarget(
   notebooks: Notebook[],

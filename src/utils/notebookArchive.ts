@@ -449,6 +449,7 @@ function regenerateNotebookIds(notebook: Notebook): {
   notebook: Notebook;
   imageKeyMap: Map<string, string>;
 } {
+  const importedId = crypto.randomUUID();
   const imageKeyMap = new Map<string, string>();
   const pdfIdMap = new Map<string, string>();
   const groupIdMap = new Map<string, string>();
@@ -459,6 +460,7 @@ function regenerateNotebookIds(notebook: Notebook): {
     sectionIdMap.set(section.id, crypto.randomUUID());
     for (const element of section.elements) {
       if (element.id) {
+        if (globalElementIdMap.has(element.id)) throw new Error('The archive contains duplicate canvas item IDs.');
         globalElementIdMap.set(element.id, crypto.randomUUID());
       }
     }
@@ -531,6 +533,15 @@ function regenerateNotebookIds(notebook: Notebook): {
           });
         }
 
+        if (next.type === 'embed' && (next.source.notebookId === notebook.id ||
+            next.source.elementIds.some(id => globalElementIdMap.has(id)))) {
+          next.source = {
+            ...next.source, notebookId: importedId,
+            sectionId: sectionIdMap.get(next.source.sectionId) ?? next.source.sectionId,
+            elementIds: next.source.elementIds.map((id) => globalElementIdMap.get(id) ?? id),
+          };
+        }
+
         if (next.type === 'audio') {
           if (typeof next.audioKey === 'string' && next.audioKey) {
             let mappedAudio = imageKeyMap.get(next.audioKey);
@@ -585,7 +596,7 @@ function regenerateNotebookIds(notebook: Notebook): {
   return {
     notebook: {
       ...notebook,
-      id: crypto.randomUUID(),
+      id: importedId,
       sectionGroups,
       sections,
       ...(resources && resources.length > 0 ? { resources } : {}),

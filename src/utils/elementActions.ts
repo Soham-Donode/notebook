@@ -129,17 +129,17 @@ function getGroupBounds(elements: CanvasElement[]): Bounds {
   );
 }
 
-function cloneWithOffset(
+export function cloneWithOffset(
   elements: CanvasElement[],
   dx: number,
   dy: number,
   startZ: number,
-  cloneOptions?: { preserveAncestorPrefix?: string[]; stripOrphanGroups?: boolean }
+  cloneOptions?: { preserveAncestorPrefix?: string[]; stripOrphanGroups?: boolean; firstId?: string }
 ): CanvasElement[] {
   const remapped = remapClonedGroupIds(elements, cloneOptions);
   const idMap = new Map<string, string>();
   for (const el of remapped) {
-    idMap.set(el.id, crypto.randomUUID());
+    idMap.set(el.id, (el === remapped[0] && cloneOptions?.firstId) || crypto.randomUUID());
   }
 
   return remapped.map((el, index) => {
@@ -453,11 +453,12 @@ export async function pasteClipboardAt(
   return insertElementsAt(clipboard, canvasX, canvasY, target);
 }
 
-async function insertElements(
+export async function insertElements(
   elements: CanvasElement[],
   dx: number,
   dy: number,
-  target?: StoreSectionTarget
+  target?: StoreSectionTarget,
+  options?: { replace?: CanvasElement; owners?: Map<string,string>; blobs?: Map<string,Blob> }
 ): Promise<CanvasElement[]> {
   const { notebookId, sectionId, paneId } = resolveActionTarget(target);
   if (!notebookId || !sectionId) return [];
@@ -469,7 +470,7 @@ async function insertElements(
   async function copyAsset(key: string): Promise<string> {
     const existing = assetKeys.get(key);
     if (existing) return existing;
-    const image = await getPageBlob(key);
+    const image = options?.blobs?.get(key) ?? await getPageBlob(key, options?.owners?.get(key));
     if (!image) throw new Error('The copied attachment is unavailable.');
     const prefix = key.startsWith('pdftext:')
       ? 'pdftext'
@@ -504,8 +505,12 @@ async function insertElements(
     if (!section) return [];
     const pasted = cloneWithOffset(prepared, dx, dy, getMaxZIndex(section) + 1, {
       stripOrphanGroups: true,
+      firstId: options?.replace?.id,
     });
-    committed = useNotesStore.getState().addElements(pasted, destination);
+    if (options?.replace?.groupIds?.length) {
+      for (const item of pasted) item.groupIds = [...options.replace.groupIds, ...(item.groupIds ?? [])];
+    }
+    committed = useNotesStore.getState().addElements(pasted, destination, options?.replace);
     if (!committed) return [];
 
     const activeTab = getActiveTab(findLeaf(useNotesStore.getState().editorLayout.root, paneId));
@@ -513,7 +518,7 @@ async function insertElements(
       selectElements(pasted, paneId);
     }
     useUiStore.getState().incrementPasteCount();
-    showToast(`Pasted ${pasted.length} item${pasted.length > 1 ? 's' : ''}`);
+    if (!options?.replace) showToast(`Pasted ${pasted.length} item${pasted.length > 1 ? 's' : ''}`);
     return pasted;
   } catch (error) {
     console.error('Could not paste canvas items:', error);

@@ -86,7 +86,8 @@ interface UiStore extends UiState {
   toggleAiSidebar: () => void;
   setResourceSidebarOpen: (isOpen: boolean) => void;
   toggleResourceSidebar: () => void;
-  setBacklinksPanelOpen: (isOpen: boolean) => void;
+  backlinkElementId?: string;
+  setBacklinksPanelOpen: (isOpen: boolean, elementId?: string) => void;
   toggleBacklinksPanel: () => void;
   setIsImporting: (isImporting: boolean) => void;
   setImportProgress: (progress: { done: number; total: number } | null) => void;
@@ -379,9 +380,10 @@ export const useUiStore = create<UiStore>((set, get) => ({
         isAiSidebarOpen: next ? false : state.isAiSidebarOpen,
       };
     }),
-  setBacklinksPanelOpen: (isOpen) =>
+  setBacklinksPanelOpen: (isOpen, elementId) =>
     set((state) => ({
       isBacklinksPanelOpen: isOpen,
+      backlinkElementId: elementId,
       isAiSidebarOpen: isOpen ? false : state.isAiSidebarOpen,
       isResourceSidebarOpen: isOpen ? false : state.isResourceSidebarOpen,
     })),
@@ -390,6 +392,7 @@ export const useUiStore = create<UiStore>((set, get) => ({
       const next = !state.isBacklinksPanelOpen;
       return {
         isBacklinksPanelOpen: next,
+        backlinkElementId: undefined,
         isAiSidebarOpen: next ? false : state.isAiSidebarOpen,
         isResourceSidebarOpen: next ? false : state.isResourceSidebarOpen,
       };

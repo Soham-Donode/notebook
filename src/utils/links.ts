@@ -275,11 +275,17 @@ export function replaceUnlinkedMentionInHtml(
 }
 
 /** Human-readable preview label for any canvas element (used in deep-link autocomplete & backlinks). */
+const notePreviews = new WeakMap<CanvasElement, string>();
+
 export function getElementLabelPreview(element: CanvasElement): string {
   switch (element.type) {
     case 'text': {
+      const old = notePreviews.get(element);
+      if (old !== undefined) return old;
       const plain = htmlToPlainText(element.content).replace(/\s+/g, ' ').trim();
-      return plain ? (plain.length > 64 ? `${plain.slice(0, 64)}…` : plain) : 'Empty note';
+      const preview = plain ? (plain.length > 64 ? `${plain.slice(0, 64)}…` : plain) : 'Empty note';
+      notePreviews.set(element, preview);
+      return preview;
     }
     case 'pdf-page':
       return `${element.pdfName} · Page ${element.pageNumber}`;
@@ -294,6 +300,8 @@ export function getElementLabelPreview(element: CanvasElement): string {
       return element.label ? `Arrow: ${element.label}` : 'Connector arrow';
     case 'ink':
       return 'Handwriting / Ink stroke';
+    case 'embed':
+      return element.source.quote?.slice(0, 64) || 'Live embed';
     case 'audio':
       return element.name || 'Audio note';
   }
