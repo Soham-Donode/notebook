@@ -70,6 +70,10 @@ Use **⌘K** or **Ctrl+K** to search inside documents and their excerpts. Filter
 
 A shared archive includes sources in that notebook. References to other notebooks work when the original source is available in the receiving workspace. Make independent copies before sharing if the recipient needs those sources offline.
 
+## Google Drive sync
+
+On desktop, open **Settings → Cloud Sync** to connect an account and review the first sync. Notebook saves to your local library and syncs through Google Drive when connected. See the setup, recovery, and two-device verification guide. [Google Drive sync](docs/google-drive-sync.md)
+
 ## Storage and privacy
 
 Desktop Notebook saves to the **Notebook** folder in your system’s **Documents** directory. Each notebook has a folder with its metadata and attachments. `workspace.json` stores library organization and the split layout. Keep an independent copy of the Documents/Notebook folder with the app closed for a library-level backup. Use **Export archive** for a portable backup of an individual notebook.

@@ -1,3 +1,4 @@
+import { SyncSettings } from '../Sync/SyncSettings';
 import { useId, type ComponentPropsWithoutRef } from 'react';
 import { Check, ChevronDown } from '../Common/Icons';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
@@ -239,6 +240,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </label>
         </div>
       </div>
+      <SyncSettings />
     </PreferencesDialog>
   );
 }

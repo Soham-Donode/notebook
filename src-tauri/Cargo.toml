@@ -26,6 +26,14 @@ serde_json = "1"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-clipboard-manager = "2"
+rusqlite = { version = "0.39", features = ["bundled"] }
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "multipart", "stream"] }
+tokio = { version = "1", features = ["fs", "io-util", "net", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+sha2 = "0.10"
+tempfile = "3"
 
 
 # Release profile is tuned for fast production builds. Fat LTO (`lto = true`)

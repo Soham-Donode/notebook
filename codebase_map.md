@@ -25,6 +25,20 @@
 
 ---
 
+## Google Drive sync
+
+| File | Purpose |
+| --- | --- |
+| `src-tauri/src/sync/mod.rs` | Scoped native commands, single-flight coordination, retry scheduling metadata and staged applies |
+| `src-tauri/src/sync/auth.rs` | PKCE and loopback authentication, system credential store and token refresh |
+| `src-tauri/src/sync/provider.rs`, `google_drive.rs` | Provider contract, managed Drive records, Changes API and bounded transfers |
+| `src-tauri/src/sync/model.rs`, `engine.rs` | Versioned revision envelopes, SHA-256 asset identities, initial preview, branch detection and conflicts |
+| `src-tauri/src/sync/database.rs`, `local.rs` | Account-scoped SQLite state, canonical local snapshots and atomic commit |
+| `src/services/syncService.ts`, `src/store/useSyncStore.ts` | IPC, successful local write notifications, debouncing, remote validation and editor coordination |
+| `src/components/Sync/SyncSettings.tsx` | Account controls, library status, transfer progress and conflict review |
+
+. [Google Drive sync guide](docs/google-drive-sync.md)
+
 ## Root & Configuration Files
 
 | File | Purpose & Key Contents |

@@ -10,6 +10,12 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - Choose **Export archive** in a notebook’s menu to make a portable `.notebook` file. Use **Import notebook** in the library to open it as a separate copy. Archives include sections, their groups, attachments, and saved resource links.
 - Archive import validates canvas data and stages files before adding the notebook to the desktop library. Archives support up to **256 MiB** compressed or unpacked, with limits of **16 MiB** per metadata entry and **32 MiB** per attachment entry.
 
+## Google Drive sync
+
+- **Settings → Cloud Sync** connects a personal Drive account in the system browser on configured desktop builds. Review the first upload, download, or merge. Local editing works offline.
+- Sync sends notebook changes and new attachments, preserves stable IDs and retains conflicting versions for review. Trash and restore sync across devices while editor layout and canvas position stay local.
+- Use **Sync now**, pause synchronization, review conflicts, open the Drive folder or disconnect from Settings. Follow the setup and recovery instructions for developer builds. [Google Drive sync](docs/google-drive-sync.md)
+
 ## Sections and workspace navigation
 
 - Mix **Infinite Canvas** and **A4 Pages** sections in one notebook. Create a section from the sidebar, the action palette, or `⌘N` in the workspace.

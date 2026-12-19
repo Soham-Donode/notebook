@@ -28,3 +28,10 @@ builds/*/*
 *.njsproj
 *.sln
 *.sw?
+
+# Local OAuth configuration
+.env
+.env.*
+!.env.example
+client_secret*.json
+oauth-client*.json

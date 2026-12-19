@@ -49,6 +49,7 @@ import {
   saveNotebooksToDisk,
   saveNotebookToDisk,
   loadNotebooksFromDisk,
+  syncNotebookFoldersFromDisk,
   deleteNotebookFromDisk,
   getNotebookFolderName,
   saveImageToDisk,
@@ -359,7 +360,8 @@ interface NotesState {
   setExpandedGroup: (id: string, expanded: boolean) => void;
   toggleSectionFavorite: (notebookId: string, sectionId: string) => void;
   toggleNoteFlag: (notebookId: string, sectionId: string, elementId: string, flag: 'favorite' | 'pinned') => void;
-  hydrateFromDisk: () => Promise<boolean>;
+  hydrateFromDisk: (changedNotebook?: string) => Promise<boolean>;
+  syncDiskFolders: () => Promise<void>;
 }
 
 type PersistedNotebookState = Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' | 'tags' |
@@ -2584,7 +2586,8 @@ export const useNotesStore = create<NotesState>()(
         saveNotebookToDisk(notebook).catch(console.error);
       },
 
-      hydrateFromDisk: async () => {
+      hydrateFromDisk: async (changedNotebook) => {
+        const preserveWorkspace = changedNotebook !== undefined;
         // Browser mode has no Documents directory; localStorage is its only
         // notebook metadata store and must not be replaced by an empty scan.
         if (!isTauriEnvironment()) {
@@ -2606,7 +2609,7 @@ export const useNotesStore = create<NotesState>()(
           }
           let activeNb = notebooksToLoad.find((n) => n.id === nextActiveId);
 
-          if (!activeNb && notebooksToLoad.length > 0) {
+          if (!activeNb && notebooksToLoad.length > 0 && !(preserveWorkspace && !nextActiveId)) {
             const sorted = [...notebooksToLoad].sort(
               (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
             );
@@ -2627,7 +2630,7 @@ export const useNotesStore = create<NotesState>()(
               ? get().activeSectionId
               : (activeNb?.sections[0]?.id ?? null);
 
-          const rawLayout = organization?.editorLayout ?? get().editorLayout;
+          const rawLayout = preserveWorkspace ? get().editorLayout : organization?.editorLayout ?? get().editorLayout;
           const reconciledLayout = reconcileEditorLayout(
             rawLayout,
             notebooksToLoad,
@@ -2639,7 +2642,15 @@ export const useNotesStore = create<NotesState>()(
 
           backupReadFailed = false;
           setMetadataWritesEnabled(true);
+          const history = changedNotebook && changedNotebook !== '@workspace' ? (() => {
+            const state = get();
+            const replaced = new Set(state.notebooks.find(nb => nb.id === changedNotebook)?.sections.map(s => s.id));
+            const retain = (stack: typeof state.undoStacks) =>
+              Object.fromEntries(Object.entries(stack).filter(([id]) => !replaced.has(id)));
+            return { undoStacks: retain(state.undoStacks), redoStacks: retain(state.redoStacks) };
+          })() : undefined;
           set({
+            ...history,
             notebooks: notebooksToLoad,
             trashedNotebooks: diskNotebooks.filter((notebook) => notebook.trashedAt),
             folders: organization?.folders ?? [],
@@ -2654,6 +2665,107 @@ export const useNotesStore = create<NotesState>()(
           setMetadataWritesEnabled(false);
           console.warn('[STORAGE] hydrateFromDisk failed:', err);
           return false;
+        }
+      },
+
+      syncDiskFolders: async () => {
+        if (!isTauriEnvironment()) return;
+        const { notebooks, trashedNotebooks } = get();
+        const delta = await syncNotebookFoldersFromDisk([...notebooks, ...trashedNotebooks]);
+        if (!delta || (delta.removedIds.length === 0 && delta.added.length === 0)) return;
+
+        const removedSet = new Set(delta.removedIds);
+        const activeBefore = get().activeNotebookId;
+        let clearedActive = false;
+
+        set((state) => {
+          const survivingNotebooks = state.notebooks.filter((nb) => !removedSet.has(nb.id));
+          const survivingTrashed = state.trashedNotebooks.filter((nb) => !removedSet.has(nb.id));
+          const existingIds = new Set([...survivingNotebooks, ...survivingTrashed].map((nb) => nb.id));
+
+          const addedActive: Notebook[] = [];
+          const addedTrashed: Notebook[] = [];
+          for (const nb of delta.added) {
+            if (existingIds.has(nb.id)) continue;
+            existingIds.add(nb.id);
+            if (nb.trashedAt) addedTrashed.push(nb);
+            else addedActive.push(nb);
+          }
+
+          const nextNotebooks = addedActive.length > 0
+            ? [...addedActive, ...survivingNotebooks]
+            : survivingNotebooks;
+          const nextTrashed = addedTrashed.length > 0
+            ? [...addedTrashed, ...survivingTrashed]
+            : survivingTrashed;
+
+          const removedSectionIds = new Set<string>();
+          for (const nb of [...state.notebooks, ...state.trashedNotebooks]) {
+            if (!removedSet.has(nb.id)) continue;
+            for (const sec of nb.sections) removedSectionIds.add(sec.id);
+          }
+          const undoStacks = removedSectionIds.size > 0
+            ? Object.fromEntries(Object.entries(state.undoStacks).filter(([id]) => !removedSectionIds.has(id)))
+            : state.undoStacks;
+          const redoStacks = removedSectionIds.size > 0
+            ? Object.fromEntries(Object.entries(state.redoStacks).filter(([id]) => !removedSectionIds.has(id)))
+            : state.redoStacks;
+
+          if (state.activeNotebookId === null) {
+            const nextLayout = removedSet.size > 0
+              ? reconcileEditorLayout(state.editorLayout, nextNotebooks, null, null)
+              : state.editorLayout;
+            return {
+              notebooks: nextNotebooks,
+              trashedNotebooks: nextTrashed,
+              undoStacks,
+              redoStacks,
+              ...syncLayoutUpdate(nextLayout, true),
+            };
+          }
+
+          if (removedSet.size > 0) {
+            const currentActiveRemoved = Boolean(
+              state.activeNotebookId && removedSet.has(state.activeNotebookId)
+            );
+            const fallbackNb = currentActiveRemoved
+              ? null
+              : nextNotebooks.find((n) => n.id === state.activeNotebookId) ?? null;
+            const fallbackSec =
+              fallbackNb?.sections.find((s) => s.id === state.activeSectionId) ??
+              fallbackNb?.sections[0] ??
+              null;
+            const nextLayout = reconcileEditorLayout(
+              state.editorLayout,
+              nextNotebooks,
+              fallbackNb?.id ?? null,
+              fallbackSec?.id ?? null
+            );
+            const layoutUpdate = syncLayoutUpdate(nextLayout);
+            if (activeBefore && layoutUpdate.activeNotebookId !== activeBefore) {
+              clearedActive = true;
+            }
+            return {
+              notebooks: nextNotebooks,
+              trashedNotebooks: nextTrashed,
+              undoStacks,
+              redoStacks,
+              ...layoutUpdate,
+            };
+          }
+
+          return {
+            notebooks: nextNotebooks,
+            trashedNotebooks: nextTrashed,
+            undoStacks,
+            redoStacks,
+          };
+        });
+
+        if (clearedActive) {
+          useUiStore.getState().setActiveGroupId(null);
+          useUiStore.getState().clearSelection();
+          useUiStore.getState().setEditingId(null);
         }
       },
     }),

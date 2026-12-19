@@ -31,6 +31,7 @@ import { CommandPalette } from './components/CommandPalette/CommandPalette';
 import { BacklinksPanel } from './components/Backlinks/BacklinksPanel';
 import { AiSidebar } from './components/AiSidebar/AiSidebar';
 import { ResourceSidebar } from './components/ResourceSidebar/ResourceSidebar';
+import { useDriveSync } from './store/useSyncStore';
 import { useAiStore } from './store/aiStore';
 import { getCanvasCenter, getCanvasWorkArea } from './utils/canvasMath';
 import { audioKeyFor, defaultAudioNoteName } from './utils/audio';
@@ -371,6 +372,30 @@ export default function App() {
     unlisten.catch(console.error);
     return () => { void unlisten.then((stop) => stop()).catch(console.error); };
   }, [storageStatus, showToast]);
+
+  // Keep ~/Documents/Notebook folders in sync when added or removed externally (e.g. Finder).
+  useEffect(() => {
+    if (!isTauriEnvironment() || storageStatus !== 'ready') return;
+    const syncFolders = () => {
+      if (useUiStore.getState().isImporting || notebookFileOperationInProgress()) return;
+      void useNotesStore.getState().syncDiskFolders();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncFolders();
+    };
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') syncFolders();
+    }, 2000);
+    window.addEventListener('focus', syncFolders);
+    window.addEventListener('notebook-disk-sync-needed', syncFolders);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', syncFolders);
+      window.removeEventListener('notebook-disk-sync-needed', syncFolders);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [storageStatus]);
 
   // Clear macOS traffic-light clearance in native fullscreen and restore it in windowed mode.
   useEffect(() => {
@@ -915,6 +940,8 @@ export default function App() {
     }
     setPdfExportTarget({ notebookId: targetNb.id, sectionId: targetSec.id });
   };
+
+  useDriveSync(storageStatus === 'ready');
 
   if (storageStatus !== 'ready') {
     return (

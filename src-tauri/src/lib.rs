@@ -1,4 +1,5 @@
 mod export_file;
+mod sync;
 
 use tauri::{Manager, RunEvent};
 
@@ -53,7 +54,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![export_file::write_export])
+        .manage(sync::SyncState::default())
+        .invoke_handler(tauri::generate_handler![
+            export_file::write_export,
+            sync::drive_sync_status,
+            sync::drive_sync_action,
+            sync::drive_sync_dirty,
+            sync::drive_sync_cancel
+        ])
         .build(tauri::generate_context!())
         .expect("error while building Notebook")
         .run(|app, event| {

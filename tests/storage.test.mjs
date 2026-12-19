@@ -242,3 +242,38 @@ test('startup ignores metadata in an interrupted archive staging folder', async 
   files.set(`${stage}/notebook.json`, new TextEncoder().encode(JSON.stringify(notebook('staged', 'Incomplete'))));
   assert.deepEqual(await storage.loadAllNotebooksFromDisk(), []);
 });
+
+test('externally removed folders are not recreated by late saves and reappear when added back', async () => {
+  const { storage, files, directories } = storageFixture();
+  storage.setMetadataWritesEnabled(true);
+
+  const item = notebook('one', 'Physics', 'Physics');
+  assert.equal(await storage.saveNotebookToDisk(item), true);
+  assert.ok(directories.has('Notebook/Physics'));
+
+  // Simulate moving the folder out of ~/Documents/Notebook in Finder.
+  const savedJson = files.get('Notebook/Physics/notebook.json');
+  directories.delete('Notebook/Physics');
+  files.delete('Notebook/Physics/notebook.json');
+
+  // Late metadata or asset saves must not recreate the removed folder.
+  assert.equal(await storage.saveNotebookToDisk({ ...item, name: 'Physics edited' }), true);
+  assert.equal(await storage.saveImageToDisk('img:late', new Blob(['x']), 'Physics', item.id), false);
+  assert.equal(directories.has('Notebook/Physics'), false);
+
+  // Live disk sync reports the removed notebook ID.
+  const removedSync = await storage.syncNotebookFoldersFromDisk([item]);
+  assert.deepEqual(removedSync, { removedIds: ['one'], added: [] });
+
+  // Simulate dragging an unrelated/partial folder plus restoring Physics back into Documents/Notebook.
+  directories.add('Notebook/BrokenTemp');
+  files.set('Notebook/BrokenTemp/notebook.json', new TextEncoder().encode('{bad'));
+  directories.add('Notebook/Physics');
+  files.set('Notebook/Physics/notebook.json', savedJson);
+
+  const addedSync = await storage.syncNotebookFoldersFromDisk([]);
+  assert.equal(addedSync.removedIds.length, 0);
+  assert.equal(addedSync.added.length, 1);
+  assert.equal(addedSync.added[0].id, 'one');
+  assert.equal(addedSync.added[0].folderName, 'Physics');
+});

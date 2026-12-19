@@ -6,6 +6,7 @@ import {
 } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
+import { SyncIndicator } from '../Sync/SyncSettings';
 import { formatShortcut } from '../../store/useSettingsStore';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
@@ -451,7 +452,7 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
         <footer className="library-rail-footer">
           <button type="button" className="app-control library-row library-settings" onClick={onSettingsClick} aria-label="App Settings"
             title={`App Settings (${formatShortcut(',')})`}>
-            <Settings size={16} aria-hidden="true" /><span>Settings</span>
+            <Settings size={16} aria-hidden="true" /><span>Settings</span><SyncIndicator />
           </button>
         </footer>
       </motion.aside>

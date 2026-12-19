@@ -365,8 +365,10 @@ try {
   assert.equal(await field.evaluate(el=>el.selectionEnd-el.selectionStart),7);
   await page.keyboard.press('Meta+k');
   await field.waitFor({state:'detached'});
-  await page.getByRole('combobox',{name:'Search workspace'}).waitFor();
-  await page.keyboard.press('Escape');
+  const workspaceSearch = page.getByRole('combobox',{name:'Search workspace'});
+  await workspaceSearch.waitFor();
+  await workspaceSearch.press('Escape');
+  await workspaceSearch.waitFor({state:'detached'});
   // Record an isolated oscillator without requesting microphone access.
   const bytes = await page.evaluate(async () => {
     const { notesStore, imageStore } = window.__notebook;

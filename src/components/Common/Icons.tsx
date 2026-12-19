@@ -41,6 +41,7 @@ import {
   FolderOpenIcon,
   FolderTransferIcon,
   GraduationCapIcon,
+  GoogleDriveIcon,
   GripHorizontalIcon,
   GroupItemsIcon,
   HandGrabIcon,
@@ -162,6 +163,7 @@ export const Hand = createHugeIcon(HandGrabIcon, 'Hand');
 export const Heading1 = createHugeIcon(Heading01Icon, 'Heading1');
 export const Heading2 = createHugeIcon(Heading02Icon, 'Heading2');
 export const Heading3 = createHugeIcon(Heading03Icon, 'Heading3');
+export const GoogleDrive = createHugeIcon(GoogleDriveIcon, 'GoogleDrive');
 export const ImageIcon = createHugeIcon(Image01Icon, 'ImageIcon');
 export const Import = createHugeIcon(ImportIcon, 'Import');
 export const Italic = createHugeIcon(TextItalicIcon, 'Italic');

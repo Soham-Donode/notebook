@@ -445,7 +445,7 @@ function newImageKey(oldKey: string): string {
   return `page:${crypto.randomUUID()}`;
 }
 
-function regenerateNotebookIds(notebook: Notebook): {
+export function regenerateNotebookIds(notebook: Notebook): {
   notebook: Notebook;
   imageKeyMap: Map<string, string>;
 } {

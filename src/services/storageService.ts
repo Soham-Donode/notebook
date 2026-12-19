@@ -41,6 +41,20 @@ export function setMetadataWritesEnabled(enabled: boolean): void {
   metadataWritesEnabled = enabled;
 }
 
+async function journalDriveDeletion(object: string): Promise<void> {
+  // A durable intent can be reconciled if the app exits after filesystem
+  // removal but before the successful-write notification reaches Rust.
+  const writes: Promise<void>[] = [];
+  window.dispatchEvent(new CustomEvent('notebook-drive-delete-intent', {
+    detail: { object, waitUntil: (write: Promise<void>) => writes.push(write) },
+  }));
+  await Promise.allSettled(writes);
+}
+
+function notifyDriveWrite(object: string, deleted = false): void {
+  window.dispatchEvent(new CustomEvent('notebook-drive-local-write', { detail: { object, deleted } }));
+}
+
 let savedOrganization: WorkspaceOrganization | null = null;
 
 export function saveWorkspaceOrganization(data: WorkspaceOrganization): Promise<boolean> {
@@ -56,6 +70,9 @@ async function writeWorkspaceOrganization(data: WorkspaceOrganization): Promise<
       savedOrganization?.editorLayout === data.editorLayout) return true;
   try {
     await replaceDocumentFile(WORKSPACE_PATH, new TextEncoder().encode(JSON.stringify(data, null, 2)));
+    if (savedOrganization?.folders !== data.folders || savedOrganization?.tags !== data.tags) {
+      notifyDriveWrite('@workspace');
+    }
     savedOrganization = data;
     return true;
   } catch (error) {
@@ -289,7 +306,15 @@ async function migrateLegacyStorageIfPresent(): Promise<void> {
  */
 let metadataWriteQueue: Promise<void> = Promise.resolve();
 const deletedNotebookIds = new Set<string>();
+
+/** Prevent new filesystem mutations from racing a native download commit. */
+export function withExclusiveNotebookStorage<T>(commit: () => Promise<T>): Promise<T> {
+  const queued = metadataWriteQueue.then(commit);
+  metadataWriteQueue = queued.then(() => undefined, () => undefined);
+  return queued;
+}
 const trashedNotebookIds = new Set<string>();
+const externallyRemovedIds = new Set<string>();
 const savedSnapshots = new Map<string, Notebook>();
 
 export function saveNotebookToDisk(notebook: Notebook): Promise<boolean> {
@@ -314,9 +339,19 @@ async function writeNotebookToDisk(notebook: Notebook): Promise<boolean> {
     const folder = getNotebookFolderName(notebook);
     const nbDir = `${ROOT_DIR}/${folder}`;
     const imgDir = `${nbDir}/images`;
+    const wasSaved = savedSnapshots.has(notebook.id);
 
     if (!(await exists(nbDir, { baseDir: BaseDirectory.Document }))) {
+      if (wasSaved || externallyRemovedIds.has(notebook.id)) {
+        // The folder was removed externally from ~/Documents/Notebook; do not recreate it.
+        savedSnapshots.delete(notebook.id);
+        externallyRemovedIds.add(notebook.id);
+        window.dispatchEvent(new CustomEvent('notebook-disk-sync-needed'));
+        return true;
+      }
       await mkdir(nbDir, { baseDir: BaseDirectory.Document, recursive: true });
+    } else {
+      externallyRemovedIds.delete(notebook.id);
     }
     if (!(await exists(imgDir, { baseDir: BaseDirectory.Document }))) {
       await mkdir(imgDir, { baseDir: BaseDirectory.Document, recursive: true });
@@ -332,7 +367,11 @@ async function writeNotebookToDisk(notebook: Notebook): Promise<boolean> {
     const data = JSON.stringify(notebook, null, 2);
     const encoded = new TextEncoder().encode(data);
     await replaceDocumentFile(metadataPath, encoded);
+    const previous = savedSnapshots.get(notebook.id);
     savedSnapshots.set(notebook.id, notebook);
+    if (!previous || previous.updatedAt !== notebook.updatedAt || previous.trashedAt !== notebook.trashedAt) {
+      notifyDriveWrite(notebook.id);
+    }
     return true;
   } catch (err) {
     console.error(`[StorageService] Failed to save notebook "${notebook.name}" to disk:`, err);
@@ -389,6 +428,28 @@ export function loadAllNotebooksFromDisk(): Promise<Notebook[]> {
   return pendingNotebookScan;
 }
 
+async function readNotebookFromFolder(folderName: string): Promise<Notebook | null> {
+  const nbMetaPath = `${ROOT_DIR}/${folderName}/notebook.json`;
+  if (!(await exists(nbMetaPath, { baseDir: BaseDirectory.Document }))) {
+    return null;
+  }
+  const bytes = await readFile(nbMetaPath, { baseDir: BaseDirectory.Document });
+  const raw = new TextDecoder().decode(bytes);
+  const nb = JSON.parse(raw) as Notebook;
+  if (!nb || typeof nb.id !== 'string' || !nb.id || typeof nb.name !== 'string' ||
+      !Array.isArray(nb.sections) || !nb.sections.every((section) =>
+        section && typeof section.id === 'string' && typeof section.name === 'string' &&
+        Array.isArray(section.elements) && section.elements.every((item) =>
+          item && typeof item.id === 'string' && typeof item.type === 'string'
+        )
+      )) {
+    throw new Error('Invalid notebook metadata');
+  }
+  // The directory we actually scanned is authoritative, including for
+  // old notebooks whose display name has since changed.
+  return { ...nb, folderName };
+}
+
 async function scanNotebooksFromDisk(): Promise<Notebook[]> {
   if (!isTauriEnvironment()) return [];
 
@@ -400,38 +461,23 @@ async function scanNotebooksFromDisk(): Promise<Notebook[]> {
     const loadedNotebooks: Notebook[] = [];
 
     for (const entry of entries) {
-      if (!entry.isDirectory || entry.name === 'images' || isImportStagingDirectory(entry.name)) continue;
+      if (!entry.isDirectory || entry.name === 'images' || entry.name === 'audio' || isImportStagingDirectory(entry.name)) continue;
 
-      const nbMetaPath = `${ROOT_DIR}/${entry.name}/notebook.json`;
       try {
-        if (await exists(nbMetaPath, { baseDir: BaseDirectory.Document })) {
-          const bytes = await readFile(nbMetaPath, { baseDir: BaseDirectory.Document });
-          const raw = new TextDecoder().decode(bytes);
-          const nb = JSON.parse(raw) as Notebook;
-          if (!nb || typeof nb.id !== 'string' || !nb.id || typeof nb.name !== 'string' ||
-              !Array.isArray(nb.sections) || !nb.sections.every((section) =>
-                section && typeof section.id === 'string' && typeof section.name === 'string' &&
-                Array.isArray(section.elements) && section.elements.every((item) =>
-                  item && typeof item.id === 'string' && typeof item.type === 'string'
-                )
-              )) {
-            throw new Error('Invalid notebook metadata');
-          }
-          // The directory we actually scanned is authoritative, including for
-          // old notebooks whose display name has since changed.
-          const notebook = { ...nb, folderName: entry.name };
-          loadedNotebooks.push(notebook);
-        }
+        const notebook = await readNotebookFromFolder(entry.name);
+        if (notebook) loadedNotebooks.push(notebook);
       } catch (err) {
         throw new Error(`Failed to read notebook from ${entry.name}: ${String(err)}`);
       }
     }
 
     trashedNotebookIds.clear();
+    externallyRemovedIds.clear();
     savedSnapshots.clear();
     for (const notebook of loadedNotebooks) {
       if (savedSnapshots.has(notebook.id)) throw new Error('Duplicate notebook IDs in Documents');
       savedSnapshots.set(notebook.id, notebook);
+      deletedNotebookIds.delete(notebook.id);
       if (notebook.trashedAt) trashedNotebookIds.add(notebook.id);
     }
     if (loadedNotebooks.length > 0) {
@@ -451,6 +497,101 @@ async function scanNotebooksFromDisk(): Promise<Notebook[]> {
 /** Backward compatibility alias for loadNotebooksFromDisk */
 export const loadNotebooksFromDisk = loadAllNotebooksFromDisk;
 
+export interface DiskFolderSyncResult {
+  removedIds: string[];
+  added: Notebook[];
+}
+
+let pendingFolderSync: Promise<DiskFolderSyncResult | null> | null = null;
+
+/**
+ * Reconciles the ~/Documents/Notebook directory against known notebooks so folders
+ * removed or added back externally (e.g., via Finder) update the app live.
+ */
+export function syncNotebookFoldersFromDisk(
+  knownNotebooks: ReadonlyArray<Notebook>
+): Promise<DiskFolderSyncResult | null> {
+  if (!isTauriEnvironment() || !metadataWritesEnabled || pendingNotebookScan) {
+    return Promise.resolve(null);
+  }
+  if (!pendingFolderSync) {
+    const sync = metadataWriteQueue
+      .then(() => scanFolderChangesFromDisk(knownNotebooks))
+      .finally(() => {
+        if (pendingFolderSync === sync) pendingFolderSync = null;
+      });
+    metadataWriteQueue = sync.then(() => undefined, () => undefined);
+    pendingFolderSync = sync;
+  }
+  return pendingFolderSync;
+}
+
+async function scanFolderChangesFromDisk(
+  knownNotebooks: ReadonlyArray<Notebook>
+): Promise<DiskFolderSyncResult | null> {
+  if (!isTauriEnvironment() || !metadataWritesEnabled || pendingNotebookScan) return null;
+
+  try {
+    const rootPresent = await exists(ROOT_DIR, { baseDir: BaseDirectory.Document });
+    const diskFolders = new Set<string>();
+    if (rootPresent) {
+      const entries = await readDir(ROOT_DIR, { baseDir: BaseDirectory.Document });
+      for (const entry of entries) {
+        if (!entry.isDirectory || entry.name === 'images' || entry.name === 'audio' || isImportStagingDirectory(entry.name)) {
+          continue;
+        }
+        diskFolders.add(entry.name);
+      }
+    }
+
+    const removedIds: string[] = [];
+    const knownFolders = new Set<string>();
+    const survivingIds = new Set<string>();
+
+    for (const nb of knownNotebooks) {
+      const folder = getNotebookFolderName(nb);
+      if (!diskFolders.has(folder) && (savedSnapshots.has(nb.id) || externallyRemovedIds.has(nb.id))) {
+        removedIds.push(nb.id);
+      } else {
+        knownFolders.add(folder);
+        survivingIds.add(nb.id);
+      }
+    }
+
+    for (const id of removedIds) {
+      savedSnapshots.delete(id);
+      trashedNotebookIds.delete(id);
+      externallyRemovedIds.delete(id);
+    }
+
+    const added: Notebook[] = [];
+    for (const folder of diskFolders) {
+      if (knownFolders.has(folder)) continue;
+      try {
+        const notebook = await readNotebookFromFolder(folder);
+        if (!notebook || survivingIds.has(notebook.id)) continue;
+        survivingIds.add(notebook.id);
+        savedSnapshots.set(notebook.id, notebook);
+        deletedNotebookIds.delete(notebook.id);
+        externallyRemovedIds.delete(notebook.id);
+        if (notebook.trashedAt) trashedNotebookIds.add(notebook.id);
+        else trashedNotebookIds.delete(notebook.id);
+        added.push(notebook);
+      } catch (err) {
+        // Ignore transient partial copies or unrelated broken folders during live checks.
+        console.warn(`[StorageService] Skipping unreadable notebook folder "${folder}":`, err);
+      }
+    }
+
+    if (removedIds.length === 0 && added.length === 0) return null;
+    added.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return { removedIds, added };
+  } catch (err) {
+    console.warn('[StorageService] Failed to check Documents/Notebook folders:', err);
+    return null;
+  }
+}
+
 /**
  * Deletes a notebook's directory from disk: ~/Documents/Notebook/<folder>/
  */
@@ -460,8 +601,13 @@ export async function deleteNotebookFromDisk(notebook: Notebook, { onlyIfTrashed
   const deletion = metadataWriteQueue.then(() => removeNotebookDirectory(notebook, onlyIfTrashed));
   metadataWriteQueue = deletion.then(() => undefined, () => undefined);
   const deleted = await deletion;
-  if (deleted) savedSnapshots.delete(notebook.id);
-  else deletedNotebookIds.delete(notebook.id);
+  if (deleted) {
+    savedSnapshots.delete(notebook.id);
+    notifyDriveWrite(notebook.id, true);
+  } else {
+    deletedNotebookIds.delete(notebook.id);
+    notifyDriveWrite(notebook.id);
+  }
   return deleted;
 }
 
@@ -482,6 +628,7 @@ async function removeNotebookDirectory(notebook: Notebook, onlyIfTrashed: boolea
       if (onlyIfTrashed && !existing.trashedAt) {
         throw new Error('Notebook is no longer in Trash');
       }
+      await journalDriveDeletion(notebook.id);
       await remove(nbDir, { baseDir: BaseDirectory.Document, recursive: true });
       console.log(`[StorageService] Deleted notebook directory ~/Documents/${nbDir}`);
     }
@@ -493,6 +640,7 @@ async function removeNotebookDirectory(notebook: Notebook, onlyIfTrashed: boolea
 }
 
 function isImportStagingDirectory(name: string): boolean {
+  if (/^\.notebook-sync-(?:stage|recovery)-[A-Za-z0-9_-]+$/.test(name)) return true;
   return name.startsWith(IMPORT_STAGE_PREFIX) &&
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name.slice(IMPORT_STAGE_PREFIX.length));
 }
@@ -519,6 +667,7 @@ export function saveImportedNotebook(notebook: Notebook, assets: ReadonlyMap<str
       if (await exists(finalPath, { baseDir })) throw new Error('The notebook destination already exists.');
       await rename(stagingPath, finalPath, { oldPathBaseDir: baseDir, newPathBaseDir: baseDir });
       savedSnapshots.set(notebook.id, notebook);
+      notifyDriveWrite(notebook.id);
     } catch (error) {
       await remove(stagingPath, { baseDir, recursive: true }).catch((cleanupError) => {
         console.warn('[StorageService] Could not remove an incomplete import:', cleanupError);
@@ -536,9 +685,30 @@ export function saveImportedNotebook(notebook: Notebook, assets: ReadonlyMap<str
 export async function saveImageToDisk(key: string, blob: Blob, notebookFolderName?: string, notebookId?: string): Promise<boolean> {
   if (!isTauriEnvironment()) return false;
   if (!metadataWritesEnabled || (notebookFolderName && !validFolderSegment(notebookFolderName))) return false;
-  const save = metadataWriteQueue.then(() => {
-    if (notebookId && (trashedNotebookIds.has(notebookId) || deletedNotebookIds.has(notebookId))) return false;
-    return writeImageToDisk(key, blob, notebookFolderName);
+  const save = metadataWriteQueue.then(async () => {
+    if (
+      notebookId &&
+      (trashedNotebookIds.has(notebookId) ||
+        deletedNotebookIds.has(notebookId) ||
+        externallyRemovedIds.has(notebookId))
+    ) {
+      return false;
+    }
+    if (
+      notebookId &&
+      notebookFolderName &&
+      savedSnapshots.has(notebookId) &&
+      !(await exists(`${ROOT_DIR}/${notebookFolderName}`, { baseDir: BaseDirectory.Document }))
+    ) {
+      savedSnapshots.delete(notebookId);
+      externallyRemovedIds.add(notebookId);
+      window.dispatchEvent(new CustomEvent('notebook-disk-sync-needed'));
+      return false;
+    }
+    return writeImageToDisk(key, blob, notebookFolderName).then(saved => {
+      if (saved && notebookId) notifyDriveWrite(notebookId);
+      return saved;
+    });
   });
   metadataWriteQueue = save.then(() => undefined, () => undefined);
   return save;

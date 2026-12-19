@@ -509,6 +509,8 @@ async function buildLinux(options) {
       platform,
       '-e',
       `CARGO_BUILD_JOBS=${process.env.CARGO_BUILD_JOBS ?? Math.min(6, os.cpus().length)}`,
+      '-e', 'GOOGLE_DRIVE_CLIENT_ID',
+      '-e', 'GOOGLE_DRIVE_CLIENT_SECRET',
       '-v',
       `${ROOT}:/app`,
       '-v',
