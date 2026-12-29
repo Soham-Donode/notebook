@@ -79,13 +79,48 @@ pub fn asset_mime(name: &str) -> &'static str {
     }
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn safe_folder_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with('.')
-        && !matches!(name, "images" | "audio")
+        && !["images", "audio", "notes", "documents"]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        && !is_windows_reserved_name(name)
         && !name.ends_with(['.', ' '])
-        && !name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\0'))
+        && !name.chars().any(|c| {
+            matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0')
+                || (c as u32) < 0x20
+        })
 }
 
 pub fn asset_keys(notebook: &Value) -> Result<BTreeSet<String>> {
@@ -109,7 +144,7 @@ pub fn asset_keys(notebook: &Value) -> Result<BTreeSet<String>> {
                 Some("pdf-page") => &["imageKey", "textKey"],
                 Some("image") => &["imageKey"],
                 Some("audio") => &["audioKey"],
-                Some("text" | "ink" | "arrow" | "rect" | "embed") => &[],
+                Some("text" | "ink" | "arrow" | "rect" | "embed" | "resource") => &[],
                 _ => return Err(Error::Incompatible),
             };
             for name in names {
@@ -191,8 +226,12 @@ pub fn canonical(mut notebook: Value) -> Result<Value> {
 
 impl LocalScan {
     pub fn scan(&mut self, root: &Path) -> Result<Snapshot> {
-        if !fs::symlink_metadata(root)?.is_dir() {
-            return Err(Error::LocalStorage);
+        match fs::symlink_metadata(root) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(root)?;
+            }
+            _ => return Err(Error::LocalStorage),
         }
         let mut snapshot = BTreeMap::new();
         let folder = root.join("workspace.json");
@@ -254,11 +293,10 @@ impl LocalScan {
                     return Err(Error::LocalStorage);
                 }
                 let modified = stat.modified().ok();
-                let asset = if let Some((mtime, cached)) =
+                let asset = if let Some((_mtime, cached)) =
                     self.hashes.get(&path).filter(|(mtime, cached)| {
                         mtime.is_some() && *mtime == modified && cached.size == stat.len()
                     }) {
-                    let _ = mtime;
                     cached.clone()
                 } else {
                     let mut sha = Sha256::new();
@@ -361,11 +399,19 @@ pub fn apply(
         }
         root.join(format!("synced-{}", id()))
     });
-    let stage = tempfile::Builder::new()
-        .prefix(".notebook-sync-stage-")
-        .tempdir_in(root)?;
-    let stage_path = stage.path();
-    let target = if old.is_some() { &folder } else { stage_path };
+    let stage = if old.is_none() {
+        Some(
+            tempfile::Builder::new()
+                .prefix(".notebook-sync-stage-")
+                .tempdir_in(root)?,
+        )
+    } else {
+        None
+    };
+    let target = match &stage {
+        Some(stage) => stage.path(),
+        None => &folder,
+    };
     for (key, asset) in &content.assets {
         let rel = asset_path(key)?;
         if let Some(previous) = old.and_then(|o| o.content.assets.get(key)) {
@@ -447,10 +493,9 @@ pub fn apply(
         }
     }
     atomic_json(&target.join("notebook.json"), &data)?;
-    if old.is_none() {
-        fs::rename(stage_path, &folder)?;
+    if let Some(stage) = stage {
+        fs::rename(stage.path(), &folder)?;
         durable_dir(root)?;
     }
-    drop(stage);
     Ok(content.checksum())
 }

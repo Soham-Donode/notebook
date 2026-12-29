@@ -1,4 +1,5 @@
 import { InputRule, mergeAttributes, Node } from '@tiptap/core';
+import { modKeyLabel } from '../../utils/platform';
 import katex from 'katex';
 
 interface MathEditPopoverOptions {
@@ -41,7 +42,7 @@ function openMathEditPopover({
 
   const label = document.createElement('div');
   label.className = 'flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--ui-muted)]';
-  label.textContent = displayMode ? 'Block LaTeX (⌘Enter to save)' : 'Inline LaTeX (Enter to save)';
+  label.textContent = displayMode ? `Block LaTeX (${modKeyLabel()}Enter to save)` : 'Inline LaTeX (Enter to save)';
 
   const field = displayMode ? document.createElement('textarea') : document.createElement('input');
   if (field instanceof HTMLTextAreaElement) {

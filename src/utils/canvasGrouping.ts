@@ -653,6 +653,8 @@ export function computeGroupResizeUpdates(
     } else if (el.type === 'embed') {
       updates.push({ id: el.id, patch: { x: nextX, y: nextY,
         width: Math.max(180, Math.round(el.width * sx)), height: Math.max(80, Math.round(el.height * sy)) } });
+    } else if (el.type === 'resource') {
+      updates.push({ id: el.id, patch: { x: nextX, y: nextY } });
     } else if (el.type === 'audio') {
       updates.push({
         id: el.id,

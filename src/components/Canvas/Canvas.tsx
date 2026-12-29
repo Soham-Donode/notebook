@@ -49,6 +49,7 @@ import {
 } from '../../utils/shapeGeometry';
 import { isInkTool } from '../../utils/inkGeometry';
 import { toggleDrawingTool } from '../Layout/DrawingToolbar';
+import { addResourceCard, useResourceDrop } from '../../utils/resourceDrag';
 import { InkInteraction, type InkNavigation } from './InkInteraction';
 import { WorldLayer } from './WorldLayer';
 import { CanvasContextMenu } from './CanvasContextMenu';
@@ -120,6 +121,11 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
   const viewport = usePaneViewport();
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  useResourceDrop(containerRef, ({ resource, clientX, clientY }, canvas) => {
+    const point = screenToCanvas(clientX, clientY, viewportRef.current, canvas.getBoundingClientRect());
+    canvas.focus({ preventScroll: true });
+    addResourceCard(resource, point, paneTarget);
+  });
 
   const setViewport = useCallback(
     (next: Partial<Viewport>) => {
@@ -733,6 +739,11 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
               setSelectedIds(members.map((el) => el.id), paneId);
             }
           }
+        } else if (
+          (!isInput || Boolean((e.target as HTMLElement | null)?.closest('[data-ai-panel]'))) &&
+          useUiStore.getState().isAiSidebarOpen
+        ) {
+          useUiStore.getState().setAiSidebarOpen(false);
         }
       } else if (
         (e.key === 'Backspace' || e.key === 'Delete') &&
@@ -750,16 +761,6 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
         if (idsToDelete.length > 0) {
           deleteElements(idsToDelete, targetPane);
           clearSelection(paneId);
-        }
-      } else if (
-        e.key === 'Escape' &&
-        (!isInput || Boolean((e.target as HTMLElement | null)?.closest('[data-ai-panel]')))
-      ) {
-        // Escape with nothing else to undo: minimize the AI sidebar
-        // (only when focus sits on the canvas or inside the AI panel itself —
-        // never from other app inputs, e.g. the command palette).
-        if (useUiStore.getState().isAiSidebarOpen) {
-          useUiStore.getState().setAiSidebarOpen(false);
         }
       }
     };
@@ -1376,6 +1377,7 @@ export const Canvas: FC<CanvasProps> = ({ children, onDoubleClickCanvas }) => {
     <div
       ref={setContainerRef}
       data-canvas-container="true"
+      data-resource-drop="canvas"
       tabIndex={-1}
       onClick={handleCanvasClick}
       onDoubleClick={handleDoubleClick}

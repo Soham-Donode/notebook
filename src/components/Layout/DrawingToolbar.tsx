@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { InkBrush, InkTool, ToolMode } from '../../types';
 import { useInkStore } from '../../store/useInkStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { inkColor, inkOutline, inkSvgPath, isInkTool } from '../../utils/inkGeometry';
 import { CopyPlus, Hand, MousePointer2, Plus, Trash2 } from '../Common/Icons';
@@ -59,6 +60,11 @@ const otherTools: Array<{ tool: InkTool; label: string }> = [
 ];
 
 export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
+  const drawingHidden = useSettingsStore(state => state.hiddenToolbarTools.includes('drawing'));
+  return drawingHidden ? null : <DrawingControls docked={docked} />;
+}
+
+function DrawingControls({ docked }: { docked: boolean }) {
   const activeTool = useUiStore((state) => state.activeTool);
   const settings = useInkStore();
   const hasSelection = useUiStore((state) => Boolean(state.selectedId || state.selectedIds.length));
@@ -67,7 +73,7 @@ export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
   useEffect(() => {
     if (!optionsOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
         event.preventDefault();
         event.stopPropagation();
         setOptionsOpen(false);
@@ -165,7 +171,9 @@ export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
       'app-control split-tool-button flex size-[30px] shrink-0 items-center justify-center rounded-lg transition-colors';
     return (
       <div
-        className="flex flex-col items-center gap-0.5"
+        className="split-tool-group"
+        role="group"
+        aria-label="Drawing tools"
         onKeyDown={(event) => {
           if (event.key === 'Escape' && optionsOpen) {
             event.stopPropagation();
@@ -173,7 +181,7 @@ export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
           }
         }}
       >
-        <span className="my-1.5 h-px w-5 shrink-0 bg-[var(--ui-line)]" aria-hidden="true" />
+        <span className="split-tool-divider" aria-hidden="true" />
         {(Object.keys(BRUSH_NAMES) as InkBrush[]).map((item) => (
           <button
             key={item}
@@ -222,8 +230,8 @@ export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
             </button>
           </>
         )}
-        <span className="my-1.5 h-px w-5 shrink-0 bg-[var(--ui-line)]" aria-hidden="true" />
-        <div className="flex flex-col items-center gap-0.5" role="group" aria-label="Quick ink colors">
+        <span className="split-tool-divider" aria-hidden="true" />
+        <div className="split-tool-group" role="group" aria-label="Quick ink colors">
           {colors.map(([name, value]) => (
             <button
               key={value}
@@ -242,7 +250,7 @@ export function DrawingToolbar({ docked = false }: { docked?: boolean }) {
         </div>
         <button
           type="button"
-          className={`${dockedBtn} mt-0.5`}
+          className={dockedBtn}
           title="Brush settings"
           aria-label="Brush settings"
           aria-expanded={optionsOpen}

@@ -6,7 +6,7 @@
  * so the caller only supplies the placement target and persists the draft.
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AUDIO_MAX_BYTES,
   downsampleAudioPeaks,
@@ -65,10 +65,12 @@ function emptyLevels(): number[] {
   return new Array(LEVEL_BARS).fill(0.06);
 }
 
+import { micPermissionHint } from '../utils/platform';
+
 function permissionMessage(error: unknown): string {
   const name = error instanceof Error ? error.name : '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return 'Microphone access was denied. Enable Notebook in System Settings → Privacy & Security → Microphone.';
+    return micPermissionHint();
   }
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
     return 'No microphone was found. Connect one and try again.';
@@ -217,7 +219,7 @@ export function useAudioNoteRecorder({ onComplete }: UseAudioNoteRecorderOptions
 
     const format = pickAudioRecordingFormat();
     if (!format) {
-      toast('Audio notes need macOS 11.3 or newer.');
+      toast('Audio recording is not supported in this browser or webview.');
       return;
     }
 
@@ -297,12 +299,12 @@ export function useAudioNoteRecorder({ onComplete }: UseAudioNoteRecorderOptions
       if (AudioCtor) {
         try {
           const context = new AudioCtor();
+          contextRef.current = context;
           const source = context.createMediaStreamSource(stream);
           const analyser = context.createAnalyser();
           analyser.fftSize = 512;
           analyser.smoothingTimeConstant = 0.55;
           source.connect(analyser);
-          contextRef.current = context;
           void context.resume().catch(() => undefined);
 
           const samples = new Float32Array(analyser.fftSize);
@@ -374,6 +376,22 @@ export function useAudioNoteRecorder({ onComplete }: UseAudioNoteRecorderOptions
       setLevels(emptyLevels());
       setPhase('idle');
     });
+  }, [cleanup]);
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.onstop = null;
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      void cleanup();
+    };
   }, [cleanup]);
 
   return { phase, elapsedMs, levels, start, stop, cancel };

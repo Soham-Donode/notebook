@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   CanvasElement,
+  DocumentFileFormat,
   PaneDropZone,
   SectionKind,
   ShapeDefaults,
@@ -43,6 +44,7 @@ export interface EditorDragState {
   tabId?: string;
   label: string;
   sectionKind?: SectionKind;
+  documentFormat?: DocumentFileFormat;
   notebookName?: string;
   pointerId: number;
   initialX: number;
@@ -440,5 +442,6 @@ export const useUiStore = create<UiStore>((set, get) => ({
       alignmentGuides: [],
       connectorTargetPreview: null,
       liveDragOffset: null,
+      backlinkElementId: undefined,
     }),
 }));

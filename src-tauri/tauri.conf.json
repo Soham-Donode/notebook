@@ -17,17 +17,11 @@
         "height": 840,
         "minWidth": 900,
         "minHeight": 600,
-        "titleBarStyle": "Overlay",
-        "trafficLightPosition": {
-          "x": 13,
-          "y": 18
-        },
-        "hiddenTitle": true,
         "resizable": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost; media-src 'self' blob: data: asset: http://asset.localhost; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' ipc: http://ipc.localhost blob: data: https://generativelanguage.googleapis.com"
+      "csp": "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: data:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' https: http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' ipc: http://ipc.localhost blob: data: https://generativelanguage.googleapis.com"
     }
   },
   "bundle": {

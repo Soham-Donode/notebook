@@ -13,6 +13,22 @@ export const shortcutKeys = ['b', 'g', 'j', 'k', 'm', 'q', 'u', 'y'];
 export const MIN_SIDEBAR_WIDTH = 208;
 export const MAX_SIDEBAR_WIDTH = 300;
 
+export const TOOLBAR_TOOLS = [
+  ['hand', 'Hand'],
+  ['select', 'Select'],
+  ['drawing', 'Drawing tools'],
+  ['note', 'New note'],
+  ['audio', 'Record audio note'],
+  ['sticky', 'Sticky notes'],
+  ['arrow', 'Arrow'],
+  ['shape', 'Shapes'],
+  ['import', 'Import file'],
+] as const;
+
+export const TOOLBAR_POSITIONS = ['top', 'bottom', 'left', 'right'] as const;
+export type ToolbarPosition = typeof TOOLBAR_POSITIONS[number];
+export type ToolbarTool = typeof TOOLBAR_TOOLS[number][0];
+
 export const DEFAULT_LIGHT_ACCENT = '#7A4A00';
 export const LIGHT_ACCENT_PRESETS = [
   { id: 'leather', label: 'Leather', value: '#7A4A00' },
@@ -49,9 +65,10 @@ export function applyLightAccentToDocument(color: string | undefined): void {
   );
 }
 
+import { modKeyLabel } from '../utils/platform';
+
 export function formatShortcut(key: string): string {
-  const accelerator = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
-  return `${accelerator}${key.toUpperCase()}`;
+  return `${modKeyLabel()}${key.toUpperCase()}`;
 }
 
 interface SettingsState {
@@ -62,6 +79,11 @@ interface SettingsState {
   aiEnabled: boolean;
   sidebarWidth: number;
   shortcuts: Record<ShortcutAction, string>;
+  toolbarPosition: ToolbarPosition;
+  hiddenToolbarTools: ToolbarTool[];
+  setToolbarPosition: (position: ToolbarPosition) => void;
+  setToolbarToolVisible: (tool: ToolbarTool, visible: boolean) => void;
+  resetToolbarTools: () => void;
   setShowCanvasGrid: (visible: boolean) => void;
   setSnapToGrid: (enabled: boolean) => void;
   setShowPaperGrain: (visible: boolean) => void;
@@ -80,6 +102,15 @@ export const useSettingsStore = create<SettingsState>()(persist((set) => ({
   aiEnabled: true,
   sidebarWidth: 232,
   shortcuts: defaultShortcuts,
+  toolbarPosition: 'right',
+  hiddenToolbarTools: [],
+  setToolbarPosition: (toolbarPosition) => set({ toolbarPosition }),
+  setToolbarToolVisible: (tool, visible) => set((state) => ({
+    hiddenToolbarTools: visible
+      ? state.hiddenToolbarTools.filter(id => id !== tool)
+      : [...new Set([...state.hiddenToolbarTools, tool])],
+  })),
+  resetToolbarTools: () => set({ hiddenToolbarTools: [] }),
   setShowCanvasGrid: (showCanvasGrid) => set({ showCanvasGrid }),
   setSnapToGrid: (snapToGrid) => set({ snapToGrid }),
   setShowPaperGrain: (showPaperGrain) => set({ showPaperGrain }),
@@ -100,6 +131,17 @@ export const useSettingsStore = create<SettingsState>()(persist((set) => ({
   resetShortcuts: () => set({ shortcuts: defaultShortcuts }),
 }), {
   name: 'notebook-settings',
+  merge: (persisted, current) => {
+    const settings = persisted as Partial<SettingsState> | undefined;
+    return {
+      ...current,
+      ...settings,
+      toolbarPosition: TOOLBAR_POSITIONS.find(position => position === settings?.toolbarPosition) ?? 'right',
+      hiddenToolbarTools: TOOLBAR_TOOLS
+        .map(([tool]) => tool)
+        .filter(tool => Array.isArray(settings?.hiddenToolbarTools) && settings.hiddenToolbarTools.includes(tool)),
+    };
+  },
   onRehydrateStorage: () => (state) => {
     applyLightAccentToDocument(state?.lightAccentColor);
   },

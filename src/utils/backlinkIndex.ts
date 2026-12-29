@@ -203,6 +203,10 @@ export class BacklinkIndex {
     return this.incomingBySection.get(targetSectionId)?.length ?? 0;
   }
 
+  getOutgoingLinks(sourceSectionId: string): BacklinkOccurrence[] {
+    return this.sectionCache.get(sourceSectionId)?.outgoing ?? [];
+  }
+
   getIncomingBacklinks(targetSectionId: string, targetElementId?: string): BacklinkSectionGroup[] {
     const raw = targetElementId
       ? this.incomingByElement.get(targetElementId) ?? []

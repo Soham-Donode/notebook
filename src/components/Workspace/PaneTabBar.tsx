@@ -1,6 +1,7 @@
 import { type FC, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  FileMarkdown,
   FileText,
   Layers,
   Link2,
@@ -12,6 +13,8 @@ import {
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
 import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
+import { documentFormatIconClass } from '../../utils/documentFile';
+import { modKeyLabel, shiftKeyLabel } from '../../utils/platform';
 import type { EditorLeafNode, SectionTab } from '../../types';
 import { getActiveTab } from '../../utils/editorLayout';
 import { PaneSectionActions } from './PaneSectionActions';
@@ -101,10 +104,48 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
     x: number;
     y: number;
   } | null>(null);
+  const [hoveredTabIdx, setHoveredTabIdx] = useState<number | null>(null);
+  const [scrollEdges, setScrollEdges] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
   const menuRef = useRef<HTMLDivElement>(null);
   const tabsScrollRef = useRef<HTMLDivElement>(null);
   const cancelThresholdRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelThresholdRef.current?.(), []);
+
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const updateEdges = () => {
+      const left = el.scrollLeft > 2;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+      setScrollEdges((prev) =>
+        prev.left === left && prev.right === right ? prev : { left, right }
+      );
+    };
+    updateEdges();
+    const ro = new ResizeObserver(updateEdges);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    el.addEventListener('scroll', updateEdges, { passive: true });
+    window.addEventListener('resize', updateEdges);
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('scroll', updateEdges);
+      window.removeEventListener('resize', updateEdges);
+    };
+  }, [pane.tabs.length]);
+
+  // Keep the newly activated tab smoothly visible inside a crowded tab strip
+  useEffect(() => {
+    const container = tabsScrollRef.current;
+    if (!container || !activeTab?.id) return;
+    const activeEl = container.querySelector<HTMLElement>(
+      `[data-tab-id="${CSS.escape(activeTab.id)}"]`
+    );
+    activeEl?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+  }, [activeTab?.id]);
 
   useEffect(() => {
     if (!tabMenu) return;
@@ -133,6 +174,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
         notebookName: nb?.name ?? 'Notebook',
         sectionName: sec?.name ?? 'Section',
         kind: sec?.kind ?? 'canvas',
+        documentFormat: sec?.documentConfig?.format,
       };
     });
   }, [pane.tabs, notebooks]);
@@ -189,6 +231,8 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
 
   const zoomPercent = Math.round((activeTab?.viewport.zoom ?? 1) * 100);
   const isA4Section = activeSection?.kind === 'a4-pages';
+  const isMarkdownSection = activeSection?.kind === 'markdown';
+  const isDocumentSection = activeSection?.kind === 'document';
   const a4FitMode = activeTab?.fitMode ?? activeSection?.a4Config?.fitMode ?? 'manual';
   const zoomSelectValue =
     isA4Section && a4FitMode !== 'manual' ? a4FitMode : String(zoomPercent);
@@ -199,18 +243,23 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
     editorDrag.tabBarInsertIndex !== null;
 
   const canCloseTab = pane.tabs.length > 1 || leafCount > 1;
-  const utilityBtn =
-    'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ui-muted)] transition hover:bg-[var(--ui-fill)] hover:text-[var(--ui-ink)] cursor-pointer';
+  const activeTabIdx = tabMeta.findIndex((item) => item.tab.id === activeTab?.id);
+  const utilityBtn = 'pane-utility-btn';
+
+  const scrollMaskClass =
+    scrollEdges.left && scrollEdges.right
+      ? 'pane-tabs-mask-both'
+      : scrollEdges.left
+      ? 'pane-tabs-mask-left'
+      : scrollEdges.right
+      ? 'pane-tabs-mask-right'
+      : '';
 
   return (
     <div
       data-pane-tabbar={pane.id}
       data-top-left-pane={isTopLeftPane ? 'true' : undefined}
-      className={`pane-tab-bar relative flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--ui-line)] select-none transition-colors ${
-        isActivePane
-          ? 'bg-black/[0.025] dark:bg-white/[0.03]'
-          : 'bg-black/[0.01] dark:bg-white/[0.012]'
-      }`}
+      className="pane-tab-bar relative flex shrink-0 items-center justify-between gap-1 select-none"
     >
       {/* Subtle active-pane top hairline in multi-pane mode */}
       {leafCount > 1 && isActivePane && (
@@ -222,18 +271,18 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
 
       {/* Merged Sidebar & Library navigation controls on the top-left pane */}
       {isTopLeftPane && (
-        <div className="no-drag flex shrink-0 items-center gap-0.5">
+        <div className="no-drag flex shrink-0 items-center gap-0.5 pr-1">
           <button
             type="button"
             id="open-notebook-sidebar"
-            className={`${utilityBtn} ${isSidebarOpen ? 'bg-[var(--ui-selection)] text-[var(--ui-accent)] dark:bg-[var(--ui-fill)] dark:text-[var(--ui-ink)]' : ''}`}
+            className={`${utilityBtn} ${isSidebarOpen ? 'pane-utility-btn-active' : ''}`}
             title={isSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
             aria-label={isSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
             aria-pressed={isSidebarOpen}
             aria-controls="notebook-sidebar"
             onClick={toggleSidebar}
           >
-            <PanelLeft size={15} />
+            <PanelLeft size={14.5} />
           </button>
           <button
             type="button"
@@ -242,18 +291,26 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
             aria-label="Back to Library"
             onClick={onGoToLibrary}
           >
-            <ArrowLeft size={15} />
+            <ArrowLeft size={14.5} />
           </button>
-          <span aria-hidden="true" className="mx-1 h-3.5 w-px shrink-0 bg-[var(--ui-line)]" />
+          <span aria-hidden="true" className="pane-bar-divider mx-1" />
         </div>
       )}
 
       {/* Tabs strip + draggable empty pane header space */}
       <div
         ref={tabsScrollRef}
-        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-none py-1"
+        onWheel={(e) => {
+          const el = tabsScrollRef.current;
+          if (!el || el.scrollWidth <= el.clientWidth) return;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            el.scrollLeft += e.deltaY;
+          }
+        }}
+        onMouseLeave={() => setHoveredTabIdx(null)}
+        className={`pane-tabs-scroll flex min-w-0 flex-1 items-center gap-0.5 self-stretch overflow-x-auto scrollbar-none px-1 ${scrollMaskClass}`}
       >
-        {tabMeta.map(({ tab, notebookName, sectionName, kind }, idx) => {
+        {tabMeta.map(({ tab, notebookName, sectionName, kind, documentFormat }, idx) => {
           const isActive = tab.id === activeTab?.id;
           const isBeingDragged =
             editorDrag?.kind === 'tab' &&
@@ -261,13 +318,20 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
             editorDrag.tabId === tab.id;
           const showNbPrefix =
             hasMultipleNotebooksInWorkspace || tab.notebookId !== activeNotebook?.id;
+          const nextIsActiveOrHovered =
+            idx + 1 === activeTabIdx || idx + 1 === hoveredTabIdx;
+          const showDivider =
+            idx < tabMeta.length - 1 &&
+            !isActive &&
+            idx !== hoveredTabIdx &&
+            !nextIsActiveOrHovered;
 
           return (
-            <div key={tab.id} className="relative flex items-center shrink-0">
+            <div key={tab.id} className="relative flex shrink-0 items-center">
               {showInsertIndicator && editorDrag.tabBarInsertIndex === idx && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute -left-0.5 top-1 bottom-1 w-[2px] rounded-full bg-[var(--ui-accent)] z-10"
+                  className="pointer-events-none absolute -left-0.5 top-1.5 bottom-1.5 w-[2px] rounded-full bg-[var(--ui-accent)] z-20"
                 />
               )}
               <div
@@ -276,6 +340,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
                 data-tab-id={tab.id}
                 data-tab-index={idx}
                 title={`${notebookName} — ${sectionName}`}
+                onMouseEnter={() => setHoveredTabIdx(idx)}
                 onPointerDown={(e) => {
                   if ((e.target as HTMLElement).closest('[data-tab-close]')) return;
                   if (e.button === 1 && canCloseTab) {
@@ -291,6 +356,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
                       tabId: tab.id,
                       label: sectionName,
                       sectionKind: kind,
+                      documentFormat,
                       notebookName,
                     },
                     () => activateTabInPane(pane.id, tab.id)
@@ -302,25 +368,25 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
                   activateTabInPane(pane.id, tab.id);
                   setTabMenu({ tab, x: e.clientX, y: e.clientY });
                 }}
-                className={`no-drag group/tab relative flex h-7 max-w-[210px] items-center gap-1.5 rounded-lg px-2.5 text-xs transition cursor-pointer ${
+                className={`pane-tab no-drag group/tab relative flex cursor-pointer items-center gap-1.5 pl-2.5 pr-1.5 text-[12px] ${
                   isBeingDragged ? 'opacity-40' : ''
-                } ${
-                  isActive
-                    ? isActivePane
-                      ? 'bg-white/95 text-[var(--ui-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.06] dark:bg-white/[0.11] dark:ring-white/[0.08] font-medium'
-                      : 'bg-white/60 text-[var(--ui-ink)]/75 ring-1 ring-black/[0.04] dark:bg-white/[0.06] dark:ring-white/[0.05] font-medium'
-                    : isActivePane
-                    ? 'text-[var(--ui-muted)] hover:bg-black/[0.045] hover:text-[var(--ui-ink)] dark:hover:bg-white/[0.06]'
-                    : 'text-[var(--ui-muted)]/75 hover:bg-black/[0.035] hover:text-[var(--ui-ink)]/85 dark:hover:bg-white/[0.05]'
                 }`}
               >
-                <span className={`shrink-0 ${isActive && isActivePane ? 'text-[var(--ui-accent)] dark:text-inherit dark:opacity-75' : 'opacity-70'}`}>
-                  {kind === 'a4-pages' ? <FileText size={12.5} /> : <Layers size={12.5} />}
+                <span className="pane-tab-icon shrink-0">
+                  {kind === 'markdown' ? (
+                    <FileMarkdown size={13} />
+                  ) : kind === 'document' ? (
+                    <FileText size={13} className={documentFormatIconClass(documentFormat)} />
+                  ) : kind === 'a4-pages' ? (
+                    <FileText size={13} />
+                  ) : (
+                    <Layers size={13} />
+                  )}
                 </span>
-                <span className="truncate">{sectionName}</span>
+                <span className="pane-tab-label truncate">{sectionName}</span>
                 {showNbPrefix && (
-                  <span className="hidden sm:inline max-w-[72px] truncate text-[10px] text-[var(--ui-muted)]/80">
-                    · {notebookName}
+                  <span className="pane-tab-nb hidden md:inline truncate">
+                    {notebookName}
                   </span>
                 )}
                 {canCloseTab && (
@@ -333,20 +399,27 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
                       e.stopPropagation();
                       closeTab(pane.id, tab.id);
                     }}
-                    className={`ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ui-muted)] transition hover:bg-black/[0.08] hover:text-[var(--ui-ink)] dark:hover:bg-white/[0.14] ${
-                      isActive ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover/tab:opacity-80 hover:!opacity-100'
+                    className={`pane-tab-close ${
+                      isActive
+                        ? 'opacity-65 hover:opacity-100'
+                        : 'opacity-0 group-hover/tab:opacity-75 hover:!opacity-100'
                     }`}
                   >
-                    <X size={10.5} />
+                    <X size={10} strokeWidth={2.2} />
                   </button>
                 )}
               </div>
+              <span
+                aria-hidden="true"
+                className="pane-tab-divider"
+                data-visible={showDivider ? 'true' : undefined}
+              />
               {showInsertIndicator &&
                 idx === tabMeta.length - 1 &&
                 editorDrag.tabBarInsertIndex === tabMeta.length && (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute -right-0.5 top-1 bottom-1 w-[2px] rounded-full bg-[var(--ui-accent)] z-10"
+                    className="pointer-events-none absolute -right-0.5 top-1.5 bottom-1.5 w-[2px] rounded-full bg-[var(--ui-accent)] z-20"
                   />
                 )}
             </div>
@@ -356,6 +429,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
         {/* Empty area after tabs: drag to rearrange pane (or drag window in single-pane), double-click to maximize/restore */}
         <div
           className={`h-7 min-w-[20px] flex-1 ${leafCount === 1 ? 'drag-region' : ''}`}
+          data-tauri-drag-region={leafCount === 1 ? '' : undefined}
           onDoubleClick={() => {
             if (leafCount > 1) toggleMaximizePane(pane.id);
           }}
@@ -373,8 +447,8 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
       </div>
 
       {/* Compact per-pane utility controls */}
-      <div className="no-drag flex shrink-0 items-center gap-0.5">
-        {activeSection && activeTab && (
+      <div className="no-drag flex shrink-0 items-center gap-0.5 pl-1">
+        {activeSection && activeTab && !isMarkdownSection && !isDocumentSection && (
           <div className="relative mr-0.5 flex-none" title="Pane zoom percentage">
             <span
               aria-hidden="true"
@@ -427,7 +501,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
           <>
             <button
               type="button"
-              title="Split Right (⌘\)"
+              title={`Split Right (${modKeyLabel()}\\)`}
               aria-label="Split Right"
               onClick={() =>
                 openSectionInSplit(activeTab.notebookId, activeTab.sectionId, 'right', pane.id)
@@ -438,7 +512,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
             </button>
             <button
               type="button"
-              title="Split Down (⇧⌘\)"
+              title={`Split Down (${shiftKeyLabel()}${modKeyLabel()}\\)`}
               aria-label="Split Down"
               onClick={() =>
                 openSectionInSplit(activeTab.notebookId, activeTab.sectionId, 'bottom', pane.id)
@@ -476,7 +550,7 @@ export const PaneTabBar: FC<PaneTabBarProps> = ({
 
         {isActivePane && activeSection && activeTab && (
           <>
-            <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--ui-line)]" />
+            <span aria-hidden="true" className="pane-bar-divider mx-1" />
             <PaneSectionActions
               paneId={pane.id}
               tabId={activeTab.id}

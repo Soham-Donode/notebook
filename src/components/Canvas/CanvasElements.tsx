@@ -21,6 +21,7 @@ import { ArrowCard } from './ArrowCard';
 import { RectCard } from './RectCard';
 import { EmbedCard } from './EmbedCard';
 import { AudioCard } from './AudioCard';
+import { ResourceCard } from './ResourceCard';
 import { GroupSelectionOverlay } from './GroupSelectionOverlay';
 import { AlignmentGuidesOverlay } from './AlignmentGuidesOverlay';
 import { ConnectorHandlesOverlay } from './ConnectorHandlesOverlay';
@@ -98,6 +99,9 @@ const CanvasElementsInner = ({ onDoubleClickCanvas }: CanvasElementsProps) => {
     }
     if (el.type === 'audio') {
       return <AudioCard key={el.id} element={el} />;
+    }
+    if (el.type === 'resource') {
+      return <ResourceCard key={el.id} element={el} />;
     }
     return null;
   }), [visibleElements, handleDoubleClickLocked, paper, appIsDark]);

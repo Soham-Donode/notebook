@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen, Loader2, Pause, Play, RotateCw } from '../Common/Icons';
+import { ExternalLink, Loader2, Pause, Play, RotateCw } from '../Common/Icons';
 import { isTauriEnvironment } from '../../services/storageService';
 import { cancelConnect, refreshSyncStatus, syncAction, useSyncStore } from '../../store/useSyncStore';
-import type { SyncConflict, SyncStatus } from '../../services/syncService';
+import type { SyncConflict } from '../../services/syncService';
 
 function GoogleDriveLogo({ size = 22 }: { size?: number }) {
   return (
@@ -25,14 +25,8 @@ function GoogleDriveLogo({ size = 22 }: { size?: number }) {
         d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z"
         fill="#EA4335"
       />
-      <path
-        d="M43.65 25L57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z"
-        fill="#00832D"
-      />
-      <path
-        d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z"
-        fill="#2684FC"
-      />
+      <path d="M43.65 25L57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z" fill="#00832D" />
+      <path d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684FC" />
       <path
         d="M73.4 26.5l-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25l16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z"
         fill="#FFBA00"
@@ -78,19 +72,25 @@ export function syncLabel(status = useSyncStore.getState().status, busy?: string
   return status.last_sync ? 'Synced' : 'Ready to sync';
 }
 
-export function SyncIndicator() {
+export function SyncIndicator({ descriptionId }: { descriptionId: string }) {
   const status = useSyncStore((state) => state.status);
   const busy = useSyncStore((state) => state.busy);
-  if (!status?.account) return null;
-  const label = syncLabel(status, busy);
+  const label = status?.account ? syncLabel(status, busy) : null;
+  const description = label ? `Google Drive sync: ${label}` : '';
   return (
-    <span className="ml-auto flex items-center gap-1.5 text-[10px] text-[var(--ui-muted)]" title={label}>
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${label === 'Synced' ? 'bg-emerald-500' : 'bg-[var(--ui-accent)]'}`}
-      />
-      {label}
-    </span>
+    <>
+      {label && (
+        <span
+          aria-hidden="true"
+          className="sync-status ml-auto grid size-6 shrink-0 place-items-center"
+          data-tone={statusTone(label)}
+          title={description}
+        >
+          <span className="sync-status-dot" />
+        </span>
+      )}
+      <span id={descriptionId} className="sr-only">{description}</span>
+    </>
   );
 }
 
@@ -100,43 +100,27 @@ const control =
 const primaryControl =
   'app-action inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold shadow-xs disabled:cursor-default disabled:opacity-50';
 
-const dangerControl =
-  'app-control inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--ui-line)] px-3 py-1.5 text-xs font-medium text-[var(--ui-muted)] hover:border-red-500/35 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 disabled:cursor-default disabled:opacity-45';
+const quietControl =
+  'app-control inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--ui-muted)] hover:bg-[var(--ui-fill)] hover:text-[var(--ui-ink)] disabled:cursor-default disabled:opacity-45';
 
-function statusBadgeStyle(status: SyncStatus | undefined, busy?: string) {
-  if (busy) {
-    return {
-      pill: 'bg-[var(--ui-selection)] text-[var(--ui-ink)] border border-[var(--ui-accent)]/25',
-      dot: 'bg-[var(--ui-accent)] animate-pulse',
-    };
+function statusTone(label: string): string {
+  switch (label) {
+    case 'Synced':
+      return 'positive';
+    case 'Offline':
+    case 'Pending changes':
+    case 'Conflict detected':
+      return 'attention';
+    case 'Authentication required':
+    case 'Storage full':
+    case 'Sync error':
+      return 'error';
+    case 'Synchronizing':
+    case 'Connecting':
+      return 'active';
+    default:
+      return 'neutral';
   }
-  if (!status?.account) {
-    return {
-      pill: 'bg-[var(--ui-fill)] text-[var(--ui-muted)] border border-[var(--settings-divider)]',
-      dot: 'bg-[var(--ui-muted)]/60',
-    };
-  }
-  if (
-    status.error === 'authentication' ||
-    status.error === 'storageFull' ||
-    (status.error && status.error !== 'localChanged') ||
-    status.conflicts?.length
-  ) {
-    return {
-      pill: 'bg-red-500/10 text-red-700 border border-red-500/20 dark:text-red-300',
-      dot: 'bg-red-500',
-    };
-  }
-  if (status.error === 'offline' || status.paused || status.pending || !status.approved) {
-    return {
-      pill: 'bg-amber-500/10 text-amber-800 border border-amber-500/20 dark:text-amber-300',
-      dot: 'bg-amber-500',
-    };
-  }
-  return {
-    pill: 'bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 dark:text-emerald-300',
-    dot: 'bg-emerald-500',
-  };
 }
 
 function ConflictRow({ conflict, disabled }: { conflict: SyncConflict; disabled: boolean }) {
@@ -217,7 +201,9 @@ export function SyncSettings() {
   const authorizing = busy === 'connect' || busy === 'reauthorize';
   const preview = status?.preview;
   const label = syncLabel(status, busy);
-  const badge = statusBadgeStyle(status, busy);
+  const pending = status?.pending ?? 0;
+  const lastSync = status?.last_sync ? new Date(status.last_sync) : undefined;
+  const formattedSync = lastSync?.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const progressPct = progress
     ? Math.max(0, Math.min(100, Math.round((progress.done / Math.max(1, progress.total)) * 100)))
     : 0;
@@ -230,29 +216,65 @@ export function SyncSettings() {
         </h3>
       </div>
 
-      <div className="rounded-xl border border-[var(--settings-divider)] bg-black/[0.025] p-3.5 space-y-3 dark:bg-white/[0.035]">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-white shadow-[0_1px_2px_rgb(0_0_0/8%),0_0_0_1px_rgb(0_0_0/6%)] dark:bg-white/[0.08] dark:shadow-[inset_0_1px_0_rgb(255_255_255/9%),0_0_0_1px_rgb(255_255_255/10%)]">
-              <GoogleDriveLogo size={22} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold leading-tight text-[var(--ui-ink)]">
-                Google Drive
-              </div>
-              <p className="mt-0.5 truncate text-xs text-[var(--ui-muted)]" title={status?.account?.label}>
-                {status?.account?.label ?? 'Sync your notebook library across desktop devices.'}
-              </p>
-            </div>
+      <div className="cloud-sync-card">
+        <div className="cloud-sync-account">
+          <div className="cloud-sync-service" aria-hidden="true">
+            <GoogleDriveLogo size={22} />
           </div>
-          <span
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${badge.pill}`}
-            role="status"
-          >
-            <span aria-hidden="true" className={`size-1.5 rounded-full ${badge.dot}`} />
-            {label}
-          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold leading-tight text-[var(--ui-ink)]">Google Drive</div>
+            <p className="mt-0.5 truncate text-xs text-[var(--ui-muted)]" title={status?.account?.label}>
+              {status?.account?.label ?? 'Sync your notebooks across devices'}
+            </p>
+          </div>
+          {connected ? (
+            <button
+              type="button"
+              className={quietControl}
+              disabled={!status?.root || Boolean(busy)}
+              aria-label="Open Drive folder"
+              onClick={() => void syncAction('open-folder')}
+            >
+              <span>Open Drive</span>
+              <ExternalLink size={13} />
+            </button>
+          ) : (
+            <span role="status" className="shrink-0 text-xs text-[var(--ui-muted)]">
+              {label}
+            </span>
+          )}
         </div>
+
+        {connected && (
+          <div className="cloud-sync-activity sync-status" data-tone={statusTone(label)}>
+            <div className="min-w-0 flex-1">
+              <div role="status" className="cloud-sync-state">
+                <span className="sync-status-dot" aria-hidden="true" />
+                {label}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--ui-muted)]">
+                {pending > 0 && (
+                  <span className="tabular-nums">
+                    {pending} {pending === 1 ? 'change' : 'changes'} waiting
+                  </span>
+                )}
+                {pending > 0 && <span aria-hidden="true">·</span>}
+                <span title={lastSync?.toLocaleString()}>
+                  {formattedSync ? `Last synced ${formattedSync}` : 'Waiting for first sync'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className={primaryControl}
+              disabled={Boolean(busy)}
+              onClick={() => void syncAction('cycle')}
+            >
+              <RotateCw size={13} className={busy && !authorizing ? 'motion-safe:animate-spin' : ''} />
+              <span>{status?.approved ? 'Sync now' : 'Refresh preview'}</span>
+            </button>
+          </div>
+        )}
 
         {busy && progress && (
           <div className="space-y-1.5">
@@ -364,19 +386,15 @@ export function SyncSettings() {
         )}
 
         {connected && (
-          <div className="space-y-3 border-t border-[var(--settings-divider)] pt-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ui-muted)]">
-              <span>
-                {status?.last_sync
-                  ? 'Last synced ' + new Date(status.last_sync).toLocaleString()
-                  : 'Waiting for first sync'}
-              </span>
-              <span className="tabular-nums">{status?.pending ?? 0} pending</span>
-            </div>
-
+          <>
             {status?.approved && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[var(--ui-ink)]">Sync automatically</span>
+              <label className="cloud-sync-preference">
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold text-[var(--ui-ink)]">Automatic sync</span>
+                  <span className="mt-0.5 block text-[11px] text-[var(--ui-muted)]">
+                    Sync local changes while Notebook is open.
+                  </span>
+                </span>
                 <span className="settings-switch">
                   <input
                     type="checkbox"
@@ -390,39 +408,21 @@ export function SyncSettings() {
                   />
                   <span aria-hidden="true" />
                 </span>
-              </div>
+              </label>
             )}
 
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                className={primaryControl}
-                disabled={Boolean(busy)}
-                onClick={() => void syncAction('cycle')}
-              >
-                <RotateCw size={12.5} className={busy && !authorizing ? 'animate-spin' : ''} />
-                <span>{status?.approved ? 'Sync now' : 'Refresh preview'}</span>
-              </button>
+            <div className="cloud-sync-actions">
               {status?.approved && (
                 <button
                   type="button"
-                  className={control}
+                  className={quietControl}
                   disabled={Boolean(busy)}
                   onClick={() => void syncAction(status.paused ? 'resume' : 'pause')}
                 >
-                  {status.paused ? <Play size={12.5} /> : <Pause size={12.5} />}
-                  <span>{status.paused ? 'Resume' : 'Pause'}</span>
+                  {status.paused ? <Play size={13} /> : <Pause size={13} />}
+                  <span>{status.paused ? 'Resume sync' : 'Pause sync'}</span>
                 </button>
               )}
-              <button
-                type="button"
-                className={control}
-                disabled={!status?.root || Boolean(busy)}
-                onClick={() => void syncAction('open-folder')}
-              >
-                <FolderOpen size={12.5} />
-                <span>Open Drive folder</span>
-              </button>
               {error === 'authentication' && (
                 <button
                   type="button"
@@ -445,8 +445,9 @@ export function SyncSettings() {
               )}
               <button
                 type="button"
-                className={`${dangerControl} ml-auto`}
+                className={`${quietControl} cloud-sync-disconnect`}
                 disabled={Boolean(busy)}
+                aria-expanded={confirm}
                 onClick={() => setConfirm(!confirm)}
               >
                 Disconnect
@@ -482,7 +483,7 @@ export function SyncSettings() {
               status?.conflicts?.map((conflict) => (
                 <ConflictRow key={conflict.object} conflict={conflict} disabled={Boolean(busy)} />
               ))}
-          </div>
+          </>
         )}
       </div>
     </section>

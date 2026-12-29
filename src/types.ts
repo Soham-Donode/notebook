@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 17;
 
 export interface Notebook {
   id: string;
@@ -52,7 +52,35 @@ export interface WorkspaceTag {
   color: string;
 }
 
-export type SectionKind = 'canvas' | 'a4-pages';
+export type SectionKind = 'canvas' | 'a4-pages' | 'markdown' | 'document';
+export type DocumentFileFormat = 'pdf' | 'docx' | 'pptx';
+
+export interface DocumentConfig {
+  /** Original unmodified filename stored inside `<notebookFolder>/documents/`. */
+  fileName: string;
+  format: DocumentFileFormat;
+  fileSize?: number;
+  zoom?: number;
+}
+export type MarkdownFontStyle = 'sans' | 'serif' | 'mono';
+export type MarkdownPageWidth = 'normal' | 'wide';
+export type MarkdownViewMode = 'rich' | 'source' | 'split';
+
+export interface MarkdownDocumentConfig {
+  /** Single `.md` filename stored inside `<notebookFolder>/notes/`. */
+  fileName: string;
+  pageWidth?: MarkdownPageWidth;
+  fontStyle?: MarkdownFontStyle;
+  showOutline?: boolean;
+  viewMode?: MarkdownViewMode;
+}
+
+export const DEFAULT_MARKDOWN_CONFIG: Omit<MarkdownDocumentConfig, 'fileName'> = {
+  pageWidth: 'normal',
+  fontStyle: 'sans',
+  showOutline: false,
+  viewMode: 'rich',
+};
 export type A4Orientation = 'portrait' | 'landscape';
 export type A4PageStyle =
   | 'blank'
@@ -102,6 +130,8 @@ export interface Section {
   elements: CanvasElement[];
   a4Pages?: A4PageMeta[];
   a4Config?: A4DocumentConfig;
+  markdownConfig?: MarkdownDocumentConfig;
+  documentConfig?: DocumentConfig;
   scrollTop?: number;
   activePageId?: string;
   settings?: PageSettings;
@@ -228,6 +258,13 @@ export interface EmbedElement extends BaseElement {
   height: number;
 }
 
+export interface ResourceElement extends BaseElement, Pick<NotebookResource, 'kind' | 'title' | 'url'> {
+  type: 'resource';
+  width: number;
+  height: number;
+  expanded?: boolean;
+}
+
 export type AudioFormat = 'webm' | 'm4a';
 
 /**
@@ -341,7 +378,8 @@ export type CanvasElement =
   | RectElement
   | InkElement
   | AudioElement
-  | EmbedElement;
+  | EmbedElement
+  | ResourceElement;
 
 export type InkTool = 'ink' | 'ink-eraser' | 'ink-partial-eraser' | 'ink-lasso';
 export type ToolMode = 'select' | 'hand' | 'arrow' | 'rect' | 'ai-capture' | InkTool;

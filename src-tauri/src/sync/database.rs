@@ -12,14 +12,18 @@ impl Database {
         fs::create_dir_all(dir)?;
         let db = Self(dir.join("drive-sync.sqlite3"));
         let mut connection = db.connection()?;
-        let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let _ = connection.pragma_update(None, "journal_mode", "WAL");
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: u32 = transaction.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == 2 {
+            transaction.commit()?;
+            Self::restrict_permissions(&db.0);
             return Ok(db);
         }
         if version > 2 {
             return Err(Error::Incompatible);
         }
-        let transaction = connection.transaction()?;
         transaction.execute_batch("
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS libraries(account TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -36,12 +40,23 @@ impl Database {
             PRAGMA user_version = 2;
         ")?;
         transaction.commit()?;
+        Self::restrict_permissions(&db.0);
         Ok(db)
+    }
+
+    fn restrict_permissions(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
+        #[cfg(not(unix))]
+        let _ = path;
     }
 
     fn connection(&self) -> Result<Connection> {
         let conn = Connection::open(&self.0)?;
-        conn.busy_timeout(std::time::Duration::from_secs(4))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(conn)
     }
 

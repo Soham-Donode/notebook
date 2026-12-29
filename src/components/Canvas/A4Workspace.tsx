@@ -63,6 +63,8 @@ import {
 import { isDarkColor, resolveShapeColor } from '../../utils/color';
 import { isInkTool } from '../../utils/inkGeometry';
 import { toggleDrawingTool } from '../Layout/DrawingToolbar';
+import { addResourceCard, useResourceDrop } from '../../utils/resourceDrag';
+import { RESOURCE_CARD_HEIGHT, RESOURCE_CARD_WIDTH } from '../../utils/resourceCard';
 import { InkInteraction, type InkNavigation } from './InkInteraction';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { A4PagePattern } from './A4PagePattern';
@@ -437,6 +439,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
+    let wheelZoomRaf = 0;
     const onWheel = (e: WheelEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
@@ -457,7 +460,9 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       zoomRef.current = nextZoom;
       syncViewportToStore(nextZoom);
 
-      requestAnimationFrame(() => {
+      if (wheelZoomRaf) window.cancelAnimationFrame(wheelZoomRaf);
+      wheelZoomRaf = window.requestAnimationFrame(() => {
+        wheelZoomRaf = 0;
         const nextWorldW = Math.max(
           el.clientWidth,
           docBounds.maxPageWidth * nextZoom + A4_DOC_SIDE_PADDING * 2
@@ -470,7 +475,10 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (wheelZoomRaf) window.cancelAnimationFrame(wheelZoomRaf);
+    };
   }, [
     activeSection,
     a4Config.fitMode,
@@ -1111,31 +1119,43 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
     setEditingId(null, paneId);
   };
 
-  const handleDoubleClick = (e: React.MouseEvent) => {
-    if (activeTool !== 'select' || !containerRef.current) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('[data-element-id]')) return;
-    const vp = getCurrentViewport();
+  const getNotePosition = (
+    point: { clientX: number; clientY: number },
+    container: HTMLDivElement,
+    width: number,
+    height: number,
+  ) => {
     const coords = screenToCanvas(
-      e.clientX,
-      e.clientY,
-      vp,
-      containerRef.current.getBoundingClientRect()
+      point.clientX,
+      point.clientY,
+      getCurrentViewport(),
+      container.getBoundingClientRect()
     );
     const pageIdx = getElementPageIndex(
       { minX: coords.x, minY: coords.y, maxX: coords.x, maxY: coords.y },
       pageRects
     );
     const pr = pageRects[pageIdx];
-    // Constrain new note neatly within page margins when double-clicking near right/bottom edge
-    const clampedX = pr
-      ? Math.max(pr.contentX, Math.min(pr.contentX + pr.contentWidth - 320, coords.x))
-      : coords.x;
-    const clampedY = pr
-      ? Math.max(pr.contentY, Math.min(pr.contentY + pr.contentHeight - 60, coords.y))
-      : coords.y;
-    onDoubleClickCanvas?.(clampedX, clampedY);
+    if (!pr) return coords;
+    return {
+      x: Math.max(pr.contentX, Math.min(pr.contentX + pr.contentWidth - width, coords.x)),
+      y: Math.max(pr.contentY, Math.min(pr.contentY + pr.contentHeight - height, coords.y)),
+    };
   };
+
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (activeTool !== 'select' || !containerRef.current) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-element-id]')) return;
+    const { x, y } = getNotePosition(e, containerRef.current, 320, 60);
+    onDoubleClickCanvas?.(x, y);
+  };
+
+  useResourceDrop(containerRef, (drop, canvas) => {
+    const point = getNotePosition(drop, canvas, RESOURCE_CARD_WIDTH, RESOURCE_CARD_HEIGHT);
+    canvas.focus({ preventScroll: true });
+    addResourceCard(drop.resource, point, paneTarget);
+  });
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -1201,6 +1221,7 @@ export const A4Workspace: FC<A4WorkspaceProps> = ({
       <div
         ref={setContainerRef}
         data-canvas-container="true"
+        data-resource-drop="canvas"
         data-ink-tool={isInkTool(activeTool) || undefined}
         tabIndex={-1}
         onClick={handleCanvasClick}

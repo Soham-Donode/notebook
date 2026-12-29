@@ -8,6 +8,9 @@ import {
   type PdfPaperSize,
 } from '../../utils/exportPdf';
 import { exportA4SectionToPdf } from '../../utils/exportA4Pdf';
+import { exportMarkdownSectionToPdf } from '../../utils/exportMarkdownPdf';
+import { getNotebookFolderName, sanitizeFolderName } from '../../services/storageService';
+import { useNotesStore } from '../../store/useNotesStore';
 import {
   getResolvedA4Config,
   getResolvedA4Pages,
@@ -120,6 +123,7 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
   onExported,
 }) => {
   const isA4Section = section?.kind === 'a4-pages';
+  const isMarkdownSection = section?.kind === 'markdown';
   const a4Pages = isA4Section ? getResolvedA4Pages(section) : [];
   const a4Config = isA4Section ? getResolvedA4Config(section) : null;
   const activePageNum = isA4Section
@@ -173,7 +177,7 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
 
   const startExport = useCallback(async () => {
     if (abortRef.current) return;
-    if (!isA4Section && elements.length === 0) {
+    if (!isA4Section && !isMarkdownSection && elements.length === 0) {
       setError('This section is empty — add a note or import a page first.');
       setView('error');
       return;
@@ -191,8 +195,24 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
     setProgress({ phase: 'preparing', done: 0, total: 1, message: 'Preparing export…' });
 
     try {
+      const activeNb = section
+        ? useNotesStore.getState().notebooks.find((n) => n.sections.some((s) => s.id === section.id))
+        : undefined;
       const result =
-        isA4Section && section
+        isMarkdownSection && section
+          ? await exportMarkdownSectionToPdf(
+              section,
+              notebookName,
+              activeNb ? getNotebookFolderName(activeNb) : sanitizeFolderName(notebookName),
+              {
+                paper,
+                includePageNumbers,
+                includeHeader,
+                signal: controller.signal,
+                onProgress: setProgress,
+              }
+            )
+          : isA4Section && section
           ? await exportA4SectionToPdf(section, notebookName, {
               pageNumbers: parsedRange ?? undefined,
               includePageNumbers,
@@ -231,6 +251,7 @@ export const PdfExportDialog: FC<PdfExportDialogProps> = ({
     }
   }, [
     isA4Section,
+    isMarkdownSection,
     section,
     parsedRange,
     a4Pages.length,

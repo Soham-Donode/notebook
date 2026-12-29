@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-youtube-player-url"
+description = "Enables the youtube_player_url command without any pre-configured scope."
+commands.allow = ["youtube_player_url"]
+
+[[permission]]
+identifier = "deny-youtube-player-url"
+description = "Denies the youtube_player_url command without any pre-configured scope."
+commands.deny = ["youtube_player_url"]

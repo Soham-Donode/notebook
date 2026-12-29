@@ -22,6 +22,36 @@ pub fn write_export(window: tauri::WebviewWindow, request: Request<'_>) -> Resul
     replace_file(path, bytes).map_err(|error| format!("Could not save export: {error}"))
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn decode_export(body: &[u8]) -> Result<(&Path, &[u8]), &'static str> {
     let (length, rest) = body.split_at_checked(4).ok_or("Invalid export request")?;
     let length = u32::from_le_bytes(length.try_into().map_err(|_| "Invalid length")?) as usize;
@@ -32,8 +62,26 @@ fn decode_export(body: &[u8]) -> Result<(&Path, &[u8]), &'static str> {
     let path = std::str::from_utf8(path).map_err(|_| "Invalid destination encoding")?;
     let path = Path::new(path);
     let file_name = path.file_name().and_then(|name| name.to_str());
+    let has_parent_dir = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    let invalid_component = path.components().any(|c| {
+        if let std::path::Component::Normal(part) = c {
+            part.to_str().is_none_or(|s| {
+                s.contains('\0')
+                    || (cfg!(windows)
+                        && (s.contains([':', '*', '?', '"', '<', '>', '|'])
+                            || s.ends_with(['.', ' '])
+                            || is_windows_reserved_name(s)))
+            })
+        } else {
+            false
+        }
+    });
     if !path.is_absolute()
-        || file_name.is_none_or(|name| name.contains('\0') || (cfg!(windows) && name.contains(':')))
+        || has_parent_dir
+        || invalid_component
+        || file_name.is_none_or(|name| name.is_empty() || name.ends_with(['.', ' ']) || is_windows_reserved_name(name))
         || bytes.is_empty()
     {
         return Err("Invalid export destination or contents");
@@ -94,6 +142,20 @@ mod tests {
         assert!(decode_export(&[1, 0, 0]).is_err());
         assert!(decode_export(&[8, 0, 0, 0, b'x', b'y']).is_err());
         assert!(decode_export(&[1, 0, 0, 0, b'x', 1]).is_err());
+    }
+
+    #[test]
+    fn rejects_parent_traversal_and_reserved_names() {
+        let make = |p: &str| {
+            let mut body = (p.len() as u32).to_le_bytes().to_vec();
+            body.extend_from_slice(p.as_bytes());
+            body.extend_from_slice(b"%PDF");
+            body
+        };
+        assert!(decode_export(&make("/tmp/../etc/passwd")).is_err());
+        assert!(decode_export(&make("/tmp/CON.pdf")).is_err());
+        assert!(decode_export(&make("/tmp/notes.")).is_err());
+        assert!(decode_export(&make("/tmp/notes.pdf")).is_ok());
     }
 
     #[test]

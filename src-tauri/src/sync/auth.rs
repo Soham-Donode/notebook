@@ -150,7 +150,10 @@ fn parse_callback(line: &str, expected_state: &str) -> Result<Option<String>> {
     if denied {
         return Err(Error::Cancelled);
     }
-    Ok(code.map(|code| code.into_owned()))
+    match code {
+        Some(code) => Ok(Some(code.into_owned())),
+        None => Err(Error::Authentication),
+    }
 }
 
 fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
@@ -180,7 +183,7 @@ async fn callback(listener: TcpListener, state: &str, cancel: &AtomicBool) -> Re
                     break;
                 }
                 used += n;
-                if data[..used].windows(2).any(|w| w == b"\r\n") {
+                if data[..used].windows(4).any(|w| w == b"\r\n\r\n") {
                     break;
                 }
             }
@@ -190,10 +193,27 @@ async fn callback(listener: TcpListener, state: &str, cancel: &AtomicBool) -> Re
         if !matches!(request, Ok(Ok(()))) {
             continue;
         }
+        let expected_host = listener
+            .local_addr()
+            .ok()
+            .map(|a| format!("127.0.0.1:{}", a.port()));
         let result = std::str::from_utf8(&data[..used])
             .ok()
-            .and_then(|s| s.lines().next())
-            .map(|line| parse_callback(line, state))
+            .and_then(|req| {
+                let mut lines = req.split("\r\n");
+                let request_line = lines.next()?;
+                let host_ok = expected_host.as_deref().is_some_and(|expected| {
+                    lines.any(|line| {
+                        line.split_once(':').is_some_and(|(k, v)| {
+                            k.eq_ignore_ascii_case("host") && v.trim() == expected
+                        })
+                    })
+                });
+                if !host_ok {
+                    return None;
+                }
+                Some(parse_callback(request_line, state))
+            })
             .unwrap_or(Ok(None));
         let (status, body) = match &result {
             Ok(Some(_)) => (
@@ -210,10 +230,10 @@ async fn callback(listener: TcpListener, state: &str, cancel: &AtomicBool) -> Re
             ),
         };
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-        let _ = tokio::time::timeout(
-            Duration::from_secs(1),
-            stream.write_all(response.as_bytes()),
-        )
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            stream.write_all(response.as_bytes()).await?;
+            stream.shutdown().await
+        })
         .await;
         match result {
             Ok(None) => continue,
@@ -288,8 +308,12 @@ pub async fn connect(
         .bearer_auth(&tokens.access_token)
         .send()
         .await?;
-    if !about.status().is_success() {
-        return Err(Error::DrivePermission);
+    match about.status().as_u16() {
+        200..=299 => {}
+        401 => return Err(Error::Authentication),
+        403 => return Err(Error::DrivePermission),
+        429 => return Err(Error::RateLimited),
+        _ => return Err(Error::Transfer),
     }
     let user: User = about.json::<About>().await?.user;
     if user.permission_id.is_empty() || user.permission_id.len() > 256 {

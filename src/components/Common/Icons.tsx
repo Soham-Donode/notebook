@@ -2,6 +2,7 @@ import type { FC } from 'react';
 import { HugeiconsIcon, type HugeiconsProps, type IconSvgElement } from '@hugeicons/react';
 import {
   Add01Icon,
+  Alert02Icon,
   AlignEndHorizontalIcon,
   AlignEndVerticalIcon,
   AlignHorizontalCenterIcon,
@@ -16,6 +17,7 @@ import {
   ArrowUp02Icon,
   Bookmark02Icon,
   BookOpen02Icon,
+  BulbIcon,
   Cancel01Icon,
   CheckListIcon,
   ChevronDownIcon,
@@ -32,10 +34,13 @@ import {
   CropIcon,
   Delete02Icon,
   Download01Icon,
+  DragDropVerticalIcon,
   Eraser01Icon,
   ExternalLinkIcon,
   File02Icon,
   FileAddIcon,
+  FileCodeIcon,
+  FileTextIcon,
   Folder01Icon,
   FolderAddIcon,
   FolderOpenIcon,
@@ -48,8 +53,10 @@ import {
   Heading01Icon,
   Heading02Icon,
   Heading03Icon,
+  HighlighterIcon,
   Image01Icon,
   ImportIcon,
+  InformationCircleIcon,
   KeyRoundIcon,
   Layers01Icon,
   LeftToRightBlockQuoteIcon,
@@ -82,6 +89,7 @@ import {
   Settings01Icon,
   Settings02Icon,
   SidebarLeftIcon,
+  SidebarRightIcon,
   SigmaIcon,
   SlidersHorizontalIcon,
   SourceCodeSquareIcon,
@@ -99,6 +107,8 @@ import {
   TextBoldIcon,
   TextItalicIcon,
   TextStrikethroughIcon,
+  TextSubscriptIcon,
+  TextSuperscriptIcon,
   TextUnderlineIcon,
   Tick02Icon,
   TypeIcon,
@@ -118,6 +128,7 @@ function createHugeIcon(icon: IconSvgElement, displayName: string): AppIconCompo
   return IconComponent;
 }
 
+export const AlertTriangle = createHugeIcon(Alert02Icon, 'AlertTriangle');
 export const AlignCenterHorizontal = createHugeIcon(AlignHorizontalCenterIcon, 'AlignCenterHorizontal');
 export const AlignCenterVertical = createHugeIcon(AlignVerticalCenterIcon, 'AlignCenterVertical');
 export const AlignEndHorizontal = createHugeIcon(AlignEndHorizontalIcon, 'AlignEndHorizontal');
@@ -133,6 +144,7 @@ export const ArrowUp = createHugeIcon(ArrowUp02Icon, 'ArrowUp');
 export const Bold = createHugeIcon(TextBoldIcon, 'Bold');
 export const BookOpen = createHugeIcon(BookOpen02Icon, 'BookOpen');
 export const Bookmark = createHugeIcon(Bookmark02Icon, 'Bookmark');
+export const Lightbulb = createHugeIcon(BulbIcon, 'Lightbulb');
 export const Check = createHugeIcon(Tick02Icon, 'Check');
 export const ChevronDown = createHugeIcon(ChevronDownIcon, 'ChevronDown');
 export const ChevronLeft = createHugeIcon(ChevronLeftIcon, 'ChevronLeft');
@@ -148,9 +160,12 @@ export const CornerDownRight = createHugeIcon(CornerDownRightIcon, 'CornerDownRi
 export const CornerUpRight = createHugeIcon(CornerUpRightIcon, 'CornerUpRight');
 export const Crop = createHugeIcon(CropIcon, 'Crop');
 export const Download = createHugeIcon(Download01Icon, 'Download');
+export const GripVertical = createHugeIcon(DragDropVerticalIcon, 'GripVertical');
 export const Eraser = createHugeIcon(Eraser01Icon, 'Eraser');
 export const ExternalLink = createHugeIcon(ExternalLinkIcon, 'ExternalLink');
 export const FilePlus2 = createHugeIcon(FileAddIcon, 'FilePlus2');
+export const FileCode = createHugeIcon(FileCodeIcon, 'FileCode');
+export const FileMarkdown = createHugeIcon(FileTextIcon, 'FileMarkdown');
 export const FileText = createHugeIcon(File02Icon, 'FileText');
 export const Folder = createHugeIcon(Folder01Icon, 'Folder');
 export const FolderInput = createHugeIcon(FolderTransferIcon, 'FolderInput');
@@ -163,9 +178,11 @@ export const Hand = createHugeIcon(HandGrabIcon, 'Hand');
 export const Heading1 = createHugeIcon(Heading01Icon, 'Heading1');
 export const Heading2 = createHugeIcon(Heading02Icon, 'Heading2');
 export const Heading3 = createHugeIcon(Heading03Icon, 'Heading3');
+export const Highlighter = createHugeIcon(HighlighterIcon, 'Highlighter');
 export const GoogleDrive = createHugeIcon(GoogleDriveIcon, 'GoogleDrive');
 export const ImageIcon = createHugeIcon(Image01Icon, 'ImageIcon');
 export const Import = createHugeIcon(ImportIcon, 'Import');
+export const Info = createHugeIcon(InformationCircleIcon, 'Info');
 export const Italic = createHugeIcon(TextItalicIcon, 'Italic');
 export const KeyRound = createHugeIcon(KeyRoundIcon, 'KeyRound');
 export const Layers = createHugeIcon(Layers01Icon, 'Layers');
@@ -188,6 +205,7 @@ export const Notebook = createHugeIcon(Notebook02Icon, 'Notebook');
 export const NotebookPen = createHugeIcon(NotebookPenIcon, 'NotebookPen');
 export const Palette = createHugeIcon(PaletteIcon, 'Palette');
 export const PanelLeft = createHugeIcon(SidebarLeftIcon, 'PanelLeft');
+export const PanelRight = createHugeIcon(SidebarRightIcon, 'PanelRight');
 export const Paperclip = createHugeIcon(PaperclipIcon, 'Paperclip');
 export const Pause = createHugeIcon(PauseIcon, 'Pause');
 export const Pencil = createHugeIcon(PencilEdit02Icon, 'Pencil');
@@ -212,6 +230,8 @@ export const SquarePen = createHugeIcon(SquarePenIcon, 'SquarePen');
 export const Star = createHugeIcon(StarIcon, 'Star');
 export const Stop = createHugeIcon(StopIcon, 'Stop');
 export const Strikethrough = createHugeIcon(TextStrikethroughIcon, 'Strikethrough');
+export const Subscript = createHugeIcon(TextSubscriptIcon, 'Subscript');
+export const Superscript = createHugeIcon(TextSuperscriptIcon, 'Superscript');
 export const Sun = createHugeIcon(Sun02Icon, 'Sun');
 export const Table = createHugeIcon(Table02Icon, 'Table');
 export const Tag = createHugeIcon(Tag01Icon, 'Tag');

@@ -1,5 +1,6 @@
 mod export_file;
 mod sync;
+mod youtube;
 
 use tauri::{Manager, RunEvent};
 
@@ -55,12 +56,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(sync::SyncState::default())
+        .manage(youtube::YouTubePlayer::default())
         .invoke_handler(tauri::generate_handler![
             export_file::write_export,
             sync::drive_sync_status,
             sync::drive_sync_action,
             sync::drive_sync_dirty,
-            sync::drive_sync_cancel
+            sync::drive_sync_cancel,
+            youtube::youtube_player_url
         ])
         .build(tauri::generate_context!())
         .expect("error while building Notebook")

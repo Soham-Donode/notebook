@@ -121,11 +121,16 @@ const PdfPageCardInner: FC<PdfPageCardProps> = ({ element, onDoubleClickLocked }
       setTextLayer(null);
       return;
     }
-    getPageText(element.textKey, notebookId).then((layer) => {
-      if (!isCancelled) {
-        setTextLayer(layer);
-      }
-    });
+    getPageText(element.textKey, notebookId)
+      .then((layer) => {
+        if (!isCancelled) {
+          setTextLayer(layer);
+        }
+      })
+      .catch((err) => {
+        console.warn('[PdfPageCard] Failed to load page text layer:', err);
+        if (!isCancelled) setTextLayer(null);
+      });
     return () => {
       isCancelled = true;
     };

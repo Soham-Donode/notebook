@@ -1,4 +1,4 @@
-export type SearchItemType = 'section' | 'notebook' | 'note' | 'document' | 'image' | 'audio' | 'embed' | 'shape' | 'command';
+export type SearchItemType = 'section' | 'notebook' | 'note' | 'document' | 'image' | 'audio' | 'embed' | 'resource' | 'shape' | 'command';
 
 export interface SearchItem {
   id: string;

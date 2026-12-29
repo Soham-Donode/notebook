@@ -103,7 +103,17 @@ export async function toggleAudioPlayback(id: string, key: string, notebookId?: 
   const element = new Audio(url);
   element.preload = 'metadata';
   audio = element;
-  if (startAt > 0) element.currentTime = startAt;
+  if (startAt > 0) {
+    const applyStart = () => {
+      try {
+        element.currentTime = startAt;
+      } catch {
+        // Ignore if media cannot seek yet.
+      }
+    };
+    if (element.readyState >= 1) applyStart();
+    else element.addEventListener('loadedmetadata', applyStart, { once: true });
+  }
   element.onplay = () => emit({ activeId: id, playing: true });
   element.onpause = () => emit({ activeId: id, playing: false });
   element.onended = () => {

@@ -713,13 +713,20 @@ impl Provider for GoogleDrive<'_> {
             .get(header::LOCATION)
             .and_then(|h| h.to_str().ok())
             .and_then(|url| Url::parse(url).ok())
-            .filter(|url| url.scheme() == "https" && url.host_str() == Some("www.googleapis.com"))
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("www.googleapis.com")
+                    && url.port().is_none()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
             .ok_or(Error::Transfer)?;
         let mut file = match source {
             Source::File(p) => Some(tokio::fs::File::open(p).await?),
             _ => None,
         };
         let mut offset = 0u64;
+        let mut same_offset_retries = 0u32;
         self.progress("Uploading", 0, asset.size);
         let mut sha = Sha256::new();
         while offset < asset.size {
@@ -745,12 +752,13 @@ impl Provider for GoogleDrive<'_> {
             }
             self.progress("Uploading", offset, asset.size);
             let range = format!("bytes {}-{}/{}", offset, end - 1, asset.size);
+            let chunk = hyper::body::Bytes::from(bytes);
             let sent = self
                 .send(|| {
                     client
                         .request(Method::PUT, location.clone())
                         .header(header::CONTENT_RANGE, &range)
-                        .body(bytes.clone())
+                        .body(chunk.clone())
                 })
                 .await;
             let response = match sent {
@@ -777,10 +785,18 @@ impl Provider for GoogleDrive<'_> {
                 let next = stored
                     .and_then(|position| position.checked_add(1))
                     .unwrap_or(0);
-                if next <= offset || next > end {
+                if next < offset || next > end {
                     return Err(Error::Transfer);
                 }
-                sha.update(&bytes[..(next - offset) as usize]);
+                if next == offset {
+                    same_offset_retries += 1;
+                    if same_offset_retries > 3 {
+                        return Err(Error::Transfer);
+                    }
+                    continue;
+                }
+                same_offset_retries = 0;
+                sha.update(&chunk[..(next - offset) as usize]);
                 offset = next;
             } else if matches!(response.status().as_u16(), 404 | 409) {
                 return validate(self.get_file(meta.id).await?.ok_or(Error::Transfer)?);
@@ -798,7 +814,11 @@ impl Provider for GoogleDrive<'_> {
             if self.cancel.load(Ordering::Acquire) {
                 return Err(Error::Cancelled);
             }
-            if data.len() + bytes.len() > file.size as usize {
+            if data
+                .len()
+                .checked_add(bytes.len())
+                .is_none_or(|total| total as u64 > file.size)
+            {
                 return Err(Error::InvalidRemote);
             }
             data.extend_from_slice(&bytes);
@@ -814,9 +834,10 @@ impl Provider for GoogleDrive<'_> {
             return Err(Error::InvalidRemote);
         }
         let mut response = self.media(file).await?;
-        let temporary = tempfile::NamedTempFile::new_in(cache)?;
-        let mut output = tokio::fs::File::from_std(temporary.reopen()?);
+        let (std_file, temp_path) = tempfile::NamedTempFile::new_in(cache)?.into_parts();
+        let mut output = tokio::fs::File::from_std(std_file);
         let mut length = 0;
+        let mut last_progress = std::time::Instant::now();
         self.progress("Downloading", 0, asset.size);
         let mut hash = Sha256::new();
         while let Some(bytes) = response.chunk().await? {
@@ -829,14 +850,17 @@ impl Provider for GoogleDrive<'_> {
             }
             hash.update(&bytes);
             output.write_all(&bytes).await?;
-            self.progress("Downloading", length, asset.size);
+            if last_progress.elapsed() >= std::time::Duration::from_millis(120) || length == asset.size {
+                self.progress("Downloading", length, asset.size);
+                last_progress = std::time::Instant::now();
+            }
         }
         if length != asset.size || format!("{:x}", hash.finalize()) != asset.hash {
             return Err(Error::InvalidRemote);
         }
         output.sync_all().await?;
         drop(output);
-        temporary
+        temp_path
             .persist(cache.join(&asset.hash))
             .map_err(|_| Error::LocalStorage)?;
         Ok(())

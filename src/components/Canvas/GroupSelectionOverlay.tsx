@@ -1,3 +1,4 @@
+import { modKeyLabel, shiftKeyLabel } from '../../utils/platform';
 import {
   type FC,
   useCallback,
@@ -159,7 +160,7 @@ export const GroupSelectionOverlay: FC = () => {
     const observer = new ResizeObserver(() => measureBoxes());
     for (const id of ids) {
       const node = document.querySelector<HTMLElement>(
-        `[data-pane-id="${paneId}"] [data-element-id="${id}"]`
+        `[data-pane-id="${CSS.escape(paneId)}"] [data-element-id="${CSS.escape(id)}"]`
       );
       if (node) observer.observe(node);
     }
@@ -454,7 +455,7 @@ export const GroupSelectionOverlay: FC = () => {
                 <button
                   type="button"
                   onClick={() => groupSelection(selectedElements, paneTarget)}
-                  title="Group selection (⌘G)"
+                  title={`Group selection (${modKeyLabel()}G)`}
                   className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
                 >
                   <Group size={13} />
@@ -465,7 +466,7 @@ export const GroupSelectionOverlay: FC = () => {
                 <button
                   type="button"
                   onClick={() => ungroupSelection(selectedElements, paneTarget)}
-                  title="Ungroup (⇧⌘G)"
+                  title={`Ungroup (${shiftKeyLabel()}${modKeyLabel()}G)`}
                   className="px-2 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-black dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition cursor-pointer"
                 >
                   <Ungroup size={13} />

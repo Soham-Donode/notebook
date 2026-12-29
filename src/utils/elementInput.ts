@@ -10,6 +10,7 @@ import type {
 import { sanitizedNoteContent } from './noteHtml';
 import { inkClamp, MAX_INK_POINTS, readInkStyle } from './inkGeometry';
 import { clampAudioPeaks, isAudioKey } from './audio';
+import { readResourceCard, RESOURCE_CARD_WIDTH } from './resourceCard';
 
 function clampUnit(value: unknown, fallback = 0.5): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -168,6 +169,11 @@ export function readCanvasElement(value: unknown): CanvasElement | null {
         peaks: clampAudioPeaks(value.peaks),
         createdAt: finite(value.createdAt, Date.now()),
       };
+    }
+    case 'resource': {
+      const width = Math.max(220, Math.min(1600, finite(value.width, RESOURCE_CARD_WIDTH)));
+      const card = readResourceCard(value, width);
+      return card ? { ...base, ...card, type: 'resource' } : null;
     }
     case 'arrow': {
       const { startX, startY, endX, endY } = value;

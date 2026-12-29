@@ -40,10 +40,14 @@ function placeStickyPicker(panel: HTMLElement, anchor: HTMLElement, titlebarInse
   const vh = window.innerHeight;
   const openRight = anchorRect.left + anchorRect.width / 2 < vw / 2;
 
+  const position = anchor.closest<HTMLElement>('[data-toolbar-position]')?.dataset.toolbarPosition;
   let left = openRight ? anchorRect.right + gap : anchorRect.left - panelRect.width - gap;
-  left = Math.max(margin, Math.min(vw - panelRect.width - margin, left));
-
   let top = anchorRect.top + anchorRect.height / 2 - panelRect.height / 2;
+  if (position === 'top' || position === 'bottom') {
+    left = anchorRect.left + (anchorRect.width - panelRect.width) / 2;
+    top = position === 'top' ? anchorRect.bottom + gap : anchorRect.top - panelRect.height - gap;
+  }
+  left = Math.max(margin, Math.min(vw - panelRect.width - margin, left));
   top = Math.max(titlebarInset + margin, Math.min(vh - panelRect.height - margin, top));
 
   panel.style.left = `${Math.round(left)}px`;
@@ -84,11 +88,13 @@ export function StickyNotePicker({ id, anchorRef, onSelect, onDismiss }: StickyN
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
     };
   }, [anchorRef, onDismiss]);
 

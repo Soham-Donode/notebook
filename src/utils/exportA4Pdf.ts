@@ -11,6 +11,7 @@ import {
   PdfPageElement,
   PdfPageTextLayer,
   RectElement,
+  ResourceElement,
   Section,
   TextElement,
 } from '../types';
@@ -31,6 +32,8 @@ import { boundsIntersect } from './inkGeometry';
 import { formatAudioTime } from './audio';
 import { drawVectorInk } from './exportInk';
 import { sanitizedNoteContent } from './noteHtml';
+import { RESOURCE_CARD_HEIGHT } from './resourceCard';
+import { formatResourceHost, parseExternalUrl, resourceDestination } from './resourceUrl';
 
 export interface A4PdfExportOptions {
   /** 1-based page numbers to export in order. Defaults to all pages. */
@@ -388,6 +391,28 @@ function drawVectorRect(
 }
 
 /** Prints audio notes as a quiet card so the page never has an unexplained gap. */
+function drawResourceCard(doc: JsPdfType, el: ResourceElement, rect: A4PageRect, dark: boolean) {
+  const x = (el.x - rect.x) * MM_PER_PX;
+  const y = (el.y - rect.y) * MM_PER_PX;
+  const width = el.width * MM_PER_PX;
+  if (dark) {
+    doc.setFillColor(40, 42, 49);
+    doc.setTextColor(237, 238, 241);
+  } else {
+    doc.setFillColor(245, 245, 245);
+    doc.setTextColor(32, 32, 32);
+  }
+  doc.roundedRect(x, y, width, el.height * MM_PER_PX, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(doc.splitTextToSize(el.title, width - 8)[0] ?? '', x + 4, y + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(doc.splitTextToSize(formatResourceHost(el.url), width - 8)[0] ?? '', x + 4, y + 10);
+  const url = parseExternalUrl(el.url);
+  if (url) doc.link(x, y, width, RESOURCE_CARD_HEIGHT * MM_PER_PX, { url: resourceDestination(url, el.kind) });
+}
+
 function drawVectorAudioPlaceholder(
   doc: JsPdfType,
   el: AudioElement,
@@ -1184,6 +1209,8 @@ export async function exportA4SectionToPdf(
           el.width*MM_PER_PX, el.height*MM_PER_PX, undefined, 'FAST');
       } else if (el.type === 'audio') {
         drawVectorAudioPlaceholder(doc, el, rect, pageIsDark);
+      } else if (el.type === 'resource') {
+        drawResourceCard(doc, el, rect, pageIsDark);
       } else if (el.type === 'image' || el.type === 'pdf-page') {
         const asset = el.imageKey ? imageData.get(el.imageKey) : undefined;
         const xMm = (el.x - rect.x) * MM_PER_PX;

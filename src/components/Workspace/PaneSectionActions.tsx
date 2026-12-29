@@ -1,4 +1,7 @@
-import { type ChangeEvent, type FC, useEffect, useRef, useState } from 'react';
+import { type ChangeEvent, type FC, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
+import { modKeyLabel } from '../../utils/platform';
 import {
   Bold,
   ChevronDown,
@@ -6,13 +9,14 @@ import {
   Link2,
   Moon,
   MoreHorizontal,
-  Palette,
   RotateCcw,
   Settings,
+  SlidersHorizontal,
   Sun,
   Trash2,
-  Type,
 } from '../Common/Icons';
+import { TOOLBAR_POSITIONS, useSettingsStore } from '../../store/useSettingsStore';
+import { EditToolbarDialog } from '../Layout/EditToolbarDialog';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -42,6 +46,7 @@ const TEXT_COLORS = [
 ];
 
 const EMPTY_IDS: string[] = [];
+const sectionMenuItem = 'app-control flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-[var(--ui-ink)] hover:bg-[var(--ui-fill)]';
 
 interface PaneSectionActionsProps {
   paneId: string;
@@ -84,6 +89,9 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
 
   const paneTarget = { paneId, tabId, notebookId, sectionId: section.id };
   const isA4Section = section.kind === 'a4-pages';
+  const isMarkdownSection = section.kind === 'markdown';
+  const isDocumentSection = section.kind === 'document';
+  const hideCanvasActions = isMarkdownSection || isDocumentSection;
 
   const selectedTextElement = section.elements.find(
     (el) => el.id === selectedId && el.type === 'text'
@@ -106,6 +114,9 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
   const [formatOpen, setFormatOpen] = useState(false);
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [editToolbarOpen, setEditToolbarOpen] = useState(false);
+  const toolbarPosition = useSettingsStore(state => state.toolbarPosition);
+  const setToolbarPosition = useSettingsStore(state => state.setToolbarPosition);
   const [popoverAnchor, setPopoverAnchor] = useState<{ top: number; right: number }>({
     top: 44,
     right: 12,
@@ -118,13 +129,49 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const menuPopoverRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+
+  useLayoutEffect(() => {
+    if (!isMenuOpen) return;
+    const menu = menuPopoverRef.current;
+    const trigger = menuBtnRef.current;
+    if (!menu || !trigger) return;
+
+    const place = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const gap = 6;
+      const margin = 8;
+      const below = window.innerHeight - anchor.bottom - gap - margin;
+      const above = anchor.top - gap - margin;
+      const height = menu.scrollHeight + 2; // Include the menu border.
+      const opensAbove = below < height && above > below;
+      menu.style.right = `${Math.max(margin, window.innerWidth - anchor.right)}px`;
+      menu.style.maxHeight = `${Math.max(0, opensAbove ? above : below)}px`;
+      menu.style.top = opensAbove ? 'auto' : `${anchor.bottom + gap}px`;
+      menu.style.bottom = opensAbove ? `${window.innerHeight - anchor.top + gap}px` : 'auto';
+    };
+
+    place();
+    menu.querySelector('button')?.focus({ preventScroll: true });
+    const closeOnFocusOutside = (event: FocusEvent) => {
+      if (event.target instanceof Node && !menu.contains(event.target) && !trigger.contains(event.target)) {
+        setIsMenuOpen(false);
+      }
+    };
+    window.addEventListener('resize', place);
+    document.addEventListener('focusin', closeOnFocusOutside);
+    return () => {
+      window.removeEventListener('resize', place);
+      document.removeEventListener('focusin', closeOnFocusOutside);
+    };
+  }, [isMenuOpen]);
 
   const computeAnchor = (btn: HTMLButtonElement | null) => {
-    if (!btn) return { top: 44, right: 12 };
+    if (!btn) return { top: 46, right: 12 };
     const rect = btn.getBoundingClientRect();
     return {
-      top: Math.min(rect.bottom + 6, window.innerHeight - 240),
-      right: Math.max(8, window.innerWidth - rect.right),
+      top: Math.min(rect.bottom + 8, window.innerHeight - 280),
+      right: Math.max(10, window.innerWidth - rect.right),
     };
   };
 
@@ -246,194 +293,217 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
 
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      <div ref={formatRef} className="relative">
-        <button
-          ref={formatBtnRef}
-          type="button"
-          className={buttonClassName}
-          title="Format"
-          aria-label="Format"
-          aria-expanded={formatOpen}
-          onClick={() => {
-            const next = !formatOpen;
-            if (next) setPopoverAnchor(computeAnchor(formatBtnRef.current));
-            setFormatOpen(next);
-            setIsColorMenuOpen(false);
-            setIsMenuOpen(false);
-          }}
-        >
-          <span className="text-[12px] font-semibold">Aa</span>
-        </button>
-
-        {formatOpen && (
-          <div
-            ref={formatPopoverRef}
-            style={{ position: 'fixed', top: popoverAnchor.top, right: popoverAnchor.right }}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="app-material z-[9999] flex shrink-0 items-center rounded-xl p-2 text-neutral-900 shadow-2xl dark:text-neutral-100"
+      {!hideCanvasActions && (
+        <div ref={formatRef} className="relative">
+          <button
+            ref={formatBtnRef}
+            type="button"
+            className={`${buttonClassName} ${formatOpen ? 'pane-utility-btn-active' : ''}`}
+            title="Format"
+            aria-label="Format"
+            aria-expanded={formatOpen}
+            onClick={() => {
+              const next = !formatOpen;
+              if (next) setPopoverAnchor(computeAnchor(formatBtnRef.current));
+              setFormatOpen(next);
+              setIsColorMenuOpen(false);
+              setIsMenuOpen(false);
+            }}
           >
-            <div className="relative flex items-center">
-              <Type size={13} className="ml-1.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
-              <select
-                aria-label="Font family"
-                value={currentFontFamily}
-                onChange={handleFontChange}
-                className="w-32 appearance-none truncate rounded-md bg-transparent py-1 pl-1.5 pr-4 text-xs font-medium text-neutral-800 dark:text-neutral-200"
-              >
-                {FONT_FAMILIES.map((f) => (
-                  <option
-                    key={f.label}
-                    value={f.value}
-                    className="bg-white text-gray-900 dark:bg-[#262626] dark:text-gray-100"
-                  >
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={12} className="pointer-events-none absolute right-1.5 text-gray-400" />
-            </div>
+            <span className="text-[12px] font-semibold tracking-[-0.02em]">Aa</span>
+          </button>
 
-            <div className="mx-1 h-3.5 w-[1px] bg-gray-300/80 dark:bg-white/10" />
-
-            <div className="relative flex items-center">
-              <select
-                aria-label="Font size"
-                value={currentFontSize}
-                onChange={handleSizeChange}
-                className="appearance-none bg-transparent py-1 pl-1.5 pr-4 text-xs font-medium text-neutral-800 dark:text-neutral-200"
-              >
-                {FONT_SIZES.map((s) => (
-                  <option
-                    key={s}
-                    value={s}
-                    className="bg-white text-gray-900 dark:bg-[#262626] dark:text-gray-100"
-                  >
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={12} className="pointer-events-none absolute right-1 text-gray-400" />
-            </div>
-
-            <div className="mx-1 h-3.5 w-[1px] bg-gray-300/80 dark:bg-white/10" />
-
-            <button
-              type="button"
-              onClick={handleToggleBold}
-              title="Toggle Bold"
-              className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg transition ${
-                isBold
-                  ? 'bg-black font-bold text-white shadow-xs dark:bg-white dark:text-black'
-                  : 'text-gray-600 hover:bg-black/[0.05] hover:text-gray-900 dark:text-gray-300 dark:hover:bg-white/[0.08] dark:hover:text-white'
-              }`}
-            >
-              <Bold size={13} strokeWidth={isBold ? 3 : 2.2} />
-            </button>
-
-            <div className="mx-1 h-3.5 w-[1px] bg-gray-300/80 dark:bg-white/10" />
-
-            <div ref={colorMenuRef} className="relative flex items-center">
-              <button
-                type="button"
-                onClick={() => setIsColorMenuOpen(!isColorMenuOpen)}
-                title="Text & shape color"
-                className="flex h-6 cursor-pointer items-center gap-1 rounded-lg px-1.5 text-gray-700 transition hover:bg-black/[0.05] dark:text-gray-300 dark:hover:bg-white/[0.08]"
-              >
-                <div className="flex flex-col items-center justify-center -space-y-0.5">
-                  <span className="text-[11px] font-bold leading-none">A</span>
-                  <span
-                    className="h-[2.5px] w-3.5 rounded-full"
+          {typeof document !== 'undefined' &&
+            createPortal(
+              <AnimatePresence>
+                {formatOpen && (
+                  <motion.div
+                    ref={formatPopoverRef}
+                    initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                    transition={{ type: 'spring', bounce: 0, duration: 0.18 }}
                     style={{
-                      backgroundColor: currentColor
-                        ? currentColor
-                        : theme === 'dark'
-                        ? '#ECECEC'
-                        : '#111827',
+                      position: 'fixed',
+                      top: popoverAnchor.top,
+                      right: popoverAnchor.right,
+                      transformOrigin: 'top right',
                     }}
-                  />
-                </div>
-                <ChevronDown size={10} className="text-gray-400" />
-              </button>
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="app-material no-drag z-[9999] w-[240px] rounded-2xl p-3 text-neutral-900 shadow-2xl dark:text-neutral-100"
+                  >
+                    <div className="space-y-3">
+                      {/* Typeface selector */}
+                      <div>
+                        <div className="mb-1.5 text-[10.5px] font-medium text-[var(--ui-muted)]">
+                          Font
+                        </div>
+                        <div className="relative flex items-center rounded-[9px] border border-[var(--ui-line)] bg-[var(--ui-fill)] transition hover:border-black/20 dark:hover:border-white/20">
+                          <select
+                            aria-label="Font family"
+                            value={currentFontFamily}
+                            onChange={handleFontChange}
+                            style={{ fontFamily: currentFontFamily }}
+                            className="h-8 w-full cursor-pointer appearance-none truncate bg-transparent pl-2.5 pr-7 text-[12.5px] font-medium text-[var(--ui-ink)] focus:outline-none"
+                          >
+                            {FONT_FAMILIES.map((f) => (
+                              <option
+                                key={f.label}
+                                value={f.value}
+                                className="bg-white text-gray-900 dark:bg-[#23262d] dark:text-gray-100"
+                              >
+                                {f.label}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown
+                            size={12}
+                            className="pointer-events-none absolute right-2.5 text-[var(--ui-muted)]"
+                          />
+                        </div>
+                      </div>
 
-              {isColorMenuOpen && (
-                <div className="app-material no-drag absolute right-0 top-full z-50 mt-2 w-44 origin-top-right rounded-lg p-2.5 shadow-2xl">
-                  <div className="mb-2 px-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-                    Text & shape color
-                  </div>
-                  <div className="mb-2 grid grid-cols-5 gap-1.5">
-                    {TEXT_COLORS.map((tc) => {
-                      const isSelectedColor =
-                        tc.value === ''
-                          ? !currentColor
-                          : currentColor.toLowerCase() === tc.value.toLowerCase();
-                      return (
-                        <button
-                          key={tc.label}
-                          type="button"
-                          onClick={() => handleColorSelect(tc.value)}
-                          title={tc.label}
-                          className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border transition-transform hover:scale-110 ${
-                            isSelectedColor
-                              ? 'ring-2 ring-[var(--ui-accent)] ring-offset-1 dark:ring-offset-[#262626]'
-                              : 'border-black/15 dark:border-white/20'
-                          }`}
-                          style={{
-                            backgroundColor:
+                      {/* Size + Bold row */}
+                      <div className="grid grid-cols-[1fr_auto] gap-2">
+                        <div>
+                          <div className="mb-1.5 text-[10.5px] font-medium text-[var(--ui-muted)]">
+                            Size
+                          </div>
+                          <div className="relative flex items-center rounded-[9px] border border-[var(--ui-line)] bg-[var(--ui-fill)] transition hover:border-black/20 dark:hover:border-white/20">
+                            <select
+                              aria-label="Font size"
+                              value={currentFontSize}
+                              onChange={handleSizeChange}
+                              className="h-8 w-full cursor-pointer appearance-none bg-transparent pl-2.5 pr-7 text-[12.5px] font-medium tabular-nums text-[var(--ui-ink)] focus:outline-none"
+                            >
+                              {FONT_SIZES.map((s) => (
+                                <option
+                                  key={s}
+                                  value={s}
+                                  className="bg-white text-gray-900 dark:bg-[#23262d] dark:text-gray-100"
+                                >
+                                  {s} pt
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown
+                              size={12}
+                              className="pointer-events-none absolute right-2.5 text-[var(--ui-muted)]"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="mb-1.5 text-[10.5px] font-medium text-[var(--ui-muted)]">
+                            Style
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleToggleBold}
+                            title="Toggle Bold"
+                            aria-pressed={isBold}
+                            className={`flex h-8 w-10 cursor-pointer items-center justify-center rounded-[9px] border transition active:scale-[0.95] ${
+                              isBold
+                                ? 'border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900'
+                                : 'border-[var(--ui-line)] bg-[var(--ui-fill)] text-[var(--ui-ink)] hover:border-black/20 dark:hover:border-white/20'
+                            }`}
+                          >
+                            <Bold size={13.5} strokeWidth={isBold ? 2.8 : 2.1} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Inline color swatches */}
+                      <div ref={colorMenuRef}>
+                        <div className="mb-1.5 text-[10.5px] font-medium text-[var(--ui-muted)]">
+                          Color
+                        </div>
+                        <div className="grid grid-cols-5 gap-2">
+                          {TEXT_COLORS.map((tc) => {
+                            const isSelectedColor =
                               tc.value === ''
-                                ? theme === 'dark'
-                                  ? '#ECECEC'
-                                  : '#111827'
-                                : tc.value,
-                          }}
-                        >
-                          {tc.value === '' && (
-                            <span className="text-[9px] font-bold text-white dark:text-black">
-                              A
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                                ? !currentColor
+                                : currentColor.toLowerCase() === tc.value.toLowerCase();
+                            return (
+                              <button
+                                key={tc.label}
+                                type="button"
+                                onClick={() => handleColorSelect(tc.value)}
+                                title={tc.label}
+                                aria-label={`Color: ${tc.label}`}
+                                className={`mx-auto flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border transition-transform hover:scale-110 active:scale-95 ${
+                                  isSelectedColor
+                                    ? 'ring-2 ring-[var(--ui-accent)] ring-offset-2 dark:ring-offset-[#23262d]'
+                                    : 'border-black/15 dark:border-white/18'
+                                }`}
+                                style={{
+                                  backgroundColor:
+                                    tc.value === ''
+                                      ? theme === 'dark'
+                                        ? '#F2F2F7'
+                                        : '#1D1D1F'
+                                      : tc.value,
+                                }}
+                              >
+                                {tc.value === '' && (
+                                  <span className="text-[9px] font-bold text-white dark:text-black">
+                                    A
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                          <label
+                            title="Custom color"
+                            aria-label="Choose custom color"
+                            className="relative mx-auto flex h-6 w-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-black/15 transition-transform hover:scale-110 active:scale-95 dark:border-white/20"
+                            style={{
+                              background:
+                                'conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #007aff, #af52de, #ff3b30)',
+                            }}
+                          >
+                            <input
+                              type="color"
+                              value={currentColor || (theme === 'dark' ? '#f2f2f7' : '#1d1d1f')}
+                              onChange={(e) => handleColorSelect(e.target.value)}
+                              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                            />
+                          </label>
+                        </div>
+                      </div>
 
-                  <div className="mt-1 flex items-center justify-between border-t border-black/[0.06] px-1 pt-2 dark:border-white/[0.08]">
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-gray-600 dark:text-gray-400">
-                      <Palette size={12} />
-                      <span>Custom</span>
-                    </label>
-                    <input
-                      type="color"
-                      value={currentColor || (theme === 'dark' ? '#ececec' : '#111827')}
-                      onChange={(e) => handleColorSelect(e.target.value)}
-                      className="h-5 w-5 cursor-pointer rounded-md border-0 bg-transparent p-0"
-                      title="Choose custom color"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-            {selectedTextElement && (
-              <button
-                type="button"
-                title="Insert internal link ([[)"
-                aria-label="Insert internal link"
-                onClick={() => {
-                  setFormatOpen(false);
-                  window.dispatchEvent(
-                    new CustomEvent('notebook-insert-link', {
-                      detail: { elementId: selectedTextElement.id, paneId },
-                    })
-                  );
-                }}
-                className="ml-1 flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--ui-ink)] hover:bg-[var(--ui-fill)] cursor-pointer"
-              >
-                <Link2 size={13} />
-                <span>Link</span>
-              </button>
+                      {selectedTextElement && (
+                        <div className="border-t border-[var(--ui-line)] pt-2">
+                          <button
+                            type="button"
+                            title="Insert internal link ([[)"
+                            aria-label="Insert internal link"
+                            onClick={() => {
+                              setFormatOpen(false);
+                              window.dispatchEvent(
+                                new CustomEvent('notebook-insert-link', {
+                                  detail: { elementId: selectedTextElement.id, paneId },
+                                })
+                              );
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-medium text-[var(--ui-ink)] transition hover:bg-[var(--ui-fill)] active:scale-[0.98]"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Link2 size={13} className="text-[var(--ui-muted)]" />
+                              <span>Insert link</span>
+                            </span>
+                            <span className="font-mono text-[10px] text-[var(--ui-muted)]">[[</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>,
+              document.body
             )}
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <button
         type="button"
@@ -467,7 +537,6 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
           type="button"
           onClick={() => {
             const next = !isMenuOpen;
-            if (next) setPopoverAnchor(computeAnchor(menuBtnRef.current));
             setIsMenuOpen(next);
             setFormatOpen(false);
             setIsColorMenuOpen(false);
@@ -475,17 +544,20 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
           title="More options"
           aria-label="More options"
           aria-expanded={isMenuOpen}
+          aria-controls={isMenuOpen ? menuId : undefined}
           className={buttonClassName}
         >
           <MoreHorizontal size={14.5} />
         </button>
 
-        {isMenuOpen && (
+        {isMenuOpen && createPortal(
           <div
             ref={menuPopoverRef}
-            style={{ position: 'fixed', top: popoverAnchor.top, right: popoverAnchor.right }}
+            id={menuId}
+            role="group"
+            aria-label="Section options"
             onPointerDown={(e) => e.stopPropagation()}
-            className="app-material no-drag z-[9999] w-52 origin-top-right rounded-lg p-1 shadow-2xl"
+            className="no-drag fixed z-[10000] w-52 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--ui-line)] bg-[var(--ui-surface)] p-1 shadow-[var(--ui-shadow)]"
           >
             <button
               type="button"
@@ -493,18 +565,54 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
                 setIsMenuOpen(false);
                 onPageSettingsClick();
               }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-gray-800 hover:bg-black/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
+              className={sectionMenuItem}
             >
               <Settings size={14} />
               Page Settings…
             </button>
+            {!hideCanvasActions && (
+              <>
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    setEditToolbarOpen(true);
+                  }}
+                  className={sectionMenuItem}
+                >
+                  <SlidersHorizontal size={14} />
+                  Edit Toolbar…
+                </button>
+                <div role="group" aria-label="Toolbar position" className="mx-1 mb-1.5 mt-0.5 rounded-lg bg-[var(--ui-fill)] p-1">
+                  <div className="px-1.5 pb-0.5 text-[10px] font-medium text-[var(--ui-muted)]">Toolbar position</div>
+                  <div className="grid grid-cols-4 gap-px">
+                    {TOOLBAR_POSITIONS.map(position => (
+                      <button
+                        key={position}
+                        type="button"
+                        aria-pressed={toolbarPosition === position}
+                        className="app-control cursor-pointer rounded-md py-1 text-[11px] capitalize text-[var(--ui-muted)] hover:text-[var(--ui-ink)] aria-pressed:bg-[var(--ui-selection)] aria-pressed:font-semibold aria-pressed:text-[var(--ui-accent)]"
+                        onClick={() => {
+                          setToolbarPosition(position);
+                          setIsMenuOpen(false);
+                          menuBtnRef.current?.focus({ preventScroll: true });
+                        }}
+                      >
+                        {position}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
             <button
               type="button"
               onClick={() => {
                 toggleTheme();
                 setIsMenuOpen(false);
               }}
-              className="no-drag flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-gray-800 transition hover:bg-black/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
+              className={sectionMenuItem}
             >
               <div className="flex items-center gap-2">
                 {theme === 'dark' ? (
@@ -516,7 +624,7 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
               </div>
             </button>
 
-            <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+            <div className="mx-1 my-1 border-t border-[var(--ui-line)]" />
 
             <button
               type="button"
@@ -524,47 +632,56 @@ export const PaneSectionActions: FC<PaneSectionActionsProps> = ({
                 setIsMenuOpen(false);
                 onExportPdfClick();
               }}
-              className="no-drag flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-gray-800 transition hover:bg-black/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
+              className={sectionMenuItem}
             >
               <div className="flex items-center gap-2">
                 <Download size={14} className="text-gray-500 dark:text-gray-400" />
                 <span>Export as PDF</span>
               </div>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (isA4Section) {
-                  window.dispatchEvent(
-                    new CustomEvent('notebook-a4-fit', {
-                      detail: { mode: 'fit-width', paneId },
-                    })
-                  );
-                } else {
-                  resetViewport(paneTarget);
-                }
-                setIsMenuOpen(false);
-              }}
-              className="no-drag flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-gray-800 transition hover:bg-black/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.08]"
-            >
-              <div className="flex items-center gap-2">
-                <RotateCcw size={14} className="text-gray-500 dark:text-gray-400" />
-                <span>Reset View</span>
-              </div>
-              <span className="font-mono text-[10px] text-gray-400">⌘0</span>
-            </button>
-            <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
-            <button
-              type="button"
-              onClick={handleClearCanvas}
-              className="no-drag flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
-            >
-              <Trash2 size={14} />
-              <span>Clear Canvas</span>
-            </button>
-          </div>
+            {!hideCanvasActions && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isA4Section) {
+                      window.dispatchEvent(
+                        new CustomEvent('notebook-a4-fit', {
+                          detail: { mode: 'fit-width', paneId },
+                        })
+                      );
+                    } else {
+                      resetViewport(paneTarget);
+                    }
+                    setIsMenuOpen(false);
+                  }}
+                  className={sectionMenuItem}
+                >
+                  <div className="flex items-center gap-2">
+                    <RotateCcw size={14} className="text-gray-500 dark:text-gray-400" />
+                    <span>Reset View</span>
+                  </div>
+                  <span className="ml-auto font-mono text-[10px] text-gray-400">{`${modKeyLabel()}0`}</span>
+                </button>
+                <div className="mx-1 my-1 border-t border-[var(--ui-line)]" />
+                <button
+                  type="button"
+                  onClick={handleClearCanvas}
+                  className="no-drag flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-red-600 transition hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
+                >
+                  <Trash2 size={14} />
+                  <span>Clear Canvas</span>
+                </button>
+              </>
+            )}
+          </div>,
+          document.body
         )}
       </div>
+      {editToolbarOpen && <EditToolbarDialog onClose={() => {
+        setEditToolbarOpen(false);
+        menuBtnRef.current?.focus({ preventScroll: true });
+      }} />}
     </div>
   );
 };

@@ -13,13 +13,14 @@ This inventory covers the features currently implemented in Notebook. See the [R
 ## Google Drive sync
 
 - **Settings → Cloud Sync** connects a personal Drive account in the system browser on configured desktop builds. Review the first upload, download, or merge. Local editing works offline.
+- Hover over the status dot beside **Settings** in the library to see the current Drive sync status.
 - Sync sends notebook changes and new attachments, preserves stable IDs and retains conflicting versions for review. Trash and restore sync across devices while editor layout and canvas position stay local.
-- Use **Sync now**, pause synchronization, review conflicts, open the Drive folder or disconnect from Settings. Follow the setup and recovery instructions for developer builds. [Google Drive sync](docs/google-drive-sync.md)
+- In Cloud Sync, review the last sync and waiting changes, toggle automatic sync, or select **Sync now**. Account controls let you open Drive, pause synchronization, review conflicts, or disconnect. Follow the setup and recovery instructions for developer builds. [Google Drive sync](docs/google-drive-sync.md)
 
 ## Sections and workspace navigation
 
-- Mix **Infinite Canvas** and **A4 Pages** sections in one notebook. Create a section from the sidebar, the action palette, or `⌘N` in the workspace.
-- Group sections in collapsible folders, including folders inside folders. Drag sections onto a folder (or between its rows) to file them, drag a folder onto another folder to nest it, and drop on the **Sections** header to return to the top level. Rename folders from their options menu, create a subfolder from the folder dialog, and deleting a folder moves its contents up one level instead of destroying them. Folder trees, collapsed state, and selection are preserved in `.notebook` archives.
+- Mix **Infinite Canvas**, **A4 Pages**, **Markdown**, and **Document** sections in one notebook. Create a section from the sidebar, the action palette, or `⌘N` in the workspace.
+- Group sections in collapsible folders, including folders inside folders. Drag sections onto a folder (or between its rows) to file them, drag a folder onto another folder to nest it, and drop on the **Sections** header to return to the top level. Rename folders from their options menu. The folder dialog shows the destination when creating a folder or subfolder. Deleting a folder moves its contents up one level. Folder trees, collapsed state, and selection are preserved in `.notebook` archives.
 - Use the notebook selector in the workspace sidebar to switch notebooks. Resize or hide the sidebar to make room for the editor.
 - Press **⌘F** on macOS or **Ctrl+F** on Windows and Linux to find text in the active section. Find highlights the current occurrence and counts repeated matches. Use Enter or Shift+Enter to cycle through them, and Escape to close. In split view, Find stays in the active pane.
 - Use the command palette to search notebook and section names, rich notes, document text and page numbers, shape labels, image and recording names, and live embeds. Filter by type, notebook or section. Results show the source path and highlight matching text. Select a result to focus the item. Type `>` to browse workspace actions.
@@ -28,19 +29,21 @@ This inventory covers the features currently implemented in Notebook. See the [R
 
 ## Split-view editor
 
-- Open multiple sections in tabs and nested horizontal or vertical splits. Open sections from different notebooks, or open the same section twice to view different areas while editing the same content.
+- Open multiple sections in tabs and nested horizontal or vertical splits. The selected tab flows into its canvas. Open sections from different notebooks, or open the same section twice to view different areas while editing the same content.
 - Use **Open to the Right** or **Open Below** in a section or tab menu, or use the split shortcuts. Drag a tab between panes or to a pane edge to create a split. Drag within a tab bar to reorder tabs.
 - Drag a divider to resize adjacent panes, or double-click it to make them equal. Cancel a tab or divider drag to keep the existing layout.
 - Click or focus a pane to direct keyboard shortcuts, paste, and toolbar commands to it. Maximize, restore, cycle through, or close panes from the tab bar or action palette.
 - Each pane keeps its own tabs, pan, zoom, scroll position, and selection. Open tabs, the split layout, and view positions are restored on restart. Undo and redo are shared by views of the same section.
-- When multiple panes are visible in split view, canvas and drawing tools dock into a full-height right-edge strip matching the tab bar thickness so toolbars never overlap split pages; single-pane and maximized views keep the floating canvas and drawing toolbars.
+- When multiple panes are visible, tools dock to the chosen workspace edge. Single-pane and maximized views use a floating toolbar.
 
 ## Infinite canvas
 
 - Pan with two fingers, the **Hand** tool, Space-drag, or middle-button drag. Pinch or use the zoom controls to zoom. Reset the view to the canvas content or selection.
-- Use **Select**, **Hand**, **Arrow**, and **Rectangle** in the vertical toolbar. Add notes and import files from the same toolbar. Use the active tab’s controls for **Format**, PDF export, **Page Settings**, **Reset View**, and **Clear Canvas**.
+- Use **Select**, **Hand**, **Arrow**, and **Shapes** in the toolbar. Add notes and import files from the same toolbar. Use the active tab’s controls for **Format**, PDF export, **Page Settings**, **Reset View**, and **Clear Canvas**.
+- Open the active pane’s top-right **More options** menu (⋯) and choose **Edit Toolbar…** to show or hide tools. In the same menu, set **Toolbar position** to **Top**, **Bottom**, **Left**, or **Right**. Both preferences are saved on this device.
 - Select multiple objects with a marquee, Shift-click, or Shift-drag. Move, resize, duplicate, copy, paste, change stacking order, or delete canvas items.
 - Group objects, including nested groups. Move, resize, align, distribute, or copy a group as a unit. Double-click a group or press Enter to work inside it. Use Command-click on macOS or Ctrl-click on Windows and Linux to select an individual object directly.
+- Use **Page Settings** to show or hide the grid and preview the neutral, warm, and cool paper tones for the current section.
 - Snap to nearby edges, centers, and spacing guides while moving or resizing. Optionally enable **Snap to grid**. Hold Option on macOS or Alt on Windows and Linux to bypass snapping.
 - Align or distribute a selection from the canvas context menu or action palette. Undo and redo up to 50 in-memory steps per section.
 
@@ -78,8 +81,9 @@ This inventory covers the features currently implemented in Notebook. See the [R
 ## Resources & embeds
 
 - Click the bottom-right bookmark button to open **Resources & Embeds**. Save links and optional titles per notebook.
-- Paste a YouTube video, Short, playlist, or supported iframe URL. The composer selects **Embed** for recognized YouTube links and iframe snippets. Expand a saved embed to load its player.
+- Paste a YouTube video, Short, livestream, playlist, or supported iframe URL. The composer selects **Embed** for YouTube links and iframe snippets. Expand a saved embed to load its player, or choose **Watch on YouTube** to open the video or playlist in your browser.
 - Pin links or embeds, collapse or expand players, and switch between standard and taller player heights. Drag the panel’s left edge to resize it.
+- Drag a resource by its title onto the whiteboard or an A4 page to place a resource card. Open an embed’s player directly from its card. Drop a resource on a text note to insert a clickable link at the drop position.
 - HTTPS embeds load in sandboxed frames. Saved web links open in the external browser.
 
 ## Ask AI
@@ -87,6 +91,22 @@ This inventory covers the features currently implemented in Notebook. See the [R
 - Capture a region on the canvas or send the current selection to the **Ask AI** sidebar as an image. Ask follow-up questions in a thread and stop a response while it streams.
 - Supply your own Gemini API key, choose a supported model, and set a response tone. Notebook sends the key in an authentication header and keeps it in memory for the session.
 - Submitting a prompt sends the capture and conversation context to Google Gemini. Notebook stores the capture and thread locally. Reopen or remove threads from the sidebar, or disable Ask AI in Settings.
+
+## Document Viewer sections
+
+- Create a **Document** section from **New section** to open **PDF**, **Word (`.docx`)**, and **PowerPoint (`.pptx`)** files directly in a Preview-style viewer without converting them into canvas notes.
+- Original unmodified files are stored in `~/Documents/Notebook/<notebook folder>/documents/<fileName>` on desktop (and in IndexedDB under `doc:<sectionId>` in browser dev mode). `.notebook` archives bundle and restore `documents/*` losslessly.
+- **PDF viewer:** lazy HiDPI `pdfjs-dist` rendering, real selectable text layer, toggleable page thumbnails rail, page jump input, and **Fit Width** / zoom controls (`50%`–`300%`).
+- **Word & PowerPoint viewer:** renders `.docx` via `docx-preview` and `.pptx` via `pptx-preview` straight from the original bytes with zoom scaling. PowerPoint decks scroll vertically as separated slides with a live slide counter and jump navigation.
+- Use the top bar menu to **Download original…**, **Replace file…**, **Open in default app** (Preview / Word / PowerPoint on desktop), or **Reveal in Finder**.
+
+## Markdown sections
+
+- Create Notion-style **Markdown** sections alongside Infinite Canvas and A4 Pages from **New section**.
+- Each Markdown note is stored strictly as a single pure `.md` file inside `~/Documents/Notebook/<notebook folder>/notes/<name>.md` on desktop (and cached in IndexedDB under `md:<sectionId>` in browser dev mode). Renaming a section renames the `.md` file when no collision exists; deleting a section removes the file. `.notebook` archives bundle and restore `notes/*.md` files.
+- Powered by TipTap v3 and the official `@tiptap/markdown` bidirectional engine, supporting headings (H1–H6), rich text (bold, italic, underline, strikethrough, subscript, superscript, multicolor highlights, inline code), bullet/numbered/nested task lists, collapsible toggle blocks (`<details>`), GitHub/Obsidian callouts (`> [!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!IMPORTANT]`, `[!CAUTION]`), syntax-highlighted code blocks with language picker and copy button, GFM tables with row/column controls, KaTeX inline/block math (`$` / `$$`), external images, and `[[` internal links with hover previews.
+- Edit with the `/` slash command menu, selection bubble menu (including block turn-into), hover block drag handles (`+` / `⋮⋮` to reorder, duplicate, or delete), toggleable **Outline** table of contents, and **Rich / Split / Markdown** source view modes.
+- Customize page width (**Normal** / **Wide**) and typography (**Sans** / **Serif** / **Mono**) in the sub-header or **Page Settings**. Use the `.md` file menu to copy raw Markdown, export/replace from a standalone `.md` file, reveal the file in Finder, or reload external edits from disk. **Export as PDF** renders the Markdown document cleanly to A4 or Letter PDF.
 
 ## A4 Pages sections
 

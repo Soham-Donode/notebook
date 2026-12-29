@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { altKeyLabel, modKeyLabel, shiftKeyLabel } from '../../utils/platform';
 import { isTauri } from '@tauri-apps/api/core';
 import { writeText as writeNativeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
@@ -383,7 +384,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
         <>
           {selectedPdfText && (
             <>
-              <MenuItem icon={<Copy size={14} />} label="Copy selected text" shortcut="⌘C" onClick={run(copySelectedPdfText)} />
+              <MenuItem icon={<Copy size={14} />} label="Copy selected text" shortcut={`${modKeyLabel()}C`} onClick={run(copySelectedPdfText)} />
               <Separator />
             </>
           )}
@@ -398,7 +399,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           <Separator/>
           {onAskSelection && (
             <>
-              <MenuItem icon={<Sparkles size={14} />} label="Ask" shortcut="⌥A" onClick={run(onAskSelection)} />
+              <MenuItem icon={<Sparkles size={14} />} label="Ask" shortcut={`${altKeyLabel()}A`} onClick={run(onAskSelection)} />
               <Separator />
             </>
           )}
@@ -885,11 +886,11 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
             );
           })()}
 
-          <MenuItem icon={<Scissors size={14} />} label="Cut" shortcut="⌘X" onClick={run(handleCut)} />
+          <MenuItem icon={<Scissors size={14} />} label="Cut" shortcut={`${modKeyLabel()}X`} onClick={run(handleCut)} />
           <MenuItem
             icon={<Copy size={14} />}
             label="Copy"
-            shortcut="⌘C"
+            shortcut={`${modKeyLabel()}C`}
             onClick={run(() => copyElements(selection))}
           />
           <MenuItem
@@ -909,7 +910,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           <MenuItem
             icon={<CopyPlus size={14} />}
             label="Duplicate"
-            shortcut="⌘D"
+            shortcut={`${modKeyLabel()}D`}
             onClick={run(() => duplicateElements(selection, paneTarget))}
           />
 
@@ -920,7 +921,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                 <MenuItem
                   icon={<Group size={14} />}
                   label="Group"
-                  shortcut="⌘G"
+                  shortcut={`${modKeyLabel()}G`}
                   onClick={run(() => groupSelection(selection, paneTarget))}
                 />
               )}
@@ -928,7 +929,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
                 <MenuItem
                   icon={<Ungroup size={14} />}
                   label="Ungroup"
-                  shortcut="⇧⌘G"
+                  shortcut={`${shiftKeyLabel()}${modKeyLabel()}G`}
                   onClick={run(() => ungroupSelection(selection, paneTarget))}
                 />
               )}
@@ -1042,7 +1043,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           <MenuItem
             icon={<MousePointer2 size={14} />}
             label="Select all"
-            shortcut="⌘A"
+            shortcut={`${modKeyLabel()}A`}
             disabled={activeElementCount === 0}
             onClick={run(handleSelectAll)}
           />
@@ -1068,7 +1069,7 @@ export const CanvasContextMenu: FC<CanvasContextMenuProps> = ({
           <MenuItem
             icon={<RotateCcw size={14} />}
             label="Reset view"
-            shortcut="⌘0"
+            shortcut={`${modKeyLabel()}0`}
             onClick={run(() => useNotesStore.getState().resetViewport(paneTarget))}
           />
         </>

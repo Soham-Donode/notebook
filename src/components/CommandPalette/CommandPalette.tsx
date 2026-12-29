@@ -313,7 +313,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
           <select className="min-w-0 flex-1" aria-label="Content type" value={filters.type}
             onChange={e=>setFilters({...filters,type:e.target.value})}>
             <option value="">All types</option>
-            {['notebook','section','note','document','image','audio','embed','shape'].map(t=>
+            {['notebook','section','note','document','image','audio','embed','resource','shape'].map(t=>
               <option key={t} value={t}>{t[0].toUpperCase()+t.slice(1)}</option>)}
           </select>
           <select className="min-w-0 flex-1" aria-label="Notebook" value={filters.book}
@@ -345,7 +345,7 @@ export const CommandPalette: FC<CommandPaletteProps> = ({ isOpen, onClose, onSet
               const item = scored.item;
               const isSelected = index === selectedIndex;
               const Icon = item.type === 'command' ? Command : item.type === 'notebook' ? NotebookIcon :
-                item.type === 'section' ? Layers : item.type === 'embed' ? Link2 : item.type === 'audio' ? MusicNote01 :
+                item.type === 'section' ? Layers : item.type === 'embed' || item.type === 'resource' ? Link2 : item.type === 'audio' ? MusicNote01 :
                 item.type === 'note' ? SquarePen : item.type === 'image' ? ImageIcon : item.type === 'shape' ? Square : FileText;
 
               return (

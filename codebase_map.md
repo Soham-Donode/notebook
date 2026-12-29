@@ -242,7 +242,8 @@
 | :--- | :--- |
 | `Sidebar.tsx` | `Sidebar` — floating workspace sidebar: Back to Library, custom `LiquidGlassSelect` notebook switcher dropdown (with inline rename/delete/new), Search palette button, section folders (`sectionGroups`), drag-and-drop section reordering/grouping, inline section rename, section options dialog, Favorites & Pinned notes section, compact-width scrim & escape handling. |
 | `SidebarResizeHandle.tsx` | `SidebarResizeHandle` — pointer & keyboard (`ArrowLeft`/`ArrowRight`/`Home`/`End`) resize handle updating `--workspace-sidebar-width` and `useSettingsStore.sidebarWidth`. |
-| `FloatingToolbar.tsx` | `FloatingToolbar` — top-left collapsed-sidebar pill (open sidebar, back, section title), top-right actions pill (zoom %, `Aa` format popover for font/size/bold/color, PDF export button, overflow menu for Page Settings/Theme/Export/Reset/Clear), right-edge vertical tool rail (`Hand`, `Select`, `New note`, `Arrow`, `Rect`, `Import`), and empty-board hint. |
+| `FloatingToolbar.tsx` | Renders enabled canvas tools in floating and docked layouts. |
+| `EditToolbarDialog.tsx` | Shows and hides tools through the persisted settings store. `PaneSectionActions` opens it and offers four toolbar positions in its overflow menu. |
 
 ### Screens & Dialogs (`src/components/Screens/`)
 | File | Components / Exports & Behavior |

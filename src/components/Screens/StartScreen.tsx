@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft, BookOpen, Check, Download, Folder, FolderInput, FolderPlus, Import, Loader2, MoreHorizontal, Pencil,
@@ -25,7 +25,7 @@ function showToast(detail: string) {
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-const folderDayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const folderDayFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 const folderTimeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
 
 function formatFolderTimestamp(timestamp?: number): string {
@@ -51,6 +51,7 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
   onSettingsClick: () => void;
   onNewNotebookClick: (folderId?: string | null) => void;
 }) {
+  const syncDescriptionId = useId();
   const [confirmDelete, setConfirmDelete] = useState<{ notebook: Notebook; permanently: boolean } | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingNotebook, setRenamingNotebook] = useState<Notebook | null>(null);
@@ -158,8 +159,15 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
       }));
   }, [sortedFolders, notebooks, folderById, searchQuery]);
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+  }, []);
+
   const startNotebookDrag = (event: React.PointerEvent<HTMLButtonElement>, notebook: Notebook) => {
     if (event.button !== 0) return;
+    dragCleanupRef.current?.();
     suppressClickRef.current = false;
     const startX = event.clientX;
     const startY = event.clientY;
@@ -171,6 +179,8 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -219,9 +229,11 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
       setDropTargetFolderId(null);
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
   };
 
   async function handleExport(notebook: Notebook) {
@@ -383,7 +395,7 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
         transition: { duration: reduceMotion ? 0.16 : 0.24, delay: reduceMotion ? 0 : 0.04, ease: [0.32, 0, 0.67, 0] },
       }}
     >
-      <div className="native-drag-strip drag-region library-drag-strip" />
+      <div className="native-drag-strip drag-region library-drag-strip" data-tauri-drag-region />
       <motion.aside
         className="library-rail"
         aria-label="Notebook library"
@@ -451,8 +463,9 @@ export function StartScreen({ onSettingsClick, onNewNotebookClick }: {
         </nav>
         <footer className="library-rail-footer">
           <button type="button" className="app-control library-row library-settings" onClick={onSettingsClick} aria-label="App Settings"
+            aria-describedby={syncDescriptionId}
             title={`App Settings (${formatShortcut(',')})`}>
-            <Settings size={16} aria-hidden="true" /><span>Settings</span><SyncIndicator />
+            <Settings size={16} aria-hidden="true" /><span>Settings</span><SyncIndicator descriptionId={syncDescriptionId} />
           </button>
         </footer>
       </motion.aside>

@@ -28,7 +28,10 @@ tauri-plugin-fs = "2"
 tauri-plugin-clipboard-manager = "2"
 rusqlite = { version = "0.39", features = ["bundled"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "multipart", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["fs", "io-util", "net", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"

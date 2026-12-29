@@ -23,17 +23,21 @@ const linksMod = await loadModule('../src/utils/links.ts', {});
 const types = await loadModule('../src/types.ts', {});
 const audioMod = await loadModule('../src/utils/audio.ts', {});
 const sectionGroupsMod = await loadModule('../src/utils/sectionGroups.ts', {});
+const platformMod = await loadModule('../src/utils/platform.ts', {});
+const resourceUrlMod = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
+const resourceCardMod = await loadModule('../src/utils/resourceCard.ts', { './resourceUrl': resourceUrlMod });
 const { isRecord, readCanvasElement, parseClipboardElements } = await loadModule('../src/utils/elementInput.ts', {
   './noteHtml': {},
   './inkGeometry': inkGeometry,
   './shapeGeometry': shapeGeometry,
   './stickyNotes': stickyNotes,
   './audio': audioMod,
+  './resourceCard': resourceCardMod,
 });
-const { parseExternalUrl } = await loadModule('../src/utils/resourceUrl.ts', { '@tauri-apps/plugin-opener': {} });
 const VALID_A4_STYLES = new Set(['blank', 'ruled', 'dotted', 'grid', 'realistic']);
 const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive.ts', {
   fflate,
+  './platform': platformMod,
   '@tauri-apps/plugin-fs': {},
   '../services/exportFile': {},
   '@tauri-apps/plugin-dialog': {},
@@ -41,8 +45,25 @@ const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive
   '../store/useNotesStore': { useNotesStore: { getState: () => ({ notebooks: [], trashedNotebooks: [] }) } },
   '../services/storageService': {
     findAvailableNotebookTarget: async (name) => ({ name, folder: name }),
+    getNotebookFolderName: (nb) => nb.folderName || nb.name,
     isTauriEnvironment: () => false,
+    sanitizeFolderName: (name) => name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Untitled_Notebook',
     sanitizeKey: (key) => key.replace(/[^a-zA-Z0-9_-]/g, '_'),
+  },
+  '../services/markdownStorage': {
+    readMarkdownContent: async () => '',
+    writeMarkdownContent: async () => true,
+  },
+  '../services/documentStorage': {
+    loadOriginalDocument: async () => null,
+    saveOriginalDocument: async () => true,
+  },
+  './documentFile': {
+    detectDocumentFormat: (name) => {
+      const ext = name.split('.').pop()?.toLowerCase();
+      return ext === 'pdf' || ext === 'docx' || ext === 'pptx' ? ext : null;
+    },
+    documentMimeType: () => 'application/octet-stream',
   },
   '../types': types,
   './a4Pages': {
@@ -52,7 +73,7 @@ const { importNotebookArchive } = await loadModule('../src/utils/notebookArchive
   './audio': audioMod,
   './sectionGroups': sectionGroupsMod,
   './links': linksMod,
-  './resourceUrl': { parseExternalUrl },
+  './resourceUrl': resourceUrlMod,
   './canvasMath': { clamp: (x, min, max) => Math.min(max, Math.max(min, x)), MIN_ZOOM: 0.25, MAX_ZOOM: 3 },
 });
 
@@ -77,6 +98,7 @@ test('notebook archive import validates resources and regenerates element and im
       elements: [
         { type: 'image', id: 'image', x: 0, y: 0, imageKey: 'img:original', groupIds: ['g-outer', 'g-inner'] },
         { type: 'rect', id: 'box', x: 50, y: 0, width: 100, height: 80, radius: 12, strokeWidth: 2, groupIds: ['g-outer', 'g-inner'] },
+        { type: 'resource', id: 'video', x: 0, y: 200, kind: 'embed', title: 'Demo', url: 'https://www.youtube.com/embed/M7lc1UVf-VE?start=42', expanded: true },
       ],
     }],
     resources: [
@@ -101,6 +123,12 @@ test('notebook archive import validates resources and regenerates element and im
   assert.equal(imported.notebook.sections[0].viewport.zoom, 3);
   assert.equal(imported.notebook.sections[0].favorite, true);
   assert.equal(imported.notebook.resources.length, 1);
+  const resourceCard = imported.notebook.sections[0].elements[2];
+  assert.equal(resourceCard.type, 'resource');
+  assert.notEqual(resourceCard.id, 'video');
+  assert.equal(resourceCard.expanded, true);
+  assert.equal(resourceCard.url, 'https://www.youtube.com/embed/M7lc1UVf-VE?start=42');
+  assert.equal(readCanvasElement({ ...resourceCard, url: 'file:///tmp/local.txt' }), null);
 
   const groups = imported.notebook.sectionGroups;
   assert.equal(groups.length, 2);

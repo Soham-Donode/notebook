@@ -7,14 +7,17 @@ import {
   type A4PageMeta,
   type A4PageStyle,
   type CanvasElement,
+  type DocumentConfig,
   type EditorWorkspaceLayout,
   type FolderColor,
   type InkElement,
+  type MarkdownDocumentConfig,
   type Notebook,
   type NotebookResource,
   type PageSettings,
   type PaneDropZone,
   DEFAULT_A4_CONFIG,
+  DEFAULT_MARKDOWN_CONFIG,
   DEFAULT_PAGE_SETTINGS,
   SCHEMA_VERSION,
   type Section,
@@ -53,6 +56,10 @@ import {
   deleteNotebookFromDisk,
   getNotebookFolderName,
   saveImageToDisk,
+  saveMarkdownFileToDisk,
+  deleteMarkdownFileFromDisk,
+  renameMarkdownFileOnDisk,
+  deleteDocumentFileFromDisk,
   setNotebookTrashed,
   allowNotebookWrites,
   isTauriEnvironment,
@@ -63,6 +70,7 @@ import {
 } from '../services/storageService.ts';
 import { useUiStore } from './useUiStore.ts';
 import { deleteCachedPageImage, getPageBlob } from './imageStore';
+import { buildMarkdownFileName } from '../utils/markdownFile.ts';
 import {
   moveSectionGroup as moveSectionGroupInTree,
   moveSectionToGroup,
@@ -284,6 +292,16 @@ interface NotesState {
   setSectionScrollState: (sectionId: string, scrollTop: number, activePageId?: string, target?: StoreSectionTarget) => void;
   setSectionFitMode: (sectionId: string, fitMode: NonNullable<A4DocumentConfig['fitMode']>, target?: StoreSectionTarget) => void;
   updateA4Config: (notebookId: string, sectionId: string, patch: Partial<A4DocumentConfig>) => void;
+  updateMarkdownConfig: (
+    notebookId: string,
+    sectionId: string,
+    patch: Partial<MarkdownDocumentConfig>
+  ) => void;
+  updateDocumentConfig: (
+    notebookId: string,
+    sectionId: string,
+    patch: Partial<DocumentConfig>
+  ) => void;
   updateA4PageMeta: (notebookId: string, sectionId: string, pageIndex: number, patch: Partial<A4PageMeta>) => void;
   insertA4Page: (sectionId: string, afterIndex: number, meta?: Partial<A4PageMeta>, target?: StoreSectionTarget) => string | null;
   duplicateA4Page: (sectionId: string, pageIndex: number, target?: StoreSectionTarget) => string | null;
@@ -404,7 +422,9 @@ const notebookBackup: PersistStorage<PersistedNotebookState> = {
     return parsed;
   },
   setItem: (key, value) => {
-    if (backupReadFailed) return;
+    // Desktop Tauri persists authoritatively to ~/Documents/Notebook; skip expensive
+    // main-thread JSON.stringify backups to localStorage during every pan/zoom/edit.
+    if (backupReadFailed || isTauriEnvironment()) return;
     pendingBackup = { key, value };
     backupTimer ??= setTimeout(flushNotebookBackup, 350);
   },
@@ -590,7 +610,7 @@ export const useNotesStore = create<NotesState>()(
               if (!isTauriEnvironment()) continue;
               // A pasted image may still have its only disk copy in the folder being removed.
               const blob = await getPageBlob(key);
-              if (!blob || !(await saveImageToDisk(key, blob, getNotebookFolderName(other)))) return false;
+              if (!blob || !(await saveImageToDisk(key, blob, getNotebookFolderName(other), other.id))) return false;
             }
           }
           if (!(await deleteNotebookFromDisk(notebook, { onlyIfTrashed: true }))) return false;
@@ -608,7 +628,44 @@ export const useNotesStore = create<NotesState>()(
               redoStacks,
             };
           });
-          const cleanup = await Promise.allSettled([...orphanedKeys].map(deleteCachedPageImage));
+          const cleanup = await Promise.allSettled([
+            ...[...orphanedKeys].map(deleteCachedPageImage),
+            ...notebook.sections.flatMap((sec) => {
+              const jobs: Promise<unknown>[] = [];
+              if (sec.kind === 'markdown') {
+                jobs.push(
+                  import('../services/markdownStorage')
+                    .then((mod) => {
+                      mod.invalidateMarkdownCache(sec.id);
+                      if (!isTauriEnvironment()) {
+                        return mod.deleteMarkdownContent(
+                          getNotebookFolderName(notebook),
+                          sec.id,
+                          sec.markdownConfig?.fileName ?? '',
+                          notebook.id
+                        );
+                      }
+                    })
+                    .catch(() => undefined)
+                );
+              }
+              if (sec.kind === 'document' && !isTauriEnvironment()) {
+                jobs.push(
+                  import('../services/documentStorage')
+                    .then((mod) =>
+                      mod.deleteOriginalDocument(
+                        getNotebookFolderName(notebook),
+                        sec.id,
+                        sec.documentConfig?.fileName ?? '',
+                        notebook.id
+                      )
+                    )
+                    .catch(() => undefined)
+                );
+              }
+              return jobs;
+            }),
+          ]);
           for (const result of cleanup) {
             if (result.status === 'rejected') console.warn('[Notebook] Image cache cleanup will retry on startup:', result.reason);
           }
@@ -685,7 +742,7 @@ export const useNotesStore = create<NotesState>()(
 
       toggleFavorite: (id) => set((state) => ({
         notebooks: state.notebooks.map((notebook) => notebook.id === id
-          ? { ...notebook, favorite: !notebook.favorite }
+          ? { ...notebook, favorite: !notebook.favorite, updatedAt: Date.now() }
           : notebook),
       })),
 
@@ -736,6 +793,7 @@ export const useNotesStore = create<NotesState>()(
               ? nb
               : {
                   ...nb,
+                  updatedAt: Date.now(),
                   resources: (nb.resources ?? []).map((item) =>
                     item.id !== resourceId
                       ? item
@@ -758,7 +816,11 @@ export const useNotesStore = create<NotesState>()(
           notebooks: state.notebooks.map((nb) =>
             nb.id !== notebookId
               ? nb
-              : { ...nb, resources: (nb.resources ?? []).filter((item) => item.id !== resourceId) }
+              : {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  resources: (nb.resources ?? []).filter((item) => item.id !== resourceId),
+                }
           ),
         }));
         const updated = get().notebooks.find((nb) => nb.id === notebookId);
@@ -825,8 +887,26 @@ export const useNotesStore = create<NotesState>()(
         name?: string,
         options?: { kind?: SectionKind; orientation?: A4Orientation; pageStyle?: A4PageStyle }
       ) => {
-        const kind: SectionKind = options?.kind === 'a4-pages' ? 'a4-pages' : 'canvas';
+        const kind: SectionKind =
+          options?.kind === 'a4-pages'
+            ? 'a4-pages'
+            : options?.kind === 'markdown'
+            ? 'markdown'
+            : options?.kind === 'document'
+            ? 'document'
+            : 'canvas';
+        const sectionName =
+          name?.trim() ||
+          (kind === 'markdown' ? 'Untitled Note' : kind === 'document' ? 'Document' : 'New section');
         const firstPageId = kind === 'a4-pages' ? crypto.randomUUID() : undefined;
+        const targetNotebook = get().notebooks.find((nb) => nb.id === notebookId);
+        const existingMdFiles = new Set(
+          (targetNotebook?.sections ?? [])
+            .map((s) => s.markdownConfig?.fileName)
+            .filter((f): f is string => Boolean(f))
+        );
+        const markdownFileName =
+          kind === 'markdown' ? buildMarkdownFileName(sectionName, existingMdFiles) : undefined;
         const newSection: Section = {
           id: crypto.randomUUID(),
           ...(kind === 'a4-pages'
@@ -842,11 +922,32 @@ export const useNotesStore = create<NotesState>()(
                 scrollTop: 0,
                 activePageId: firstPageId,
               }
+            : kind === 'markdown'
+            ? {
+                kind: 'markdown' as const,
+                markdownConfig: {
+                  ...DEFAULT_MARKDOWN_CONFIG,
+                  fileName: markdownFileName!,
+                },
+              }
+            : kind === 'document'
+            ? {
+                kind: 'document' as const,
+              }
             : {}),
-          name: name?.trim() || 'New section',
+          name: sectionName,
           viewport: { x: 0, y: 0, zoom: 1 },
           elements: [],
         };
+
+        if (kind === 'markdown' && targetNotebook && markdownFileName) {
+          void saveMarkdownFileToDisk?.(
+            getNotebookFolderName(targetNotebook),
+            markdownFileName,
+            '',
+            targetNotebook.id
+          );
+        }
 
         set((state) => {
           const nextNotebooks = state.notebooks.map((nb) =>
@@ -1227,18 +1328,137 @@ export const useNotesStore = create<NotesState>()(
         return true;
       },
 
-      renameSection: (notebookId: string, sectionId: string, name: string) => {
+      updateMarkdownConfig: (notebookId, sectionId, patch) => {
         set((state) => ({
           notebooks: state.notebooks.map((nb) =>
             nb.id === notebookId
               ? {
                   ...nb,
                   updatedAt: Date.now(),
-                  sections: nb.sections.map((sec) =>
-                    sec.id === sectionId ? { ...sec, name } : sec
-                  ),
+                  sections: nb.sections.map((sec) => {
+                    if (sec.id !== sectionId || sec.kind !== 'markdown') return sec;
+                    const current = sec.markdownConfig ?? {
+                      ...DEFAULT_MARKDOWN_CONFIG,
+                      fileName: buildMarkdownFileName(sec.name, new Set()),
+                    };
+                    return {
+                      ...sec,
+                      markdownConfig: {
+                        ...current,
+                        ...patch,
+                        fileName: patch.fileName ?? current.fileName,
+                      },
+                    };
+                  }),
                 }
               : nb
+          ),
+        }));
+      },
+
+      updateDocumentConfig: (notebookId, sectionId, patch) => {
+        set((state) => ({
+          notebooks: state.notebooks.map((nb) =>
+            nb.id === notebookId
+              ? {
+                  ...nb,
+                  updatedAt: Date.now(),
+                  sections: nb.sections.map((sec) => {
+                    if (sec.id !== sectionId || sec.kind !== 'document') return sec;
+                    const current = sec.documentConfig;
+                    const fileName = patch.fileName ?? current?.fileName;
+                    const format = patch.format ?? current?.format;
+                    if (!fileName || !format) return sec;
+                    return {
+                      ...sec,
+                      documentConfig: {
+                        ...current,
+                        ...patch,
+                        fileName,
+                        format,
+                      },
+                    };
+                  }),
+                }
+              : nb
+          ),
+        }));
+      },
+
+      renameSection: (notebookId: string, sectionId: string, name: string) => {
+        const nb = get().notebooks.find((n) => n.id === notebookId);
+        const targetSec = nb?.sections.find((s) => s.id === sectionId);
+        const oldFileName = targetSec?.markdownConfig?.fileName;
+        let syncBrowserFileName: string | undefined;
+        if (nb && targetSec?.kind === 'markdown' && oldFileName) {
+          const otherFiles = new Set(
+            nb.sections
+              .filter((s) => s.id !== sectionId)
+              .map((s) => s.markdownConfig?.fileName)
+              .filter((f): f is string => Boolean(f))
+          );
+          const candidate = buildMarkdownFileName(name, otherFiles);
+          if (candidate !== oldFileName) {
+            if (isTauriEnvironment()) {
+              // Update markdownConfig.fileName only after the disk rename actually succeeds.
+              void renameMarkdownFileOnDisk?.(
+                getNotebookFolderName(nb),
+                oldFileName,
+                candidate,
+                nb.id
+              )?.then((ok) => {
+                if (!ok) {
+                  window.dispatchEvent(
+                    new CustomEvent('notebook-toast', {
+                      detail: `Renamed section, but kept "${oldFileName}" on disk due to a conflict.`,
+                    })
+                  );
+                  return;
+                }
+                set((state) => ({
+                  notebooks: state.notebooks.map((item) =>
+                    item.id === notebookId
+                      ? {
+                          ...item,
+                          updatedAt: Date.now(),
+                          sections: item.sections.map((sec) =>
+                            sec.id === sectionId &&
+                            sec.markdownConfig?.fileName === oldFileName
+                              ? {
+                                  ...sec,
+                                  markdownConfig: { ...sec.markdownConfig, fileName: candidate },
+                                }
+                              : sec
+                          ),
+                        }
+                      : item
+                  ),
+                }));
+              });
+            } else {
+              syncBrowserFileName = candidate;
+            }
+          }
+        }
+        set((state) => ({
+          notebooks: state.notebooks.map((item) =>
+            item.id === notebookId
+              ? {
+                  ...item,
+                  updatedAt: Date.now(),
+                  sections: item.sections.map((sec) =>
+                    sec.id === sectionId
+                      ? {
+                          ...sec,
+                          name,
+                          ...(syncBrowserFileName && sec.markdownConfig
+                            ? { markdownConfig: { ...sec.markdownConfig, fileName: syncBrowserFileName } }
+                            : {}),
+                        }
+                      : sec
+                  ),
+                }
+              : item
           ),
         }));
       },
@@ -1326,6 +1546,7 @@ export const useNotesStore = create<NotesState>()(
               (groupId && !notebook.sectionGroups?.some((group) => group.id === groupId))) return notebook;
           return {
             ...notebook,
+            updatedAt: Date.now(),
             sections: notebook.sections.map((section) =>
               section.id === sectionId ? { ...section, groupId } : section
             ),
@@ -1334,10 +1555,52 @@ export const useNotesStore = create<NotesState>()(
       })),
 
       deleteSection: async (notebookId: string, sectionId: string) => {
-        const section = get().notebooks.find(n => n.id === notebookId)?.sections.find(s => s.id === sectionId);
+        const nb = get().notebooks.find(n => n.id === notebookId);
+        const section = nb?.sections.find(s => s.id === sectionId);
         if (guardReferences(get().notebooks, new Set(section?.elements.map(el => el.id)),
           () => get().deleteSection(notebookId, sectionId), [sectionId])) return;
-        // Do not eagerly delete assets; a copied page can share its key with
+        if (nb && section?.kind === 'markdown' && section.markdownConfig?.fileName) {
+          void deleteMarkdownFileFromDisk?.(
+            getNotebookFolderName(nb),
+            section.markdownConfig.fileName,
+            nb.id
+          );
+          if (typeof window !== 'undefined') {
+            void import('../services/markdownStorage')
+              .then((mod) => {
+                mod.invalidateMarkdownCache(sectionId);
+                if (!isTauriEnvironment()) {
+                  return mod.deleteMarkdownContent(
+                    getNotebookFolderName(nb),
+                    sectionId,
+                    section.markdownConfig?.fileName ?? '',
+                    nb.id
+                  );
+                }
+              })
+              .catch(() => undefined);
+          }
+        }
+        if (nb && section?.kind === 'document' && section.documentConfig?.fileName) {
+          void deleteDocumentFileFromDisk?.(
+            getNotebookFolderName(nb),
+            section.documentConfig.fileName,
+            nb.id
+          );
+          if (typeof window !== 'undefined' && !isTauriEnvironment()) {
+            void import('../services/documentStorage')
+              .then((mod) =>
+                mod.deleteOriginalDocument(
+                  getNotebookFolderName(nb),
+                  sectionId,
+                  section.documentConfig?.fileName ?? '',
+                  nb.id
+                )
+              )
+              .catch(() => undefined);
+          }
+        }
+        // Do not eagerly delete image assets; a copied page can share its key with
         // another section, and the metadata removal has not been saved yet.
         set((state) => {
           const nextNotebooks = state.notebooks.map((nb) => {
@@ -1361,9 +1624,15 @@ export const useNotesStore = create<NotesState>()(
             state.activeNotebookId,
             nextActiveSectionId
           );
+          const undoStacks = { ...state.undoStacks };
+          const redoStacks = { ...state.redoStacks };
+          delete undoStacks[sectionId];
+          delete redoStacks[sectionId];
 
           return {
             notebooks: nextNotebooks,
+            undoStacks,
+            redoStacks,
             ...syncLayoutUpdate(nextLayout, state.activeNotebookId === null),
           };
         });
@@ -1396,6 +1665,7 @@ export const useNotesStore = create<NotesState>()(
       setPageSettings: (notebookId, sectionId, settings) => set((state) => ({
         notebooks: state.notebooks.map((notebook) => notebook.id === notebookId ? {
           ...notebook,
+          updatedAt: Date.now(),
           sections: notebook.sections.map((section) => section.id === sectionId ? {
             ...section,
             settings: { ...DEFAULT_PAGE_SETTINGS, ...section.settings, ...settings },
@@ -2660,6 +2930,20 @@ export const useNotesStore = create<NotesState>()(
             activeNotebookId: resolved.activeNotebookId ?? nextActiveId,
             activeSectionId: resolved.activeSectionId ?? activeSecId,
           });
+          if (typeof window !== 'undefined') {
+            void import('../services/markdownStorage')
+              .then((mod) => {
+                if (changedNotebook && changedNotebook !== '@workspace') {
+                  const nb = notebooksToLoad.find((n) => n.id === changedNotebook);
+                  nb?.sections.forEach((sec) => {
+                    if (sec.kind === 'markdown') mod.invalidateMarkdownCache(sec.id);
+                  });
+                } else if (!changedNotebook) {
+                  mod.invalidateMarkdownCache();
+                }
+              })
+              .catch(() => undefined);
+          }
           return true;
         } catch (err) {
           setMetadataWritesEnabled(false);
@@ -2783,7 +3067,7 @@ export const useNotesStore = create<NotesState>()(
         activeSectionId: s.activeSectionId,
         editorLayout: s.editorLayout,
       }),
-      // Version 14 adds an embed variant. Existing elements need no conversion.
+      // Version 15 adds resource cards. Existing elements need no conversion.
       migrate: (persisted) => {
         const state = persisted as Partial<Pick<NotesState, 'notebooks' | 'trashedNotebooks' | 'folders' |
           'tags' | 'expandedGroups' | 'activeNotebookId' | 'activeSectionId' | 'editorLayout'>> | undefined;

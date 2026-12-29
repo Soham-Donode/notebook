@@ -13,6 +13,7 @@ import {
   Trash2,
   Notebook,
   Layers,
+  FileMarkdown,
   FileText,
   ArrowLeft,
   MoreHorizontal,
@@ -27,6 +28,7 @@ import {
   Ungroup,
 } from '../Common/Icons';
 import { copyInternalLinkToClipboard } from '../../utils/linkNavigation';
+import { documentFormatIconClass } from '../../utils/documentFile';
 import { LiquidGlassSelect } from '../Common/LiquidGlassSelect';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
@@ -448,7 +450,15 @@ export const Sidebar: FC<SidebarProps> = ({
         className={`sidebar-section group ${isActive ? 'sidebar-selection' : ''}`}
       >
         <span data-section-grip className="sidebar-section-icon" aria-hidden="true">
-          {sec.kind === 'a4-pages' ? <FileText size={15} /> : <Layers size={15} />}
+          {sec.kind === 'markdown' ? (
+            <FileMarkdown size={15} />
+          ) : sec.kind === 'document' ? (
+            <FileText size={15} className={documentFormatIconClass(sec.documentConfig?.format)} />
+          ) : sec.kind === 'a4-pages' ? (
+            <FileText size={15} />
+          ) : (
+            <Layers size={15} />
+          )}
         </span>
         {isRenaming ? (
           <input
@@ -863,13 +873,9 @@ export const Sidebar: FC<SidebarProps> = ({
       )}
       {groupEditor && activeNotebookId && (
         <PreferencesDialog title={groupEditor.id ? 'Edit folder' : editorParentName ? 'New subfolder' : 'New folder'}
-          subtitle={groupEditor.id
-            ? 'Rename it, add a subfolder, or move its contents up a level.'
-            : editorParentName
-              ? `Create a folder inside “${editorParentName}”.`
-              : 'Organize related sections and folders into a collapsible folder.'}
-          icon={<FolderOpen size={17} />}
-          compact className="folder-editor-dialog"
+          subtitle={editorParentName ? `Inside ${editorParentName}` : `${activeNotebook?.name ?? 'Notebook'} · Top level`}
+          icon={groupEditor.id ? <FolderOpen size={17} /> : <FolderPlus size={17} />}
+          compact className="folder-editor-dialog section-folder-dialog"
           initialFocusRef={folderNameInput} onClose={() => setGroupEditor(null)}>
           <form className="folder-editor-form" onSubmit={(event) => {
             event.preventDefault();
@@ -892,18 +898,9 @@ export const Sidebar: FC<SidebarProps> = ({
             setGroupEditor(null);
           }}>
             <label className="folder-editor-field">
-              <span className="folder-editor-field-head">
-                <span className="folder-editor-label">Folder name</span>
-                <span className="folder-editor-location">
-                  <Folder size={12} aria-hidden="true" />
-                  <span className="truncate">
-                    {editorParentName ? `Inside ${editorParentName}` : 'Top level'}
-                  </span>
-                </span>
-              </span>
+              <span className="folder-editor-label">Folder name</span>
               <input ref={folderNameInput} value={groupEditor.name} placeholder="Untitled folder"
                 className="folder-editor-input" spellCheck={false} autoComplete="off"
-                aria-label="Folder name"
                 onChange={(event) => setGroupEditor({ ...groupEditor, name: event.target.value })} />
             </label>
             <div className="folder-editor-actions">

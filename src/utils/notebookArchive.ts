@@ -29,11 +29,15 @@ import { cachePageImage, deleteCachedPageImage, getPageBlob } from '../store/ima
 import { useNotesStore } from '../store/useNotesStore';
 import {
   findAvailableNotebookTarget,
+  getNotebookFolderName,
   isTauriEnvironment,
   sanitizeFolderName,
   sanitizeKey,
   saveImportedNotebook,
 } from '../services/storageService';
+import { readMarkdownContent, writeMarkdownContent } from '../services/markdownStorage';
+import { loadOriginalDocument, saveOriginalDocument } from '../services/documentStorage';
+import { detectDocumentFormat, documentMimeType } from './documentFile';
 import { isRecord, readCanvasElement } from './elementInput';
 import { parseExternalUrl } from './resourceUrl';
 import { clamp, MAX_ZOOM, MIN_ZOOM } from './canvasMath';
@@ -71,6 +75,8 @@ export interface NotebookImportResult {
   missingImages: number;
 }
 
+import { isValidCrossPlatformSegment } from './platform';
+
 function zipAsync(files: Zippable): Promise<Uint8Array<ArrayBuffer>> {
   return new Promise((resolve, reject) => {
     zip(files, { level: 6 }, (error, data) => {
@@ -91,22 +97,49 @@ function unzipAsync(data: Uint8Array): Promise<Unzipped> {
     const names = new Set<string>();
     const cancel = unzip(data, { filter: ({ name, originalSize, size, compression }) => {
       const path = normaliseArchivePath(name);
-      const metadata = /^(?:[^/]+\/)?(?:notebook|manifest)\.json$/.test(path);
-      const image = /^(?:[^/]+\/)?images\/[\w.-]+$/.test(path);
+      const lower = path.toLowerCase();
+      const baseName = path.split('/').pop() ?? '';
+      const metadata = /^(?:[^/]+\/)?(?:notebook|manifest)\.json$/i.test(path);
+      const image = /^(?:[^/]+\/)?images\/[\w.-]+$/i.test(path);
+      const markdown = /^(?:[^/]+\/)?notes\/[^/]+\.md$/i.test(path);
+      const docFile = /^(?:[^/]+\/)?documents\/[^/]+\.(?:pdf|docx|pptx)$/i.test(path);
       if (++count > MAX_ARCHIVE_ENTRIES) limitExceeded = true;
-      if (limitExceeded || (!metadata && !image)) return false;
+      if (
+        limitExceeded ||
+        (!metadata && !image && !markdown && !docFile) ||
+        !isValidCrossPlatformSegment(baseName)
+      ) {
+        return false;
+      }
       const bytes = Math.max(originalSize, size);
       total += bytes;
-      if (names.has(path) || (compression === 0 && originalSize !== size) ||
-          bytes > (metadata ? MAX_METADATA_BYTES : MAX_IMAGE_BYTES) || total > MAX_ARCHIVE_BYTES) {
+      const maxEntry = metadata || markdown ? MAX_METADATA_BYTES : docFile ? 200 * 1024 * 1024 : MAX_IMAGE_BYTES;
+      if (names.has(lower) || (compression === 0 && originalSize !== size) ||
+          bytes > maxEntry || total > MAX_ARCHIVE_BYTES) {
         limitExceeded = true;
         return false;
       }
-      names.add(path);
+      names.add(lower);
       return true;
     } }, (error, files) => {
-      if (error) reject(error);
-      else resolve(files);
+      if (error) {
+        reject(error);
+        return;
+      }
+      // Verify actual decoded byte sizes (guards against forged ZIP headers / decompression bombs).
+      let actualTotal = 0;
+      for (const [entryName, entryBytes] of Object.entries(files)) {
+        const path = normaliseArchivePath(entryName);
+        const isMetaOrMd = /^(?:[^/]+\/)?(?:notebook|manifest)\.json$/i.test(path) || /^(?:[^/]+\/)?notes\/[^/]+\.md$/i.test(path);
+        const isDoc = /^(?:[^/]+\/)?documents\/[^/]+\.(?:pdf|docx|pptx)$/i.test(path);
+        const maxEntry = isMetaOrMd ? MAX_METADATA_BYTES : isDoc ? 200 * 1024 * 1024 : MAX_IMAGE_BYTES;
+        actualTotal += entryBytes.byteLength;
+        if (entryBytes.byteLength > maxEntry || actualTotal > MAX_ARCHIVE_BYTES) {
+          reject(new Error('Archive exceeds import limits after decompression.'));
+          return;
+        }
+      }
+      resolve(files);
     });
     if (limitExceeded) {
       cancel();
@@ -225,6 +258,10 @@ function normaliseImportedNotebook(value: unknown): Notebook {
       const viewport = isRecord(rawSection.viewport) ? rawSection.viewport : {};
       const settings = isRecord(rawSection.settings) ? rawSection.settings : undefined;
       const isA4 = rawSection.kind === 'a4-pages';
+      const isMarkdown = rawSection.kind === 'markdown';
+      const isDocument = rawSection.kind === 'document';
+      const rawMdConfig = isRecord(rawSection.markdownConfig) ? rawSection.markdownConfig : undefined;
+      const rawDocConfig = isRecord(rawSection.documentConfig) ? rawSection.documentConfig : undefined;
       const rawA4Pages = Array.isArray(rawSection.a4Pages)
         ? rawSection.a4Pages
             .filter(isRecord)
@@ -248,7 +285,13 @@ function normaliseImportedNotebook(value: unknown): Notebook {
 
       return {
         id: typeof rawSection.id === 'string' && rawSection.id ? rawSection.id : crypto.randomUUID(),
-        ...(isA4 ? { kind: 'a4-pages' as const } : {}),
+        ...(isA4
+          ? { kind: 'a4-pages' as const }
+          : isMarkdown
+          ? { kind: 'markdown' as const }
+          : isDocument
+          ? { kind: 'document' as const }
+          : {}),
         groupId: typeof rawSection.groupId === 'string' && groupIds.has(rawSection.groupId)
           ? rawSection.groupId : undefined,
         name:
@@ -295,6 +338,56 @@ function normaliseImportedNotebook(value: unknown): Notebook {
               ...(typeof rawSection.activePageId === 'string' && rawSection.activePageId
                 ? { activePageId: rawSection.activePageId }
                 : {}),
+            }
+          : isMarkdown
+          ? {
+              markdownConfig: {
+                fileName:
+                  typeof rawMdConfig?.fileName === 'string' &&
+                  rawMdConfig.fileName.endsWith('.md') &&
+                  !/[/\\:\u0000]/.test(rawMdConfig.fileName)
+                    ? rawMdConfig.fileName
+                    : `${sanitizeFolderName(
+                        typeof rawSection.name === 'string' ? rawSection.name : 'Note'
+                      )}.md`,
+                ...(rawMdConfig?.pageWidth === 'wide' || rawMdConfig?.pageWidth === 'normal'
+                  ? { pageWidth: rawMdConfig.pageWidth }
+                  : {}),
+                ...(rawMdConfig?.fontStyle === 'sans' ||
+                rawMdConfig?.fontStyle === 'serif' ||
+                rawMdConfig?.fontStyle === 'mono'
+                  ? { fontStyle: rawMdConfig.fontStyle }
+                  : {}),
+                ...(typeof rawMdConfig?.showOutline === 'boolean'
+                  ? { showOutline: rawMdConfig.showOutline }
+                  : {}),
+                ...(rawMdConfig?.viewMode === 'rich' ||
+                rawMdConfig?.viewMode === 'source' ||
+                rawMdConfig?.viewMode === 'split'
+                  ? { viewMode: rawMdConfig.viewMode }
+                  : {}),
+              },
+            }
+          : isDocument &&
+            rawDocConfig &&
+            typeof rawDocConfig.fileName === 'string' &&
+            /\.(?:pdf|docx|pptx)$/i.test(rawDocConfig.fileName) &&
+            !/[/\\:\u0000]/.test(rawDocConfig.fileName)
+          ? {
+              documentConfig: {
+                fileName: rawDocConfig.fileName,
+                format:
+                  detectDocumentFormat(rawDocConfig.fileName) ??
+                  (rawDocConfig.format === 'docx' || rawDocConfig.format === 'pptx'
+                    ? rawDocConfig.format
+                    : 'pdf'),
+                ...(typeof rawDocConfig.fileSize === 'number' && Number.isFinite(rawDocConfig.fileSize)
+                  ? { fileSize: rawDocConfig.fileSize }
+                  : {}),
+                ...(typeof rawDocConfig.zoom === 'number' && Number.isFinite(rawDocConfig.zoom)
+                  ? { zoom: clamp(rawDocConfig.zoom, 0.5, 3) }
+                  : {}),
+              },
             }
           : {}),
         settings: settings ? {
@@ -413,9 +506,12 @@ function findArchiveImage(
   key: string
 ): Uint8Array<ArrayBuffer> | undefined {
   const manifestPath = manifest?.images[key];
-  if (manifestPath && normaliseArchivePath(manifestPath).startsWith('images/')) {
-    const fromManifest = findEntry(files, manifestPath);
-    if (fromManifest) return fromManifest;
+  if (manifestPath) {
+    const normalisedManifest = normaliseArchivePath(manifestPath);
+    if (/^(?:[^/]+\/)?images\/[^/]+$/.test(normalisedManifest) && !normalisedManifest.includes('..')) {
+      const fromManifest = findEntry(files, manifestPath);
+      if (fromManifest) return fromManifest;
+    }
   }
 
   const ext = key.startsWith('pdftext:')
@@ -431,8 +527,8 @@ function findArchiveImage(
 
   const stem = `images/${sanitizeKey(key)}.`;
   const match = Object.keys(files).find((name) => {
-    const normalised = normaliseArchivePath(name);
-    return normalised.includes(stem) && !normalised.endsWith('/');
+    const normalised = normaliseArchivePath(name).replace(/^[^/]+\//, '');
+    return normalised.startsWith(stem) && !normalised.endsWith('/');
   });
   return match ? files[match] : undefined;
 }
@@ -670,6 +766,42 @@ export async function exportNotebookArchive(notebook: Notebook): Promise<Noteboo
     files[path] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
   }
 
+  // Pack single `.md` files for markdown sections.
+  const sourceFolder = getNotebookFolderName(notebook);
+  for (const section of exportedNotebook.sections) {
+    if (section.kind !== 'markdown' || !section.markdownConfig?.fileName) continue;
+    const mdContent = await readMarkdownContent(
+      sourceFolder,
+      section.id,
+      section.markdownConfig.fileName
+    ).catch(() => '');
+    const encoded = strToU8(mdContent);
+    if (encoded.byteLength > MAX_METADATA_BYTES) {
+      throw new Error('A Markdown note exceeds the archive limit of 16 MiB.');
+    }
+    contentBytes += encoded.byteLength;
+    ensureArchiveSize(contentBytes);
+    files[`notes/${section.markdownConfig.fileName}`] = [encoded, { level: 6 }];
+  }
+
+  // Pack unmodified original PDF/DOCX/PPTX files for document viewer sections.
+  for (const section of exportedNotebook.sections) {
+    if (section.kind !== 'document' || !section.documentConfig?.fileName) continue;
+    const docBlob = await loadOriginalDocument(
+      sourceFolder,
+      section.id,
+      section.documentConfig.fileName,
+      section.documentConfig.format
+    ).catch(() => null);
+    if (!docBlob) continue;
+    contentBytes += docBlob.size;
+    ensureArchiveSize(contentBytes);
+    files[`documents/${section.documentConfig.fileName}`] = [
+      new Uint8Array(await docBlob.arrayBuffer()),
+      { level: 0 },
+    ];
+  }
+
   const manifest: NotebookArchiveManifest = {
     format: ARCHIVE_FORMAT,
     version: SCHEMA_VERSION,
@@ -814,18 +946,63 @@ export async function importNotebookArchive(
   delete importedNotebook.trashedAt;
   delete importedNotebook.folderId;
 
+  const markdownNotes = new Map<string, string>();
+  const markdownBySectionId = new Map<string, { fileName: string; content: string }>();
+  for (const section of importedNotebook.sections) {
+    if (section.kind !== 'markdown' || !section.markdownConfig?.fileName) continue;
+    const entry = findEntry(files, `notes/${section.markdownConfig.fileName}`);
+    const content = entry ? strFromU8(entry) : '';
+    markdownNotes.set(section.markdownConfig.fileName, content);
+    markdownBySectionId.set(section.id, { fileName: section.markdownConfig.fileName, content });
+  }
+
+  const documentBlobs = new Map<string, Blob>();
+  const documentBySectionId = new Map<string, { fileName: string; blob: Blob }>();
+  for (const section of importedNotebook.sections) {
+    if (section.kind !== 'document' || !section.documentConfig?.fileName) continue;
+    const entry = findEntry(files, `documents/${section.documentConfig.fileName}`);
+    if (!entry) continue;
+    const docBlob = new Blob([entry], { type: documentMimeType(section.documentConfig.format) });
+    documentBlobs.set(section.documentConfig.fileName, docBlob);
+    documentBySectionId.set(section.id, { fileName: section.documentConfig.fileName, blob: docBlob });
+  }
+
   const storedKeys: string[] = [];
+  const storedMarkdown: Array<{ sectionId: string; fileName: string }> = [];
+  const storedDocs: Array<{ sectionId: string; fileName: string }> = [];
   try {
     if (tauri) {
-      await saveImportedNotebook(importedNotebook, blobs);
+      await saveImportedNotebook(importedNotebook, blobs, markdownNotes, documentBlobs);
     } else {
       for (const [key, blob] of blobs) {
         await cachePageImage(key, blob);
         storedKeys.push(key);
       }
+      for (const [secId, md] of markdownBySectionId) {
+        const ok = await writeMarkdownContent(importedNotebook.id, folder, secId, md.fileName, md.content, 'import');
+        if (!ok) throw new Error(`Could not import note "${md.fileName}".`);
+        storedMarkdown.push({ sectionId: secId, fileName: md.fileName });
+      }
+      for (const [secId, doc] of documentBySectionId) {
+        const ok = await saveOriginalDocument(importedNotebook.id, folder, secId, doc.fileName, doc.blob);
+        if (!ok) throw new Error(`Could not import document "${doc.fileName}".`);
+        storedDocs.push({ sectionId: secId, fileName: doc.fileName });
+      }
     }
   } catch (error) {
-    await Promise.allSettled(storedKeys.map(deleteCachedPageImage));
+    await Promise.allSettled([
+      ...storedKeys.map(deleteCachedPageImage),
+      ...storedMarkdown.map((m) =>
+        import('../services/markdownStorage').then((mod) =>
+          mod.deleteMarkdownContent(folder, m.sectionId, m.fileName, importedNotebook.id)
+        )
+      ),
+      ...storedDocs.map((d) =>
+        import('../services/documentStorage').then((mod) =>
+          mod.deleteOriginalDocument(folder, d.sectionId, d.fileName, importedNotebook.id)
+        )
+      ),
+    ]);
     throw new Error(`Import failed: ${safeMessage(error)}`);
   }
 

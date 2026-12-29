@@ -107,6 +107,8 @@ export class WorkspaceIndex {
             items.push({ ...base, type: 'document', title: getElementLabelPreview(el), textKey: el.textKey });
           } else if (el.type === 'image' || el.type === 'audio') {
             items.push({ ...base, type: el.type, title: getElementLabelPreview(el) });
+          } else if (el.type === 'resource') {
+            items.push({ ...base, type: 'resource', title: el.title, body: `${el.title} ${el.url}` });
           } else if (el.type === 'embed') {
             items.push({
               ...base,

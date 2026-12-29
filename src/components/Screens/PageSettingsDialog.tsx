@@ -1,3 +1,5 @@
+import { useId } from 'react';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useNotesStore } from '../../store/useNotesStore';
 import {
   DEFAULT_A4_CONFIG,
@@ -13,6 +15,7 @@ import {
   getResolvedA4Pages,
 } from '../../utils/a4Pages';
 import { A4PaperStyleThumbnail } from '../Canvas/A4PagePattern';
+import { Check, RotateCcw, SlidersHorizontal } from '../Common/Icons';
 import { PreferencesDialog, preferenceControl } from '../Common/PreferencesDialog';
 
 const A4_BG_PRESETS = [
@@ -23,19 +26,129 @@ const A4_BG_PRESETS = [
   { label: 'Charcoal', value: '#111827' },
 ];
 
+interface PageSettingsDialogProps {
+  section: Section;
+  notebookId?: string;
+  onChange: (settings: Partial<PageSettings>) => void;
+  onClose: () => void;
+}
+
+const GRID_OPTIONS = [
+  ['default', 'App default'],
+  ['show', 'Show'],
+  ['hide', 'Hide'],
+] as const;
+const PAPER_TONES = [
+  ['neutral', 'Neutral'],
+  ['warm', 'Warm'],
+  ['cool', 'Cool'],
+] as const;
+
 export function PageSettingsDialog({
   section,
   notebookId,
   onChange,
   onClose,
-}: {
-  section: Section;
-  notebookId?: string;
-  onChange: (settings: Partial<PageSettings>) => void;
-  onClose: () => void;
-}) {
+}: PageSettingsDialogProps) {
   const updateA4Config = useNotesStore((s) => s.updateA4Config);
   const updateA4PageMeta = useNotesStore((s) => s.updateA4PageMeta);
+  const updateMarkdownConfig = useNotesStore((s) => s.updateMarkdownConfig);
+
+  if (section.kind === 'document') {
+    const docCfg = section.documentConfig;
+    return (
+      <PreferencesDialog
+        title="Document Info"
+        subtitle={`${section.name}`}
+        compact
+        className="folder-editor-dialog"
+        onClose={onClose}
+      >
+        <div className="space-y-3 text-xs text-[var(--ui-muted)]">
+          <div className="rounded-lg border border-[var(--ui-line)] bg-[var(--ui-fill)] px-3 py-2.5 space-y-1">
+            <div className="font-semibold text-[var(--ui-ink)]">
+              {docCfg?.fileName ?? 'No file attached yet'}
+            </div>
+            <div>
+              {docCfg
+                ? `Stored unmodified inside documents/${docCfg.fileName} without conversion to canvas notes.`
+                : 'Open the section and drop a PDF, .docx, or .pptx file to view it directly.'}
+            </div>
+          </div>
+        </div>
+      </PreferencesDialog>
+    );
+  }
+
+  if (section.kind === 'markdown') {
+    const mdCfg = section.markdownConfig;
+    const applyMd = (patch: Partial<NonNullable<typeof section.markdownConfig>>) => {
+      if (!notebookId) return;
+      updateMarkdownConfig(notebookId, section.id, patch);
+    };
+    return (
+      <PreferencesDialog
+        title="Markdown Settings"
+        subtitle={`${section.name} · ${mdCfg?.fileName ?? 'note.md'}`}
+        compact
+        className="folder-editor-dialog"
+        onClose={onClose}
+      >
+        <div className="folder-editor-form space-y-4">
+          <div className="space-y-3 text-sm">
+            <label className="flex items-center justify-between gap-4 font-medium">
+              <span>View mode</span>
+              <select
+                className={preferenceControl}
+                value={mdCfg?.viewMode ?? 'rich'}
+                onChange={(e) => applyMd({ viewMode: e.target.value as 'rich' | 'source' | 'split' })}
+              >
+                <option value="rich">Rich (Notion-style)</option>
+                <option value="split">Split (Rich + Source)</option>
+                <option value="source">Markdown Source</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-4 font-medium">
+              <span>Page width</span>
+              <select
+                className={preferenceControl}
+                value={mdCfg?.pageWidth ?? 'normal'}
+                onChange={(e) => applyMd({ pageWidth: e.target.value as 'normal' | 'wide' })}
+              >
+                <option value="normal">Normal</option>
+                <option value="wide">Wide</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-4 font-medium">
+              <span>Font style</span>
+              <select
+                className={preferenceControl}
+                value={mdCfg?.fontStyle ?? 'sans'}
+                onChange={(e) => applyMd({ fontStyle: e.target.value as 'sans' | 'serif' | 'mono' })}
+              >
+                <option value="sans">Sans-serif</option>
+                <option value="serif">Serif</option>
+                <option value="mono">Monospace</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-4 font-medium">
+              <span>Show outline panel</span>
+              <input
+                type="checkbox"
+                checked={Boolean(mdCfg?.showOutline)}
+                onChange={(e) => applyMd({ showOutline: e.target.checked })}
+                className="h-4 w-4 accent-[var(--ui-accent)]"
+              />
+            </label>
+          </div>
+          <div className="rounded-lg border border-[var(--ui-line)] bg-[var(--ui-fill)] px-3 py-2 text-xs text-[var(--ui-muted)]">
+            Stored strictly as a single pure Markdown file:{' '}
+            <span className="font-mono text-[var(--ui-ink)]">notes/{mdCfg?.fileName ?? 'note.md'}</span>
+          </div>
+        </div>
+      </PreferencesDialog>
+    );
+  }
 
   if (section.kind === 'a4-pages') {
     const config = getResolvedA4Config(section);
@@ -257,49 +370,74 @@ export function PageSettingsDialog({
     );
   }
 
+  return <CanvasPageSettings section={section} onChange={onChange} onClose={onClose} />;
+}
+
+function CanvasPageSettings({ section, onChange, onClose }: PageSettingsDialogProps) {
+  const groupId = useId();
+  const appGrid = useSettingsStore(state => state.showCanvasGrid);
   const { grid, paper } = { ...DEFAULT_PAGE_SETTINGS, ...section.settings };
+  const showGrid = grid === 'show' || (grid === 'default' && appGrid);
+
   return (
     <PreferencesDialog
       title="Page Settings"
-      subtitle={`${section.name} · Settings apply only to this section`}
+      subtitle={section.name}
+      icon={<SlidersHorizontal size={17} />}
       compact
-      className="folder-editor-dialog"
+      className="folder-editor-dialog canvas-settings-dialog"
       onClose={onClose}
     >
-      <div className="folder-editor-form">
-        <div className="space-y-3">
-          <label className="flex items-center justify-between gap-4 text-sm font-medium">
-            <span>Canvas grid</span>
-            <select
-              className={preferenceControl}
-              value={grid}
-              onChange={(event) => onChange({ grid: event.target.value as PageSettings['grid'] })}
-            >
-              <option value="default">Use app default</option>
-              <option value="show">Show</option>
-              <option value="hide">Hide</option>
-            </select>
-          </label>
-          <label className="flex items-center justify-between gap-4 text-sm font-medium">
-            <span>Paper tone</span>
-            <select
-              className={preferenceControl}
-              value={paper}
-              onChange={(event) => onChange({ paper: event.target.value as PageSettings['paper'] })}
-            >
-              <option value="neutral">Neutral</option>
-              <option value="warm">Warm</option>
-              <option value="cool">Cool</option>
-            </select>
-          </label>
-        </div>
-        <div className="folder-editor-actions">
+      <div className="grid gap-4">
+        <fieldset className="min-w-0">
+          <legend className="folder-editor-label">Canvas grid</legend>
+          <div className="canvas-grid-options">
+            {GRID_OPTIONS.map(([value, label]) => (
+              <label key={value} className="canvas-grid-choice">
+                <input
+                  type="radio"
+                  className="sr-only"
+                  name={`${groupId}-grid`}
+                  checked={grid === value}
+                  onChange={() => onChange({ grid: value })}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset className="min-w-0">
+          <legend className="folder-editor-label">Paper tone</legend>
+          <div className="grid grid-cols-3 gap-2">
+            {PAPER_TONES.map(([value, label]) => (
+              <label key={value} className="canvas-tone-choice">
+                <input
+                  type="radio"
+                  className="sr-only"
+                  name={`${groupId}-paper`}
+                  checked={paper === value}
+                  onChange={() => onChange({ paper: value })}
+                />
+                <span className="canvas-tone-preview" data-tone={value} data-grid={showGrid || undefined}
+                  aria-hidden="true" />
+                <span className="flex items-center justify-between gap-1">
+                  {label}
+                  {paper === value && <Check size={13} aria-hidden="true" />}
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="canvas-settings-footer">
           <button
             type="button"
-            className="folder-editor-ungroup app-control disabled:opacity-40"
+            className="canvas-settings-reset app-control"
             disabled={grid === 'default' && paper === 'neutral'}
             onClick={() => onChange(DEFAULT_PAGE_SETTINGS)}
           >
+            <RotateCcw size={14} aria-hidden="true" />
             Reset defaults
           </button>
           <button type="button" className="folder-editor-save" onClick={onClose}>

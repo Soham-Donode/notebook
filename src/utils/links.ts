@@ -33,10 +33,14 @@ export function parseInternalLinkHref(href: string | null | undefined): ParsedIn
   const rest = trimmed.slice(INTERNAL_LINK_SCHEME.length).replace(/^\/+/, '');
   const parts = rest.split('/').filter(Boolean);
   if (parts[0] === 'section' && parts[1]) {
-    return {
-      sectionId: decodeURIComponent(parts[1]),
-      ...(parts[2] ? { elementId: decodeURIComponent(parts[2]) } : {}),
-    };
+    try {
+      return {
+        sectionId: decodeURIComponent(parts[1]),
+        ...(parts[2] ? { elementId: decodeURIComponent(parts[2]) } : {}),
+      };
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -304,5 +308,7 @@ export function getElementLabelPreview(element: CanvasElement): string {
       return element.source.quote?.slice(0, 64) || 'Live embed';
     case 'audio':
       return element.name || 'Audio note';
+    case 'resource':
+      return element.title || 'Resource';
   }
 }

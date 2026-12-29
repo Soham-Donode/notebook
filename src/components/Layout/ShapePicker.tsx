@@ -95,7 +95,12 @@ function placeShapePicker(panel: HTMLElement, anchor: HTMLElement, titlebarInset
   let left = anchorX - width / 2;
   let top = anchorY - height / 2;
 
-  if (Math.max(roomLeft, roomRight) >= width) {
+  const position = anchor.closest<HTMLElement>('[data-toolbar-position]')?.dataset.toolbarPosition;
+  if (position === 'top') {
+    top = rect.bottom + gap;
+  } else if (position === 'bottom') {
+    top = rect.top - height - gap;
+  } else if (Math.max(roomLeft, roomRight) >= width) {
     left = roomRight > roomLeft ? rect.right + gap : rect.left - width - gap;
   } else if (maxY - rect.bottom - gap >= height) {
     top = rect.bottom + gap;
@@ -153,7 +158,8 @@ export function ShapePicker({ id, anchorRef, onDismiss }: ShapePickerProps) {
         if (rail) {
           const bounds = rail.getBoundingClientRect();
           const rect = anchor.getBoundingClientRect();
-          if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) {
+          if (rect.bottom <= bounds.top || rect.top >= bounds.bottom ||
+              rect.right <= bounds.left || rect.left >= bounds.right) {
             onDismiss(false);
             return;
           }

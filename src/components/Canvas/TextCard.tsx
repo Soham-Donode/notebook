@@ -41,6 +41,8 @@ import { LinkPreviewPopover, type ActiveLinkPopoverState } from './LinkPreviewPo
 import { resolveLinkTarget } from '../../utils/backlinkIndex';
 import { buildInternalLinkHtml, getElementLabelPreview, parseInternalLinkHref } from '../../utils/links';
 import { navigateToInternalLink } from '../../utils/linkNavigation';
+import { resourceLinkHtml, useResourceDrop } from '../../utils/resourceDrag';
+import { openExternalResourceUrl, parseExternalUrl } from '../../utils/resourceUrl';
 import {
   SlashCommandMenu,
   filterSlashCommands,
@@ -98,6 +100,14 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
   const updateElement = useNotesStore((state) => state.updateElement);
   const moveElement = useNotesStore((state) => state.moveElement);
   const moveElements = useNotesStore((state) => state.moveElements);
+
+  const blurTimerRef = useRef<number | null>(null);
+  const reconcileRafRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+    if (reconcileRafRef.current !== null) window.cancelAnimationFrame(reconcileRafRef.current);
+  }, []);
 
   const isSelected = selectedId === element.id || selectedIds.includes(element.id);
   const isMultiSelected = selectedIds.length > 1;
@@ -332,7 +342,11 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       const target = { paneId, tabId, notebookId, sectionId };
       store.updateElement(element.id, { content: html }, false, target);
       if (element.height === null) {
-        requestAnimationFrame(() => useNotesStore.getState().reconcileConnectors(target));
+        if (reconcileRafRef.current !== null) window.cancelAnimationFrame(reconcileRafRef.current);
+        reconcileRafRef.current = requestAnimationFrame(() => {
+          reconcileRafRef.current = null;
+          useNotesStore.getState().reconcileConnectors(target);
+        });
       }
     },
     [element.id, element.height, paneId, tabId, notebookId, sectionId]
@@ -672,7 +686,9 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       // Persist immediately so a Cmd+Z right after clicking away sees the text.
       flushPending();
 
-      window.setTimeout(() => {
+      if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = window.setTimeout(() => {
+        blurTimerRef.current = null;
         // Another note took over editing (or this one was explicitly exited).
         const paneUi = useUiStore.getState().getPaneUi(paneId);
         const currentEditing = paneUi.editingId;
@@ -965,6 +981,7 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
     }
 
     if (paneUi.editingId === element.id) return;
+    if (!isGroupedAtScope && (e.target as HTMLElement).closest('a[href^="http://"], a[href^="https://"]')) return;
 
     if (e.metaKey || e.ctrlKey) {
       const gids = getElementGroupIds(element);
@@ -1087,11 +1104,34 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
       }
     : undefined;
 
+  useResourceDrop(cardRef, ({ resource, clientX, clientY }) => {
+    if (!editor || editor.isDestroyed) return;
+    const link = resourceLinkHtml(resource);
+    if (!link) return;
+    const { doc } = editor.state;
+    const at = editor.view.posAtCoords({ left: clientX, top: clientY })?.pos ?? doc.content.size;
+    const position = doc.resolve(at);
+    const inParagraph = position.parent.inlineContent && !position.parent.type.spec.code;
+    const before = /\S$/.test(position.nodeBefore?.text ?? '');
+    const after = /^\S/.test(position.nodeAfter?.text ?? '');
+    const content = inParagraph ? `${before ? ' ' : ''}${link}${after ? ' ' : ''}` : `<p>${link}</p>`;
+    const insertAt = position.parent.type.spec.code ? position.after() : at;
+    if (!editor.commands.insertContentAt(insertAt, content, { parseOptions: { preserveWhitespace: true } })) return;
+    if (editor.isEditable) {
+      flushPending();
+    } else {
+      const html = editor.getHTML();
+      lastCommittedHtmlRef.current = html;
+      updateElement(element.id, { content: html }, true, paneTarget);
+    }
+  });
+
   return (
     <div
       ref={cardRef}
       id={`card-${element.id}`}
       data-element-id={element.id}
+      data-resource-drop="note"
       data-a4-paper={isA4LightPaper || stickyPreset ? 'light' : undefined}
       data-sticky={stickyPreset ? 'true' : undefined}
       onPointerDown={handleCardPointerDown}
@@ -1220,10 +1260,18 @@ const TextCardInner: FC<TextCardProps> = ({ element }) => {
         } leading-relaxed outline-none`}
         onBlur={handleBlur}
         onClick={(e) => {
-          const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>(
-            'a[data-internal-link="true"], a[href^="notebook://"]'
-          );
+          const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
           if (!anchor) return;
+          const external = parseExternalUrl(anchor.getAttribute('href') ?? '');
+          if (external) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!isGroupedAtScope && (!isEditing || e.metaKey || e.ctrlKey)) {
+              void openExternalResourceUrl(external.href);
+            }
+            return;
+          }
+          if (!anchor.matches('a[data-internal-link="true"], a[href^="notebook://"]')) return;
           e.preventDefault();
           e.stopPropagation();
           const hrefRef = parseInternalLinkHref(anchor.getAttribute('href'));

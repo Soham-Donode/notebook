@@ -1,6 +1,7 @@
 import { type FC, type ReactNode, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/core';
+import { modKeyLabel } from '../../utils/platform';
 import {
   Bold,
   Code,
@@ -175,7 +176,7 @@ export const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
   {
     id: 'bold',
     label: 'Bold',
-    hint: '⌘B',
+    hint: `${modKeyLabel()}B`,
     keywords: 'bold strong weight',
     section: 'Format',
     icon: <Bold size={14} />,
@@ -185,7 +186,7 @@ export const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
   {
     id: 'italic',
     label: 'Italic',
-    hint: '⌘I',
+    hint: `${modKeyLabel()}I`,
     keywords: 'italic emphasis slant',
     section: 'Format',
     icon: <Italic size={14} />,
@@ -195,7 +196,7 @@ export const SLASH_COMMAND_ITEMS: SlashCommandItem[] = [
   {
     id: 'underline',
     label: 'Underline',
-    hint: '⌘U',
+    hint: `${modKeyLabel()}U`,
     keywords: 'underline line',
     section: 'Format',
     icon: <Underline size={14} />,

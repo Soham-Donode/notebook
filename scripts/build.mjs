@@ -312,6 +312,10 @@ async function copyArtifacts(platform, bundleRoot, outDir, arch) {
     }
   }
 
+  const copied = await fs.readdir(outDir).catch(() => []);
+  if (copied.filter((f) => /\.(deb|AppImage|rpm)$/i.test(f)).length === 0) {
+    throw new Error('Linux Docker build produced no .deb, .AppImage, or .rpm bundles.');
+  }
   await writeChecksums(outDir);
 }
 
@@ -472,6 +476,7 @@ async function buildLinux(options) {
   await checkDocker();
   await cleanOutDir(outDir);
   const quality = options.quality ? '1' : '0';
+  const dockerArch = platform.replaceAll('/', '_');
   const script = `
     set -euo pipefail
     export PATH="/usr/local/cargo/bin:$PATH"
@@ -479,7 +484,7 @@ async function buildLinux(options) {
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential pkg-config curl wget file ca-certificates \
       libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-      librsvg2-dev libssl-dev libxdo-dev patchelf dpkg-dev xdg-utils
+      librsvg2-dev libssl-dev libdbus-1-dev libxdo-dev patchelf dpkg-dev xdg-utils
     case "$(uname -m)" in
       aarch64|arm64) NODE_ARCH=arm64 ;;
       x86_64|amd64)  NODE_ARCH=x64 ;;
@@ -514,13 +519,13 @@ async function buildLinux(options) {
       '-v',
       `${ROOT}:/app`,
       '-v',
-      'notebook_node_modules:/app/node_modules',
+      `notebook_node_modules_${dockerArch}:/app/node_modules`,
       '-v',
       'notebook_npm_cache:/root/.npm',
       '-v',
       'notebook_cargo_registry:/usr/local/cargo/registry',
       '-v',
-      'notebook_linux_target:/app/src-tauri/target',
+      `notebook_linux_target_${dockerArch}:/app/src-tauri/target`,
       '-w',
       '/app',
       process.env.RUST_IMAGE ?? 'rust:1.98-bookworm',
@@ -530,6 +535,10 @@ async function buildLinux(options) {
     ],
     { env: buildEnv(options) }
   );
+  const copied = await fs.readdir(outDir).catch(() => []);
+  if (copied.filter((f) => /\.(deb|AppImage|rpm)$/i.test(f)).length === 0) {
+    throw new Error('Linux Docker build produced no .deb, .AppImage, or .rpm bundles.');
+  }
   await writeChecksums(outDir);
 }
 

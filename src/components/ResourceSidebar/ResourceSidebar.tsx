@@ -33,15 +33,20 @@ import {
 import type { NotebookResource } from '../../types';
 import {
   formatResourceHost,
+  getYouTubeEmbedUrl,
   normalizeEmbedUrl,
   normalizeResourceLink,
   openExternalResourceUrl,
   parseExternalUrl,
+  resourceDestination,
 } from '../../utils/resourceUrl';
+import { useResourceDrag } from '../../utils/resourceDrag';
+import { ResourceEmbedPlayer } from './ResourceEmbedPlayer';
 
 const EMPTY_RESOURCES: NotebookResource[] = [];
 
 export const ResourceSidebar: FC = () => {
+  const resourceDrag = useResourceDrag();
   const isOpen = useUiStore((s) => s.isResourceSidebarOpen);
   const setResourceSidebarOpen = useUiStore((s) => s.setResourceSidebarOpen);
   const width = useUiStore((s) => s.resourceSidebarWidth);
@@ -168,15 +173,10 @@ export const ResourceSidebar: FC = () => {
     setUrlInput(value);
     if (formError) setFormError(null);
     if (!manualMode) {
-      const trimmed = value.trim().toLowerCase();
-      if (
-        trimmed.includes('<iframe') ||
-        /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed)
-      ) {
-        setComposerMode('embed');
-      } else if (!trimmed) {
-        setComposerMode('link');
-      }
+      const normalized = normalizeResourceLink(value);
+      const url = normalized && new URL(normalized.url);
+      const isEmbed = value.trim().toLowerCase().startsWith('<iframe') || (url && getYouTubeEmbedUrl(url));
+      setComposerMode(isEmbed ? 'embed' : 'link');
     }
   };
 
@@ -237,6 +237,7 @@ export const ResourceSidebar: FC = () => {
       const isCollapsed = !expandedEmbeds[item.id];
       const isTall = Boolean(tallEmbeds[item.id]);
       const host = formatResourceHost(item.url);
+      const externalUrl = resourceDestination(url, item.kind);
 
       return (
         <div
@@ -246,8 +247,10 @@ export const ResourceSidebar: FC = () => {
           <div className="flex items-center gap-2 px-2.5 py-2">
             <button
               type="button"
+              onPointerDown={(event) => resourceDrag.start(event, item)}
+              onClickCapture={resourceDrag.suppressClick}
               onClick={() => setExpandedEmbeds((prev) => ({ ...prev, [item.id]: isCollapsed }))}
-              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              className="flex min-w-0 flex-1 touch-none cursor-grab select-none items-center gap-2 text-left active:cursor-grabbing"
               aria-expanded={!isCollapsed}
             >
               <PlaySquare size={15} className="shrink-0 text-[var(--ui-accent)]" aria-hidden="true" />
@@ -293,7 +296,7 @@ export const ResourceSidebar: FC = () => {
                 type="button"
                 title="Open in browser"
                 aria-label={`Open ${item.title} in browser`}
-                onClick={() => void openExternalResourceUrl(item.url)}
+                onClick={() => void openExternalResourceUrl(externalUrl)}
                 className="flex size-6 items-center justify-center rounded-md text-[var(--ui-muted)] transition hover:bg-[var(--ui-press)] hover:text-[var(--ui-ink)]"
               >
                 <ExternalLink size={12} />
@@ -310,20 +313,8 @@ export const ResourceSidebar: FC = () => {
             </div>
           </div>
 
-          {!isCollapsed && url.protocol === 'https:' && (
-            <div className="relative border-t border-[var(--ui-line)] bg-black">
-              <iframe
-                src={url.href}
-                title={item.title}
-                sandbox="allow-scripts allow-presentation"
-                className={`block w-full border-0 ${isTall ? 'h-[420px]' : 'aspect-video'} ${
-                  isResizing ? 'pointer-events-none' : ''
-                }`}
-                allow="encrypted-media; picture-in-picture; fullscreen"
-                referrerPolicy="strict-origin"
-                allowFullScreen
-              />
-            </div>
+          {!isCollapsed && (
+            <ResourceEmbedPlayer url={url} title={item.title} tall={isTall} resizing={isResizing} />
           )}
         </div>
       );
@@ -336,9 +327,11 @@ export const ResourceSidebar: FC = () => {
       >
         <button
           type="button"
+          onPointerDown={(event) => resourceDrag.start(event, item)}
+          onClickCapture={resourceDrag.suppressClick}
           onClick={() => void openExternalResourceUrl(item.url)}
           title={item.url}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          className="flex min-w-0 flex-1 touch-none cursor-grab select-none items-center gap-2.5 text-left active:cursor-grabbing"
         >
           <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-black/5 text-[var(--ui-muted)] dark:bg-white/[0.06]">
             <Link2 size={14} aria-hidden="true" />

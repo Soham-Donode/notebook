@@ -5,6 +5,9 @@ import ts from 'typescript';
 
 const source = await readSource(new URL('../src/services/storageService.ts', import.meta.url), 'utf8');
 const javascript = ts.transpile(source, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 });
+const platformSource = await readSource(new URL('../src/utils/platform.ts', import.meta.url), 'utf8');
+const platformExports = {};
+new Function('exports', ts.transpile(platformSource, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }))(platformExports);
 
 function storageFixture() {
   const files = new Map();
@@ -66,6 +69,7 @@ function storageFixture() {
   const load = new Function('require', 'module', 'exports', 'window', 'CustomEvent', javascript);
   load((name) => {
     if (name === '@tauri-apps/plugin-fs') return fs;
+    if (name === '../utils/platform') return platformExports;
     throw new Error(`Unexpected module: ${name}`);
   }, module, module.exports, window, class CustomEvent {});
   return {

@@ -6,6 +6,7 @@ import { useUiStore } from './store/useUiStore';
 import { useSettingsStore } from './store/useSettingsStore';
 import { collectGarbage, deleteCachedPageImage, putAudioBlob, putPageImage, putPageText } from './store/imageStore';
 import { deleteImageFromDisk, getNotebookFolderName, isTauriEnvironment } from './services/storageService';
+import { isMacPlatform, isWindowsPlatform } from './utils/platform';
 import { StartScreen } from './components/Screens/StartScreen';
 import {
   AudioNoteRecorderHost,
@@ -157,8 +158,17 @@ export default function App() {
     setIsLeavingWorkspace(false);
   }, [activeNotebookId]);
 
+  useEffect(() => {
+    document.documentElement.dataset.platform = isMacPlatform()
+      ? 'macos'
+      : isWindowsPlatform()
+      ? 'windows'
+      : 'linux';
+  }, []);
+
   useEffect(() => () => {
     if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1014,13 +1024,64 @@ export default function App() {
         <CreateSectionDialog
           isOpen={isCreateSectionOpen}
           onClose={() => setIsCreateSectionOpen(false)}
-          onCreate={(name, kind, a4Options) =>
+          onCreate={(name, kind, options) => {
+            if (kind === 'document' && options?.documentFile) {
+              const file = options.documentFile;
+              const targetNotebookId = activeNotebook.id;
+              void Promise.all([
+                import('./utils/documentFile'),
+                import('./services/documentStorage'),
+              ]).then(async ([{ detectDocumentFormat, buildDocumentFileName }, { saveOriginalDocument, MAX_VIEWER_DOCUMENT_BYTES }]) => {
+                const format = detectDocumentFormat(file.name);
+                if (!format) {
+                  showToast('Choose a .pdf, .docx, or .pptx file.');
+                  return;
+                }
+                if (file.size > MAX_VIEWER_DOCUMENT_BYTES) {
+                  showToast('Documents are limited to 200 MB.');
+                  return;
+                }
+                const freshNotebook = useNotesStore.getState().notebooks.find((n) => n.id === targetNotebookId);
+                if (!freshNotebook) return;
+                const created = useNotesStore.getState().addSection(freshNotebook.id, name, {
+                  kind,
+                  pageStyle: options?.pageStyle,
+                  orientation: options?.orientation,
+                });
+                const existing = new Set(
+                  freshNotebook.sections
+                    .map((s) => s.documentConfig?.fileName)
+                    .filter((f): f is string => Boolean(f))
+                );
+                const fileName = buildDocumentFileName(file.name, existing);
+                const ok = await saveOriginalDocument(
+                  freshNotebook.id,
+                  getNotebookFolderName(freshNotebook),
+                  created.id,
+                  fileName,
+                  file
+                );
+                if (ok) {
+                  useNotesStore.getState().updateDocumentConfig(freshNotebook.id, created.id, {
+                    fileName,
+                    format,
+                    fileSize: file.size,
+                    zoom: 1,
+                  });
+                } else {
+                  showToast('Could not save the document file.');
+                }
+              }).catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Could not import document.');
+              });
+              return;
+            }
             useNotesStore.getState().addSection(activeNotebook.id, name, {
               kind,
-              pageStyle: a4Options?.pageStyle,
-              orientation: a4Options?.orientation,
-            })
-          }
+              pageStyle: options?.pageStyle,
+              orientation: options?.orientation,
+            });
+          }}
         />
       )}
       {(() => {
@@ -1079,7 +1140,7 @@ export default function App() {
                 exit={{ opacity: 0, zIndex: 10, pointerEvents: 'none', transition: { duration: 0.12 } }}
               >
                 {/* Titlebar drag region for macOS Overlay */}
-                <div className="fixed top-0 left-0 right-0 native-drag-strip drag-region z-50 pointer-events-none" />
+                <div className="fixed top-0 left-0 right-0 native-drag-strip drag-region z-50 pointer-events-none" data-tauri-drag-region />
 
                 {/* Hidden import input — documents and images */}
                 <input

@@ -103,9 +103,9 @@ impl Runtime {
         })
     }
 
-    async fn run_cycle(&mut self, force: bool, cancel: &AtomicBool) -> Result<()> {
+    async fn run_cycle(&mut self, force: bool, cancel: &AtomicBool) -> Result<bool> {
         if self.stage.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let account = self.account()?.ok_or(Error::Authentication)?;
         let namespace = Self::namespace(&account);
@@ -117,7 +117,7 @@ impl Runtime {
                 || timestamp() < library.retry_at
                 || library.attempts >= 8)
         {
-            return Ok(());
+            return Ok(false);
         }
         let device = match self.db.setting::<String>("device")? {
             Some(device) => device,
@@ -127,7 +127,16 @@ impl Runtime {
                 device
             }
         };
-        let snapshot = self.local.scan(&self.root)?;
+        let root = self.root.clone();
+        let mut scanner = std::mem::take(&mut self.local);
+        let (scanner, snapshot) = tokio::task::spawn_blocking(move || {
+            let res = scanner.scan(&root);
+            (scanner, res)
+        })
+        .await
+        .map_err(|_| Error::LocalStorage)?;
+        self.local = scanner;
+        let snapshot = snapshot?;
         let mut provider = GoogleDrive {
             client: &self.client,
             account: &account.id,
@@ -163,7 +172,7 @@ impl Runtime {
                 library.attempts = 0;
                 library.retry_at = 0;
                 self.db.save(&namespace, &library)?;
-                Ok(())
+                Ok(true)
             }
             Err(Error::Cancelled) => {
                 self.resolution = None;
@@ -194,12 +203,15 @@ impl Runtime {
     }
 
     fn apply(&mut self, input: ApplyData) -> Result<()> {
-        let (namespace, staged) = self.stage.take().ok_or(Error::LocalChanged)?;
+        let Some((namespace, staged)) = self.stage.as_ref() else {
+            return Err(Error::LocalChanged);
+        };
         if staged.id != input.id
             || self.account()?.as_ref().map(Self::namespace) != Some(namespace.clone())
         {
             return Err(Error::LocalChanged);
         }
+        let (namespace, staged) = self.stage.take().ok_or(Error::LocalChanged)?;
         let mut library = self.db.library(&namespace)?;
         let snap = self.local.scan(&self.root)?;
         let old = snap.get(&staged.object);
@@ -352,8 +364,8 @@ pub async fn drive_sync_cancel(state: State<'_, SyncState>) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn drive_sync_dirty(
+#[tauri::command(async)]
+pub fn drive_sync_dirty(
     app: AppHandle,
     object: String,
     deleted: bool,
@@ -405,7 +417,6 @@ pub async fn drive_sync_action(
     state.cancel_auth.store(false, Ordering::Release);
     match action.as_str() {
         "connect" | "reauthorize" => {
-            state.cancel_auth.store(false, Ordering::Release);
             let previous = sync.account()?;
             let (account, access) = auth::connect(
                 &app,
@@ -454,18 +465,11 @@ pub async fn drive_sync_action(
                         | Error::DrivePermission
                 )
             }) {
-                sync.error = sync
-                    .run_cycle(false, &state.cancel_auth)
-                    .await
-                    .err()
-                    .or(sync.error);
-                if sync
-                    .status()?
-                    .last_sync
-                    .is_some_and(|time| timestamp().saturating_sub(time) < 1000)
-                {
-                    sync.error = None;
-                }
+                sync.error = match sync.run_cycle(false, &state.cancel_auth).await {
+                    Ok(true) => None,
+                    Ok(false) => sync.error,
+                    Err(err) => Some(err),
+                };
             }
         }
         "open-folder" => {
@@ -499,7 +503,8 @@ pub async fn drive_sync_action(
                 "automatic-on" => library.automatic = true,
                 "automatic-off" => library.automatic = false,
                 "disconnect" => {
-                    auth::forget(&account.id)?;
+                    // Always clear local session even if the OS keyring daemon is unavailable (e.g. minimal Linux WMs).
+                    let _ = auth::forget(&account.id);
                     sync.db.remove_setting(&Runtime::setting_key())?;
                     sync.stage = None;
                     sync.resolution = None;
@@ -517,7 +522,9 @@ pub async fn drive_sync_action(
                 }
                 _ => unreachable!(),
             }
-            sync.db.save(&namespace, &library)?;
+            if action != "disconnect" {
+                sync.db.save(&namespace, &library)?;
+            }
             if matches!(action.as_str(), "approve" | "resume" | "resolve") {
                 sync.error = sync.run_cycle(true, &state.cancel_auth).await.err();
             }

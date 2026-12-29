@@ -24,7 +24,7 @@ function extractIframeSrc(rawInput: string): string {
   const trimmed = rawInput.trim();
   if (!trimmed.toLowerCase().startsWith('<iframe')) return trimmed;
   const match = trimmed.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
-  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').replace(/&amp;/gi, '&').trim();
 }
 
 export function parseExternalUrl(rawUrl: string): URL | null {
@@ -61,62 +61,82 @@ export function normalizeResourceLink(rawInput: string): NormalizedResourceInput
 
 export function normalizeEmbedUrl(rawInput: string): NormalizedResourceInput | null {
   const parsed = coerceHttpUrl(rawInput);
-  if (!parsed || parsed.protocol !== 'https:') return null;
-
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-
-  // Handle youtu.be/<id>
-  if (host === 'youtu.be') {
-    const videoId = parsed.pathname.split('/').filter(Boolean)[0];
-    if (videoId) {
-      const embed = new URL(`https://www.youtube.com/embed/${videoId}`);
-      const start = parseTimeOffsetSeconds(parsed.searchParams.get('t') ?? parsed.searchParams.get('start'));
-      if (start) embed.searchParams.set('start', String(start));
-      return { url: embed.toString(), suggestedTitle: 'YouTube Video' };
-    }
+  if (!parsed) return null;
+  if (isYouTubeUrl(parsed)) {
+    const embed = getYouTubeEmbedUrl(parsed);
+    if (!embed) return null;
+    return {
+      url: embed.href,
+      suggestedTitle: embed.pathname === '/embed/videoseries' ? 'YouTube Playlist' : 'YouTube Video',
+    };
   }
 
-  // Handle youtube.com / m.youtube.com / music.youtube.com / youtube-nocookie.com
-  if (
-    host === 'youtube.com' ||
-    host === 'm.youtube.com' ||
-    host === 'music.youtube.com' ||
-    host === 'youtube-nocookie.com'
-  ) {
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments[0] === 'embed' && segments[1]) {
-      return { url: parsed.toString(), suggestedTitle: 'YouTube Video' };
-    }
-    if ((segments[0] === 'shorts' || segments[0] === 'live') && segments[1]) {
-      return {
-        url: `https://www.youtube.com/embed/${segments[1]}`,
-        suggestedTitle: 'YouTube Video',
-      };
-    }
-    if (segments[0] === 'playlist') {
-      const listId = parsed.searchParams.get('list');
-      if (listId) {
-        return {
-          url: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(listId)}`,
-          suggestedTitle: 'YouTube Playlist',
-        };
-      }
-    }
-    const videoId = parsed.searchParams.get('v');
-    if (videoId) {
-      const embed = new URL(`https://www.youtube.com/embed/${videoId}`);
-      const listId = parsed.searchParams.get('list');
-      if (listId) embed.searchParams.set('list', listId);
-      const start = parseTimeOffsetSeconds(parsed.searchParams.get('t') ?? parsed.searchParams.get('start'));
-      if (start) embed.searchParams.set('start', String(start));
-      return { url: embed.toString(), suggestedTitle: 'YouTube Video' };
-    }
-  }
-
+  if (parsed.protocol !== 'https:') return null;
   return {
-    url: parsed.toString(),
-    suggestedTitle: host,
+    url: parsed.href,
+    suggestedTitle: formatResourceHost(parsed.href),
   };
+}
+
+const youtubeHosts = new Set(['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com', 'youtu.be']);
+
+export function isYouTubeUrl(url: URL): boolean {
+  return youtubeHosts.has(url.hostname.replace(/^www\./, ''));
+}
+
+const ALLOWED_YOUTUBE_EMBED_PARAMS = new Set([
+  'start',
+  'end',
+  'list',
+  'listType',
+  'controls',
+  'loop',
+  'rel',
+  'modestbranding',
+  'playsinline',
+  'autoplay',
+  'mute',
+]);
+
+export function getYouTubeEmbedUrl(url: URL): URL | null {
+  if (!isYouTubeUrl(url) || url.port) return null;
+  const host = url.hostname.replace(/^www\./, '');
+  const [page, id] = url.pathname.split('/').filter(Boolean);
+  const list = url.searchParams.get('list');
+  const video = host === 'youtu.be' ? page : (
+    page === 'embed' || page === 'shorts' || page === 'live' ? id : url.searchParams.get('v')
+  );
+  const playlist = page === 'playlist' || (page === 'embed' && (!video || video === 'videoseries'));
+  if (playlist ? !list || !/^[\w-]+$/.test(list) : !video || !/^[\w-]{11}$/.test(video)) return null;
+
+  const playerHost = host === 'youtube-nocookie.com' ? 'www.youtube-nocookie.com' : 'www.youtube.com';
+  const embed = new URL(`https://${playerHost}/embed/${playlist ? 'videoseries' : video}`);
+  if (page === 'embed') {
+    for (const [k, v] of url.searchParams.entries()) {
+      if (ALLOWED_YOUTUBE_EMBED_PARAMS.has(k)) embed.searchParams.set(k, v);
+    }
+  }
+  if (list) embed.searchParams.set('list', list);
+  const start = parseTimeOffsetSeconds(url.searchParams.get('start') ?? url.searchParams.get('t'));
+  if (start && Number.isSafeInteger(start)) embed.searchParams.set('start', String(start));
+  return embed;
+}
+
+export function getYouTubeWatchUrl(embed: URL): URL {
+  const video = embed.pathname.slice('/embed/'.length);
+  const playlist = video === 'videoseries';
+  const watch = new URL(playlist ? 'https://www.youtube.com/playlist' : 'https://www.youtube.com/watch');
+  if (!playlist) watch.searchParams.set('v', video);
+  const list = embed.searchParams.get('list');
+  if (list) watch.searchParams.set('list', list);
+  const start = embed.searchParams.get('start');
+  if (start) watch.searchParams.set('t', start);
+  return watch;
+}
+
+export function resourceDestination(url: URL, kind: 'link' | 'embed'): string {
+  const player = kind === 'embed' ? getYouTubeEmbedUrl(url) : null;
+  return player ? getYouTubeWatchUrl(player).href : url.href;
 }
 
 export function formatResourceHost(rawUrl: string): string {

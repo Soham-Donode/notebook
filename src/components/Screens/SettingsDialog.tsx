@@ -1,4 +1,5 @@
 import { SyncSettings } from '../Sync/SyncSettings';
+import { isMacPlatform } from '../../utils/platform';
 import { useId, type ComponentPropsWithoutRef } from 'react';
 import { Check, ChevronDown } from '../Common/Icons';
 import { PreferencesDialog } from '../Common/PreferencesDialog';
@@ -162,9 +163,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const setTextDefaults = useUiStore((state) => state.setTextDefaults);
   const snapDescriptionId = useId();
   const aiDescriptionId = useId();
-  const snapBypassHint = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
-    ? 'Hold ⌥ while dragging to bypass'
-    : 'Hold Alt while dragging to bypass';
+  const snapBypassHint = `Hold ${isMacPlatform() ? '⌥' : 'Alt'} while dragging to bypass`;
   const hasCustomShortcuts = shortcutOptions.some(({ action }) => shortcuts[action] !== defaultShortcuts[action]);
 
   return (

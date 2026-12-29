@@ -1,13 +1,7 @@
 import { DrawingModeButton } from './DrawingToolbar';
-import { type FC, useCallback, useEffect, useId, useRef, useState } from 'react';
-import {
-  Paperclip,
-  Hand,
-  MicrophoneIcon,
-  MousePointer2,
-  CornerUpRight,
-  SquarePen,
-} from '../Common/Icons';
+import { Fragment, type FC, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Paperclip, Hand, MicrophoneIcon, MousePointer2, CornerUpRight, SquarePen } from '../Common/Icons';
+import { TOOLBAR_TOOLS, useSettingsStore } from '../../store/useSettingsStore';
 import { useUiStore } from '../../store/useUiStore';
 import { SHAPE_CATALOG } from '../../utils/shapeGeometry';
 import type { StickyNotePreset } from '../../utils/stickyNotes';
@@ -33,6 +27,7 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   onInsertStickyNote,
   onRecordAudio,
 }) => {
+  const hidden = useSettingsStore((state) => state.hiddenToolbarTools);
   const activeTool = useUiStore((state) => state.activeTool);
   const setActiveTool = useUiStore((state) => state.setActiveTool);
   const activeShapeKind = useUiStore((state) => state.shapeDefaults.shapeKind ?? 'rectangle');
@@ -62,8 +57,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
   const buttonClass = docked ? dockedButton : floatingButton;
   const iconSize = docked ? 15 : 16;
 
-  const buttons = (
-    <>
+  const buttons = {
+    hand: (
       <button
         type="button"
         onClick={() => setActiveTool('hand')}
@@ -73,6 +68,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <Hand size={iconSize} />
       </button>
+    ),
+    select: (
       <button
         type="button"
         onClick={() => setActiveTool('select')}
@@ -82,12 +79,9 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <MousePointer2 size={iconSize} />
       </button>
-      {!docked && (
-        <>
-          <span aria-hidden="true" className="board-separator" />
-          <DrawingModeButton />
-        </>
-      )}
+    ),
+    drawing: !docked && <DrawingModeButton />,
+    note: (
       <button
         type="button"
         className={buttonClass}
@@ -101,35 +95,37 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <SquarePen size={iconSize} />
       </button>
-      {onRecordAudio && (
-        <button
-          type="button"
-          className={buttonClass}
-          title="Audio note — record a voice memo"
-          aria-label="Record audio note"
-          onClick={onRecordAudio}
-        >
-          <MicrophoneIcon size={iconSize} />
-        </button>
-      )}
-      {onInsertStickyNote && (
-        <button
-          ref={stickyBtnRef}
-          type="button"
-          className={buttonClass}
-          title="Sticky notes"
-          aria-label="Sticky notes"
-          aria-haspopup="dialog"
-          aria-expanded={stickyOpen}
-          aria-controls={stickyOpen ? stickyPickerId : undefined}
-          onClick={() => {
-            setShapesOpen(false);
-            setStickyOpen((prev) => !prev);
-          }}
-        >
-          <StickyNoteGlyph size={iconSize} />
-        </button>
-      )}
+    ),
+    audio: onRecordAudio && (
+      <button
+        type="button"
+        className={buttonClass}
+        title="Audio note — record a voice memo"
+        aria-label="Record audio note"
+        onClick={onRecordAudio}
+      >
+        <MicrophoneIcon size={iconSize} />
+      </button>
+    ),
+    sticky: onInsertStickyNote && (
+      <button
+        ref={stickyBtnRef}
+        type="button"
+        className={buttonClass}
+        title="Sticky notes"
+        aria-label="Sticky notes"
+        aria-haspopup="dialog"
+        aria-expanded={stickyOpen}
+        aria-controls={stickyOpen ? stickyPickerId : undefined}
+        onClick={() => {
+          setShapesOpen(false);
+          setStickyOpen((prev) => !prev);
+        }}
+      >
+        <StickyNoteGlyph size={iconSize} />
+      </button>
+    ),
+    arrow: (
       <button
         type="button"
         onClick={() => {
@@ -145,6 +141,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <CornerUpRight size={iconSize} />
       </button>
+    ),
+    shape: (
       <button
         ref={shapeBtnRef}
         type="button"
@@ -166,6 +164,8 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <ShapeGlyph kind={activeShapeKind} size={iconSize} />
       </button>
+    ),
+    import: (
       <button
         type="button"
         className={buttonClass}
@@ -175,13 +175,14 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
       >
         <Paperclip size={iconSize} />
       </button>
-    </>
-  );
-
-  const shapePicker = showShapes && (
+    ),
+  };
+  const visible = TOOLBAR_TOOLS.filter(([id]) => buttons[id] && !hidden.includes(id));
+  if (!visible.length) return null;
+  const shapePicker = !hidden.includes('shape') && showShapes && (
     <ShapePicker id={shapePickerId} anchorRef={shapeBtnRef} onDismiss={closeShapes} />
   );
-  const stickyPicker = stickyOpen && onInsertStickyNote && (
+  const stickyPicker = !hidden.includes('sticky') && stickyOpen && onInsertStickyNote && (
     <StickyNotePicker
       id={stickyPickerId}
       anchorRef={stickyBtnRef}
@@ -194,25 +195,25 @@ export const FloatingToolbar: FC<FloatingToolbarProps> = ({
     />
   );
 
-  if (docked) {
-    return (
-      <>
-        <div role="group" aria-label="Canvas tools" className="flex flex-col items-center gap-0.5">
-          {buttons}
-        </div>
-        {shapePicker}
-        {stickyPicker}
-      </>
-    );
-  }
-
+  const group = (
+    <div
+      role="group"
+      aria-label="Canvas tools"
+      className={docked ? 'split-tool-group' : 'board-capsule board-tools'}
+    >
+      {visible.map(([id]) => (
+        <Fragment key={id}>
+          {id === 'drawing' && (!hidden.includes('hand') || !hidden.includes('select')) && (
+            <span aria-hidden="true" className="board-separator" />
+          )}
+          {buttons[id]}
+        </Fragment>
+      ))}
+    </div>
+  );
   return (
     <>
-      <div className="board-tool-rail">
-        <div role="group" aria-label="Canvas tools" className="board-capsule board-tools">
-          {buttons}
-        </div>
-      </div>
+      {docked ? group : <div className="board-tool-rail">{group}</div>}
       {shapePicker}
       {stickyPicker}
     </>

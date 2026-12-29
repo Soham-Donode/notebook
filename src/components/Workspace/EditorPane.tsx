@@ -9,6 +9,8 @@ import { getActiveTab } from '../../utils/editorLayout';
 import { Canvas } from '../Canvas/Canvas';
 import { A4Workspace } from '../Canvas/A4Workspace';
 import { CanvasElements } from '../Canvas/CanvasElements';
+import { MarkdownWorkspace } from '../Markdown/MarkdownWorkspace';
+import { DocumentViewerWorkspace } from '../Document/DocumentViewerWorkspace';
 import { PaneProvider, type PaneContextValue } from './PaneContext';
 import { PaneTabBar } from './PaneTabBar';
 
@@ -108,11 +110,15 @@ export const EditorPane: FC<EditorPaneProps> = ({
     <section
       data-pane-id={pane.id}
       data-pane-active={isActivePane ? 'true' : 'false'}
+      data-pane-paper={
+        section?.kind === 'a4-pages' || section?.kind === 'markdown' || section?.kind === 'document'
+          ? undefined
+          : section?.settings?.paper
+      }
       onPointerDownCapture={activatePane}
       onFocusCapture={activatePane}
-      className={`relative flex h-full w-full min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--color-canvas)] ${
-        leafCount > 1 && !isMaximized && isBelowRightEdge ? 'pr-10' : ''
-      }`}
+      data-below-right-edge={isBelowRightEdge || undefined}
+      className="relative flex h-full w-full min-w-0 min-h-0 flex-col overflow-hidden bg-[var(--color-canvas)]"
     >
       <PaneTabBar
         pane={pane}
@@ -129,13 +135,16 @@ export const EditorPane: FC<EditorPaneProps> = ({
       <div
         data-pane-body={pane.id}
         onPointerDownCapture={leafCount > 1 ? startSplitEmbedDrag : undefined}
-        className={`relative min-h-0 flex-1 overflow-hidden ${
-          leafCount > 1 && !isMaximized && isTopRightEdge ? 'mr-10' : ''
-        }`}
+        data-top-right-edge={isTopRightEdge || undefined}
+        className="relative min-h-0 flex-1 overflow-hidden"
       >
         {activeTab && section ? (
           <PaneProvider value={contextValue}>
-            {section.kind === 'a4-pages' ? (
+            {section.kind === 'document' ? (
+              <DocumentViewerWorkspace key={`${pane.id}:${activeTab.id}`} section={section} />
+            ) : section.kind === 'markdown' ? (
+              <MarkdownWorkspace key={`${pane.id}:${activeTab.id}`} section={section} />
+            ) : section.kind === 'a4-pages' ? (
               <A4Workspace
                 key={`${pane.id}:${activeTab.id}`}
                 onDoubleClickCanvas={handlePaneDoubleClick}
@@ -156,6 +165,8 @@ export const EditorPane: FC<EditorPaneProps> = ({
 
             {section.elements.length === 0 &&
               section.kind !== 'a4-pages' &&
+              section.kind !== 'markdown' &&
+              section.kind !== 'document' &&
               activeTool === 'select' && (
                 <div className="board-empty">
                   <NotebookPen aria-hidden="true" size={30} strokeWidth={1.45} />

@@ -123,8 +123,10 @@ export function sanitizeFolderName(name: string): string {
   return /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
+import { isValidCrossPlatformSegment } from '../utils/platform';
+
 function validFolderSegment(name: string): boolean {
-  return !!name && !/^\.{1,2} *$/.test(name) && !/[/\\:\u0000]/.test(name);
+  return isValidCrossPlatformSegment(name);
 }
 
 export function getNotebookFolderName(notebook: { name: string; folderName?: string }): string {
@@ -646,7 +648,12 @@ function isImportStagingDirectory(name: string): boolean {
 }
 
 /** Publish an archive only after all of its assets and metadata have been written. */
-export function saveImportedNotebook(notebook: Notebook, assets: ReadonlyMap<string, Blob>): Promise<void> {
+export function saveImportedNotebook(
+  notebook: Notebook,
+  assets: ReadonlyMap<string, Blob>,
+  markdownNotes?: ReadonlyMap<string, string>,
+  documents?: ReadonlyMap<string, Blob>
+): Promise<void> {
   const save = metadataWriteQueue.then(async () => {
     if (!isTauriEnvironment() || !metadataWritesEnabled || !(await initDocumentsStorage())) {
       throw new Error('Notebook storage is unavailable.');
@@ -661,6 +668,12 @@ export function saveImportedNotebook(notebook: Notebook, assets: ReadonlyMap<str
         if (!(await writeImageToDisk(key, blob, stagingFolder))) {
           throw new Error('Could not write the notebook images to Documents.');
         }
+      }
+      if (markdownNotes && markdownNotes.size > 0) {
+        await writeStagingMarkdownNotes(stagingFolder, markdownNotes);
+      }
+      if (documents && documents.size > 0) {
+        await writeStagingDocuments(stagingFolder, documents);
       }
       const data = new TextEncoder().encode(JSON.stringify(notebook, null, 2));
       await replaceDocumentFile(`${stagingPath}/notebook.json`, data);
@@ -795,23 +808,310 @@ export async function loadImageFromDisk(key: string, notebookFolderName?: string
 export async function deleteImageFromDisk(key: string, notebookFolderName?: string): Promise<void> {
   if (!isTauriEnvironment()) return;
 
-  try {
-    const safeName = assetFileName(key);
-    const subdir = assetSubdir(key);
-    if (notebookFolderName && !validFolderSegment(notebookFolderName)) return;
-    if (notebookFolderName) {
-      const targetPath = `${ROOT_DIR}/${notebookFolderName}/${subdir}/${safeName}`;
-      if (await exists(targetPath, { baseDir: BaseDirectory.Document })) {
-        await remove(targetPath, { baseDir: BaseDirectory.Document });
+  const op = metadataWriteQueue.then(async () => {
+    try {
+      const safeName = assetFileName(key);
+      const subdir = assetSubdir(key);
+      if (notebookFolderName && !validFolderSegment(notebookFolderName)) return;
+      if (notebookFolderName) {
+        const targetPath = `${ROOT_DIR}/${notebookFolderName}/${subdir}/${safeName}`;
+        if (await exists(targetPath, { baseDir: BaseDirectory.Document })) {
+          await remove(targetPath, { baseDir: BaseDirectory.Document });
+        }
+        return;
       }
-      return;
-    }
 
-    const legacyPath = `${ROOT_DIR}/${subdir}/${safeName}`;
-    if (await exists(legacyPath, { baseDir: BaseDirectory.Document })) {
-      await remove(legacyPath, { baseDir: BaseDirectory.Document });
+      const legacyPath = `${ROOT_DIR}/${subdir}/${safeName}`;
+      if (await exists(legacyPath, { baseDir: BaseDirectory.Document })) {
+        await remove(legacyPath, { baseDir: BaseDirectory.Document });
+      }
+    } catch (err) {
+      console.warn(`[StorageService] Failed to delete asset ${key} from disk:`, err);
     }
+  });
+  metadataWriteQueue = op.then(() => undefined, () => undefined);
+  return op;
+}
+
+function validRelativeNotePath(fileName: string): boolean {
+  return isValidCrossPlatformSegment(fileName) && /\.md$/i.test(fileName);
+}
+
+/**
+ * Writes a single UTF-8 `.md` file atomically inside ~/Documents/Notebook/<folder>/notes/<fileName>.
+ */
+export async function saveMarkdownFileToDisk(
+  notebookFolderName: string,
+  fileName: string,
+  content: string,
+  notebookId?: string
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  if (!metadataWritesEnabled || !validFolderSegment(notebookFolderName) || !validRelativeNotePath(fileName)) {
+    return false;
+  }
+  const save = metadataWriteQueue.then(async () => {
+    if (
+      notebookId &&
+      (trashedNotebookIds.has(notebookId) ||
+        deletedNotebookIds.has(notebookId) ||
+        externallyRemovedIds.has(notebookId))
+    ) {
+      return false;
+    }
+    const nbDir = `${ROOT_DIR}/${notebookFolderName}`;
+    if (
+      notebookId &&
+      savedSnapshots.has(notebookId) &&
+      !(await exists(nbDir, { baseDir: BaseDirectory.Document }))
+    ) {
+      savedSnapshots.delete(notebookId);
+      externallyRemovedIds.add(notebookId);
+      window.dispatchEvent(new CustomEvent('notebook-disk-sync-needed'));
+      return false;
+    }
+    try {
+      await initDocumentsStorage();
+      const notesDir = `${nbDir}/notes`;
+      if (!(await exists(notesDir, { baseDir: BaseDirectory.Document }))) {
+        await mkdir(notesDir, { baseDir: BaseDirectory.Document, recursive: true });
+      }
+      await replaceDocumentFile(`${notesDir}/${fileName}`, new TextEncoder().encode(content));
+      if (notebookId) notifyDriveWrite(notebookId);
+      return true;
+    } catch (err) {
+      console.error(`[StorageService] Failed to save markdown "${fileName}" to disk:`, err);
+      return false;
+    }
+  });
+  metadataWriteQueue = save.then(() => undefined, () => undefined);
+  return save;
+}
+
+/**
+ * Reads a single UTF-8 `.md` file from ~/Documents/Notebook/<folder>/notes/<fileName>.
+ * Returns `null` if the file does not yet exist.
+ */
+export async function loadMarkdownFileFromDisk(
+  notebookFolderName: string,
+  fileName: string
+): Promise<string | null> {
+  if (!isTauriEnvironment()) return null;
+  if (!validFolderSegment(notebookFolderName) || !validRelativeNotePath(fileName)) return null;
+  try {
+    const path = `${ROOT_DIR}/${notebookFolderName}/notes/${fileName}`;
+    if (!(await exists(path, { baseDir: BaseDirectory.Document }))) {
+      return null;
+    }
+    const bytes = await readFile(path, { baseDir: BaseDirectory.Document });
+    return new TextDecoder().decode(bytes);
   } catch (err) {
-    console.warn(`[StorageService] Failed to delete asset ${key} from disk:`, err);
+    console.warn(`[StorageService] Failed to load markdown "${fileName}" from disk:`, err);
+    return null;
+  }
+}
+
+/**
+ * Deletes a single `.md` file from ~/Documents/Notebook/<folder>/notes/<fileName>.
+ */
+export async function deleteMarkdownFileFromDisk(
+  notebookFolderName: string,
+  fileName: string,
+  notebookId?: string
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  if (!validFolderSegment(notebookFolderName) || !validRelativeNotePath(fileName)) return false;
+  const del = metadataWriteQueue.then(async () => {
+    try {
+      const path = `${ROOT_DIR}/${notebookFolderName}/notes/${fileName}`;
+      if (await exists(path, { baseDir: BaseDirectory.Document })) {
+        await remove(path, { baseDir: BaseDirectory.Document });
+        if (notebookId) notifyDriveWrite(notebookId);
+      }
+      return true;
+    } catch (err) {
+      console.warn(`[StorageService] Failed to delete markdown "${fileName}" from disk:`, err);
+      return false;
+    }
+  });
+  metadataWriteQueue = del.then(() => undefined, () => undefined);
+  return del;
+}
+
+/**
+ * Renames a `.md` file inside ~/Documents/Notebook/<folder>/notes/.
+ */
+export async function renameMarkdownFileOnDisk(
+  notebookFolderName: string,
+  oldFileName: string,
+  newFileName: string,
+  notebookId?: string
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  if (
+    !validFolderSegment(notebookFolderName) ||
+    !validRelativeNotePath(oldFileName) ||
+    !validRelativeNotePath(newFileName) ||
+    oldFileName === newFileName
+  ) {
+    return false;
+  }
+  const op = metadataWriteQueue.then(async () => {
+    try {
+      const baseDir = BaseDirectory.Document;
+      const notesDir = `${ROOT_DIR}/${notebookFolderName}/notes`;
+      const oldPath = `${notesDir}/${oldFileName}`;
+      const newPath = `${notesDir}/${newFileName}`;
+      const isCaseOnlyRename = oldFileName.toLowerCase() === newFileName.toLowerCase();
+      if (!(await exists(oldPath, { baseDir }))) return true;
+      if (!isCaseOnlyRename && (await exists(newPath, { baseDir }))) return false;
+      if (isCaseOnlyRename) {
+        const hopPath = `${notesDir}/.rename-${crypto.randomUUID()}.md`;
+        await rename(oldPath, hopPath, { oldPathBaseDir: baseDir, newPathBaseDir: baseDir });
+        await rename(hopPath, newPath, { oldPathBaseDir: baseDir, newPathBaseDir: baseDir });
+      } else {
+        await rename(oldPath, newPath, { oldPathBaseDir: baseDir, newPathBaseDir: baseDir });
+      }
+      if (notebookId) notifyDriveWrite(notebookId);
+      return true;
+    } catch (err) {
+      console.warn(`[StorageService] Failed to rename markdown "${oldFileName}" -> "${newFileName}":`, err);
+      return false;
+    }
+  });
+  metadataWriteQueue = op.then(() => undefined, () => undefined);
+  return op;
+}
+
+/**
+ * Writes markdown notes map inside saveImportedNotebook staging folder.
+ */
+export async function writeStagingMarkdownNotes(
+  stagingFolder: string,
+  notes: ReadonlyMap<string, string>
+): Promise<void> {
+  if (!notes.size) return;
+  const baseDir = BaseDirectory.Document;
+  const notesDir = `${ROOT_DIR}/${stagingFolder}/notes`;
+  if (!(await exists(notesDir, { baseDir }))) {
+    await mkdir(notesDir, { baseDir, recursive: true });
+  }
+  const encoder = new TextEncoder();
+  for (const [fileName, content] of notes) {
+    if (!validRelativeNotePath(fileName)) continue;
+    await replaceDocumentFile(`${notesDir}/${fileName}`, encoder.encode(content));
+  }
+}
+
+function validRelativeDocPath(fileName: string): boolean {
+  return isValidCrossPlatformSegment(fileName) && /\.(?:pdf|docx|pptx)$/i.test(fileName);
+}
+
+/**
+ * Writes an unmodified original PDF/DOCX/PPTX file atomically to
+ * ~/Documents/Notebook/<folder>/documents/<fileName>.
+ */
+export async function saveDocumentFileToDisk(
+  notebookFolderName: string,
+  fileName: string,
+  bytes: Uint8Array,
+  notebookId?: string
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  if (!metadataWritesEnabled || !validFolderSegment(notebookFolderName) || !validRelativeDocPath(fileName)) {
+    return false;
+  }
+  const save = metadataWriteQueue.then(async () => {
+    if (
+      notebookId &&
+      (trashedNotebookIds.has(notebookId) ||
+        deletedNotebookIds.has(notebookId) ||
+        externallyRemovedIds.has(notebookId))
+    ) {
+      return false;
+    }
+    try {
+      await initDocumentsStorage();
+      const nbDir = `${ROOT_DIR}/${notebookFolderName}`;
+      if (
+        notebookId &&
+        savedSnapshots.has(notebookId) &&
+        !(await exists(nbDir, { baseDir: BaseDirectory.Document }))
+      ) {
+        externallyRemovedIds.add(notebookId);
+        return false;
+      }
+      const docsDir = `${nbDir}/documents`;
+      if (!(await exists(docsDir, { baseDir: BaseDirectory.Document }))) {
+        await mkdir(docsDir, { baseDir: BaseDirectory.Document, recursive: true });
+      }
+      await replaceDocumentFile(`${docsDir}/${fileName}`, bytes);
+      if (notebookId) notifyDriveWrite(notebookId);
+      return true;
+    } catch (err) {
+      console.error(`[StorageService] Failed to save document "${fileName}" to disk:`, err);
+      return false;
+    }
+  });
+  metadataWriteQueue = save.then(() => undefined, () => undefined);
+  return save;
+}
+
+/** Reads an unmodified original PDF/DOCX/PPTX file from disk. */
+export async function loadDocumentFileFromDisk(
+  notebookFolderName: string,
+  fileName: string
+): Promise<Uint8Array | null> {
+  if (!isTauriEnvironment()) return null;
+  if (!validFolderSegment(notebookFolderName) || !validRelativeDocPath(fileName)) return null;
+  try {
+    const path = `${ROOT_DIR}/${notebookFolderName}/documents/${fileName}`;
+    if (!(await exists(path, { baseDir: BaseDirectory.Document }))) return null;
+    return await readFile(path, { baseDir: BaseDirectory.Document });
+  } catch (err) {
+    console.warn(`[StorageService] Failed to load document "${fileName}" from disk:`, err);
+    return null;
+  }
+}
+
+/** Deletes an original document file from ~/Documents/Notebook/<folder>/documents/. */
+export async function deleteDocumentFileFromDisk(
+  notebookFolderName: string,
+  fileName: string,
+  notebookId?: string
+): Promise<boolean> {
+  if (!isTauriEnvironment()) return false;
+  if (!validFolderSegment(notebookFolderName) || !validRelativeDocPath(fileName)) return false;
+  const del = metadataWriteQueue.then(async () => {
+    try {
+      const path = `${ROOT_DIR}/${notebookFolderName}/documents/${fileName}`;
+      if (await exists(path, { baseDir: BaseDirectory.Document })) {
+        await remove(path, { baseDir: BaseDirectory.Document });
+        if (notebookId) notifyDriveWrite(notebookId);
+      }
+      return true;
+    } catch (err) {
+      console.warn(`[StorageService] Failed to delete document "${fileName}" from disk:`, err);
+      return false;
+    }
+  });
+  metadataWriteQueue = del.then(() => undefined, () => undefined);
+  return del;
+}
+
+/** Writes unmodified document files inside saveImportedNotebook staging folder. */
+export async function writeStagingDocuments(
+  stagingFolder: string,
+  documents: ReadonlyMap<string, Blob>
+): Promise<void> {
+  if (!documents.size) return;
+  const baseDir = BaseDirectory.Document;
+  const docsDir = `${ROOT_DIR}/${stagingFolder}/documents`;
+  if (!(await exists(docsDir, { baseDir }))) {
+    await mkdir(docsDir, { baseDir, recursive: true });
+  }
+  for (const [fileName, blob] of documents) {
+    if (!validRelativeDocPath(fileName)) continue;
+    await replaceDocumentFile(`${docsDir}/${fileName}`, new Uint8Array(await blob.arrayBuffer()));
   }
 }

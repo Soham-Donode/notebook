@@ -1,9 +1,10 @@
 import { type FC, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, ArrowLeft, FileText, Layers, Link2 } from '../Common/Icons';
+import { ChevronRight, ArrowLeft, FileMarkdown, FileText, Layers, Link2 } from '../Common/Icons';
 import { useNotesStore } from '../../store/useNotesStore';
 import type { CanvasElement, Notebook, Section } from '../../types';
 import { getElementLabelPreview } from '../../utils/links';
+import { documentFormatIconClass } from '../../utils/documentFile';
 
 export interface LinkAutocompletePick {
   targetNotebookId: string;
@@ -272,7 +273,18 @@ export const LinkAutocompleteMenu: FC<LinkAutocompleteMenuProps> = ({
                     className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                   >
                     <span className={active ? 'text-[var(--ui-accent)]' : 'text-[var(--ui-muted)]'}>
-                      {opt.section.kind === 'a4-pages' ? <FileText size={13} /> : <Layers size={13} />}
+                      {opt.section.kind === 'markdown' ? (
+                        <FileMarkdown size={13} />
+                      ) : opt.section.kind === 'document' ? (
+                        <FileText
+                          size={13}
+                          className={documentFormatIconClass(opt.section.documentConfig?.format)}
+                        />
+                      ) : opt.section.kind === 'a4-pages' ? (
+                        <FileText size={13} />
+                      ) : (
+                        <Layers size={13} />
+                      )}
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">{opt.section.name}</span>

@@ -242,7 +242,7 @@ export function cleanRichPastedHtml(html: string): string {
 
   // Convert copied KaTeX DOM nodes (e.g. ChatGPT / Wikipedia) back into native math nodes.
   for (const katexBlock of template.content.querySelectorAll('.katex-display, span.katex')) {
-    if (!katexBlock.isConnected) continue;
+    if (!template.content.contains(katexBlock)) continue;
     const isDisplay = katexBlock.classList.contains('katex-display') || Boolean(katexBlock.closest('.katex-display'));
     const annotation = katexBlock.querySelector('annotation[encoding="application/x-tex"]');
     const latex = annotation?.textContent?.trim();
@@ -252,6 +252,10 @@ export function cleanRichPastedHtml(html: string): string {
     replacement.setAttribute('data-type', isDisplay ? 'block-math' : 'inline-math');
     replacement.setAttribute('data-latex', latex);
     katexBlock.replaceWith(replacement);
+  }
+
+  for (const dangerous of template.content.querySelectorAll('script, style, iframe, object, embed, link, meta')) {
+    dangerous.remove();
   }
 
   for (const img of template.content.querySelectorAll('img[src^="data:"]')) {
@@ -267,6 +271,15 @@ export function cleanRichPastedHtml(html: string): string {
 
   for (const node of template.content.querySelectorAll<HTMLElement>('*')) {
     node.removeAttribute('style');
+    for (const attr of Array.from(node.attributes)) {
+      if (/^on/i.test(attr.name)) node.removeAttribute(attr.name);
+      if (
+        (attr.name === 'href' || attr.name === 'src' || attr.name === 'xlink:href') &&
+        /^\s*(?:javascript|vbscript):/i.test(attr.value)
+      ) {
+        node.removeAttribute(attr.name);
+      }
+    }
     if (node.tagName === 'CODE' && node.parentElement?.tagName === 'PRE') continue;
     if (node.dataset.type === 'inline-math' || node.dataset.type === 'block-math') continue;
     node.removeAttribute('class');

@@ -126,17 +126,26 @@ export function PageExcerpt({
           if (isTauriEnvironment()) {
             const pixels = await createImageBitmap(await image);
             const canvas = document.createElement('canvas');
-            canvas.width = pixels.width;
-            canvas.height = pixels.height;
-            const ctx = canvas.getContext('2d')!;
-            ctx.drawImage(pixels, 0, 0);
-            pixels.close();
-            const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-            const native = await NativeImage.new(new Uint8Array(rgba.buffer), canvas.width, canvas.height);
             try {
-              await writeImage(native);
+              canvas.width = pixels.width;
+              canvas.height = pixels.height;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                pixels.close();
+                throw new Error('Could not initialize image canvas');
+              }
+              ctx.drawImage(pixels, 0, 0);
+              pixels.close();
+              const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+              const native = await NativeImage.new(new Uint8Array(rgba.buffer), canvas.width, canvas.height);
+              try {
+                await writeImage(native);
+              } finally {
+                await native.close();
+              }
             } finally {
-              await native.close();
+              canvas.width = 0;
+              canvas.height = 0;
             }
           } else await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })]);
         }

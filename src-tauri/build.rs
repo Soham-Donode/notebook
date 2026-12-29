@@ -37,6 +37,7 @@ fn main() {
             "drive_sync_action",
             "drive_sync_dirty",
             "drive_sync_cancel",
+            "youtube_player_url",
         ]),
     ))
     .expect("could not build Tauri application");

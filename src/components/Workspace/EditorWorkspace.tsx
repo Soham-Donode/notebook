@@ -1,7 +1,9 @@
-import { type FC, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { FileText, Layers } from '../Common/Icons';
+import { type FC, type ReactNode, useEffect, useMemo, useRef } from 'react';
+import { FileMarkdown, FileText, Layers } from '../Common/Icons';
+import { TOOLBAR_TOOLS, useSettingsStore } from '../../store/useSettingsStore';
 import { useNotesStore } from '../../store/useNotesStore';
 import { useUiStore } from '../../store/useUiStore';
+import { documentFormatIconClass } from '../../utils/documentFile';
 import type { PaneDropZone } from '../../types';
 import { findLeaf, getAllLeaves } from '../../utils/editorLayout';
 import { EditorPane } from './EditorPane';
@@ -46,7 +48,14 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
   const editorLayout = useNotesStore((s) => s.editorLayout);
   const editorDrag = useUiStore((s) => s.editorDrag);
   const ghostRef = useRef<HTMLDivElement>(null);
-  const toolsRef = useRef<HTMLDivElement>(null);
+  const position = useSettingsStore(state => state.toolbarPosition);
+  const hasTools = useSettingsStore(state => state.hiddenToolbarTools.length < TOOLBAR_TOOLS.length);
+  const activeSectionKind = useNotesStore((s) => {
+    const nb = s.notebooks.find((n) => n.id === s.activeNotebookId);
+    return nb?.sections.find((sec) => sec.id === s.activeSectionId)?.kind;
+  });
+  const showCanvasTools =
+    hasTools && activeSectionKind !== 'markdown' && activeSectionKind !== 'document';
 
   const leaves = useMemo(() => getAllLeaves(editorLayout.root), [editorLayout.root]);
   const leafCount = leaves.length;
@@ -66,23 +75,7 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
     if (!editorLayout.maximizedPaneId || leafCount <= 1) return null;
     return findLeaf(editorLayout.root, editorLayout.maximizedPaneId);
   }, [editorLayout.root, editorLayout.maximizedPaneId, leafCount]);
-  const docked = leafCount > 1 && !maximizedPane;
-
-  useLayoutEffect(() => {
-    if (!docked) return;
-    const tools = toolsRef.current;
-    const shell = tools?.closest<HTMLElement>('.workspace-shell');
-    if (!tools || !shell) return;
-
-    const update = () => shell.style.setProperty('--workspace-right-dock', `${tools.offsetWidth}px`);
-    update();
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
-    observer?.observe(tools, { box: 'border-box' });
-    return () => {
-      observer?.disconnect();
-      shell.style.removeProperty('--workspace-right-dock');
-    };
-  }, [docked]);
+  const docked = showCanvasTools && leafCount > 1 && !maximizedPane;
 
   const topLeftPaneId = useMemo(() => {
     let cur = editorLayout.root;
@@ -253,10 +246,11 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
   return (
     <div
       className="workspace-editor-layout"
-      data-tools-placement={docked ? 'docked' : 'floating'}
+      data-tools-placement={!showCanvasTools ? 'hidden' : docked ? 'docked' : 'floating'}
+      data-toolbar-position={position}
     >
-      {!docked && (
-        <div ref={toolsRef} className="board-controls">
+      {showCanvasTools && !docked && (
+        <div className="board-controls">
           {renderTools(false)}
         </div>
       )}
@@ -300,7 +294,14 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
             aria-hidden="true"
             className="app-material pointer-events-none fixed left-0 top-0 z-[9999] flex max-w-[220px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ui-ink)] shadow-2xl"
           >
-            {editorDrag.sectionKind === 'a4-pages' ? (
+            {editorDrag.sectionKind === 'markdown' ? (
+              <FileMarkdown size={12.5} className="shrink-0 opacity-75" />
+            ) : editorDrag.sectionKind === 'document' ? (
+              <FileText
+                size={12.5}
+                className={`shrink-0 opacity-85 ${documentFormatIconClass(editorDrag.documentFormat)}`}
+              />
+            ) : editorDrag.sectionKind === 'a4-pages' ? (
               <FileText size={12.5} className="shrink-0 opacity-75" />
             ) : (
               <Layers size={12.5} className="shrink-0 opacity-75" />
@@ -316,7 +317,7 @@ export const EditorWorkspace: FC<EditorWorkspaceProps> = ({
       </div>
 
       {docked && (
-        <aside ref={toolsRef} aria-label="Workspace tools" className="split-tools-rail no-scrollbar">
+        <aside aria-label="Workspace tools" className="split-tools-rail">
           {renderTools(true)}
         </aside>
       )}

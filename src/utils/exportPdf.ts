@@ -26,6 +26,8 @@ import {
 import { drawVectorInk } from './exportInk';
 import { boundsIntersect, cachedInkPath, inkColor } from './inkGeometry';
 import { computeConnectorGeometry, type ComputedConnectorGeometry } from './connectorGeometry';
+import { RESOURCE_CARD_HEIGHT } from './resourceCard';
+import { formatResourceHost, parseExternalUrl, resourceDestination } from './resourceUrl';
 
 /* -------------------------------------------------------------------------- */
 /*  Public types                                                              */
@@ -371,6 +373,7 @@ function elementBox(el: CanvasElement, textHeights: Map<string, number>): Box {
       return { x: el.x, y: el.y, w: width, h: height };
     }
     case 'embed':
+    case 'resource':
     case 'audio':
     case 'ink':
       return { x: el.x, y: el.y, w: el.width, h: el.height };
@@ -632,16 +635,26 @@ function appendStaticElements(content: HTMLElement, sorted: CanvasElement[],
   for (const el of sorted) {
     const left = (el.x - region.left) * scale;
     const top = (el.y - region.top) * scale;
-    if (el.type === 'embed' || el.type === 'audio') {
+    if (el.type === 'embed' || el.type === 'audio' || el.type === 'resource') {
       const node = document.createElement('div');
       Object.assign(node.style, { position: 'absolute', left: left+'px', top: top+'px',
         width: el.width+'px', height: el.height+'px', transformOrigin: '0 0',
         transform: 'scale('+scale+')', zIndex: String(el.zIndex), overflow: 'hidden' });
       if (el.type === 'embed') node.dataset.printEmbed = el.id;
-      else {
+      else if (el.type === 'audio') {
         node.textContent = '♫  ' + el.name + '  ·  ' + formatAudioTime(el.duration);
         node.style.cssText += ';display:flex;align-items:center;padding:12px;font:500 14px system-ui;background:' +
           palette.placeholder + ';color:' + resolveExportInk(undefined, palette.isDark);
+      } else {
+        node.style.cssText += ';padding:8px 12px;border-radius:8px;box-sizing:border-box;font:14px system-ui;background:' +
+          palette.placeholder + ';color:' + resolveExportInk(undefined, palette.isDark);
+        const title = document.createElement('div');
+        title.textContent = el.title;
+        title.style.cssText = 'font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;';
+        const host = document.createElement('div');
+        host.textContent = formatResourceHost(el.url);
+        host.style.fontSize = '11px';
+        node.append(title, host);
       }
       content.appendChild(node);
       continue;
@@ -1055,6 +1068,23 @@ export async function exportSectionToPdf(
         const dataUrl = canvas.toDataURL('image/png');
         doc.addImage(dataUrl, 'PNG', 0, 0, pageWidthMm, pageHeightMm, undefined, 'FAST');
 
+        for (const el of page.elements) {
+          if (el.type !== 'resource') continue;
+          const url = parseExternalUrl(el.url);
+          if (!url) continue;
+          const { region, scale } = page;
+          const top = Math.max(el.y, region.top);
+          const bottom = Math.min(el.y + RESOURCE_CARD_HEIGHT, region.top + region.height);
+          if (bottom <= top) continue;
+          doc.link(
+            (layout.marginUnits.left + (el.x - region.left) * scale) / UNITS_PER_MM,
+            (layout.marginUnits.top + (top - region.top) * scale) / UNITS_PER_MM,
+            el.width * scale / UNITS_PER_MM,
+            (bottom - top) * scale / UNITS_PER_MM,
+            { url: resourceDestination(url, el.kind) },
+          );
+        }
+
         if (vectorInk.length > 0) {
           const unitsPerMm = layout.paperUnitsW / pageWidthMm;
           const origin = {
@@ -1156,7 +1186,8 @@ export function mountEmbed(
       if (region && first.type === 'pdf-page') {
         items[0] = { ...first, ...containedPage(first, el.source.pageAspect) };
       }
-      const box = measureElementsBox(items, () => null)!;
+      const box = measureElementsBox(items, () => null);
+      if (!box) return;
       const area = region ? projectRegion(box, region) : box;
       appendStaticElements(body, items, { left: area.x, top: area.y }, 1, urls, palette);
       const nodes = Array.from(body.children) as HTMLElement[];

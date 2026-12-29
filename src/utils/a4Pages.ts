@@ -78,7 +78,10 @@ export interface A4PageRect {
 }
 
 export function getSectionKind(section?: Pick<Section, 'kind'> | null): SectionKind {
-  return section?.kind === 'a4-pages' ? 'a4-pages' : 'canvas';
+  if (section?.kind === 'a4-pages') return 'a4-pages';
+  if (section?.kind === 'markdown') return 'markdown';
+  if (section?.kind === 'document') return 'document';
+  return 'canvas';
 }
 
 export function getResolvedA4Config(
